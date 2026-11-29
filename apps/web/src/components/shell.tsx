@@ -11,6 +11,7 @@ import {
   Bot,
   ChevronDown,
   CircleHelp,
+  CreditCard,
   FlaskConical,
   Home,
   KanbanSquare,
@@ -25,6 +26,7 @@ import {
   Plug,
   Search,
   Settings,
+  ShieldCheck,
   ShoppingBag,
   Sun,
   UserCircle,
@@ -86,6 +88,7 @@ export const NAV: NavGroup[] = [
     items: [
       { href: "/panel/equipo", label: "Equipo", icon: Users },
       { href: "/panel/configuracion", label: "Configuración", icon: Settings },
+      { href: "/panel/plan", label: "Plan y pago", icon: CreditCard },
     ],
   },
 ];
@@ -292,6 +295,13 @@ function UserMenu({
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
   const pathname = usePathname();
+  // Solo el dueño de Selichat ve el acceso a su panel (para el resto la ruta no existe).
+  const [platformAdmin, setPlatformAdmin] = useState(false);
+  useEffect(() => {
+    api<{ admin: boolean }>("/api/admin/me")
+      .then((r) => setPlatformAdmin(r.admin))
+      .catch(() => setPlatformAdmin(false));
+  }, []);
   useEffect(() => {
     void pathname;
     setOpen(false);
@@ -367,6 +377,15 @@ function UserMenu({
               <CircleHelp className="size-4 text-zinc-500" />
               Ayuda
             </a>
+            {platformAdmin && (
+              <Link
+                href="/admin"
+                className="flex items-center gap-2.5 rounded-xl px-2.5 py-2 text-sm hover:bg-zinc-100 dark:hover:bg-zinc-800"
+              >
+                <ShieldCheck className="size-4 text-zinc-500" />
+                Panel de Selichat
+              </Link>
+            )}
           </div>
           <div className="border-t border-zinc-200 pt-1 dark:border-zinc-800">
             <button

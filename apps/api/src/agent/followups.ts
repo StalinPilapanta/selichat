@@ -16,6 +16,7 @@ import { PLATFORM_PROMPT } from "@chatea/shared";
 import { generateText } from "ai";
 import { and, desc, eq, isNotNull, sql } from "drizzle-orm";
 import type { ModelResolver } from "../ai/models.js";
+import { isTenantBlocked } from "../billing/service.js";
 import type { RealtimeBus } from "../realtime.js";
 import { type SendInput, sendToConversation, type WaConfig } from "../whatsapp/service.js";
 import { toModelMessages } from "./format.js";
@@ -84,6 +85,8 @@ export async function runFollowUps(
   let sent = 0;
   for (const t of tenants) {
     try {
+      // Tienda vencida o suspendida: la IA no escribe (ni recordatorios).
+      if (await isTenantBlocked(deps.db, t.id)) continue;
       sent += await runTenant(deps, t.id, now);
     } catch (e) {
       deps.log?.error({ err: e, tenantId: t.id }, "falló el seguimiento automático");

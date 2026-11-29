@@ -4,6 +4,7 @@ import { fromNodeHeaders } from "better-auth/node";
 import { and, eq } from "drizzle-orm";
 import type { FastifyReply, FastifyRequest } from "fastify";
 import type { Auth } from "../auth.js";
+import { apiOpenWhenBlocked, tenantBilling } from "../billing/service.js";
 
 export interface TenantContext {
   userId: string;
@@ -41,6 +42,17 @@ export function requireTenant(auth: Auth, db: Database, allowed?: readonly Role[
     const role = m.role as Role;
     if (allowed && !allowed.includes(role))
       return reply.code(403).send({ error: "rol_insuficiente" });
+
+    // Prueba terminada sin pago (o suspendida): solo Inicio, configuración y pago.
+    if (!apiOpenWhenBlocked(request.url)) {
+      const { state } = await tenantBilling(db, tenantId);
+      if (state.blocked)
+        return reply.code(402).send({
+          error: "pago_requerido",
+          message: "Tu prueba terminó. Actualiza tu pago para continuar.",
+          status: state.status,
+        });
+    }
 
     request.ctx = { userId: session.user.id, tenantId, role };
   };

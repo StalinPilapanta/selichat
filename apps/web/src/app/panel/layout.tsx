@@ -1,6 +1,7 @@
 "use client";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect } from "react";
+import { BillingGate } from "@/components/BillingGate";
 import { AppShell, type ContentWidth } from "@/components/shell";
 
 /**
@@ -12,7 +13,14 @@ function widthFor(pathname: string): ContentWidth {
   if (p === "/panel/integraciones" || p === "/panel/integraciones/ia") return "lg";
   if (["/panel/integraciones/whatsapp", "/panel/configuracion", "/panel/equipo"].includes(p))
     return "md";
-  if (["/panel/integraciones/dropi", "/panel/integraciones/meta", "/panel/perfil"].includes(p))
+  if (
+    [
+      "/panel/integraciones/dropi",
+      "/panel/integraciones/meta",
+      "/panel/perfil",
+      "/panel/plan",
+    ].includes(p)
+  )
     return "sm";
   return "full";
 }
@@ -95,7 +103,7 @@ export default function PanelLayout({ children }: { children: React.ReactNode })
         }}
       >
         <OrderNotifier tenantId={active.id} />
-        {children}
+        <BillingGate tenantId={active.id}>{children}</BillingGate>
       </AppShell>
     </BrandingProvider>
   );

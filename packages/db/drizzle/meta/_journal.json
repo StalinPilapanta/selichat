@@ -169,6 +169,13 @@
       "when": 1795986993364,
       "tag": "0023_meta_conversiones",
       "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "7",
+      "when": 1795988933300,
+      "tag": "0024_cobros",
+      "breakpoints": true
     }
   ]
 }

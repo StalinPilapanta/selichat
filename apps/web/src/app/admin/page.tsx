@@ -1,0 +1,613 @@
+"use client";
+/** Resumen del dueño de Selichat: métricas, todas las tiendas y acciones por tienda. */
+import {
+  BILLING_STATUS_LABEL,
+  type BillingStatus,
+  PAYMENT_METHODS,
+  type PaymentMethod,
+} from "@chatea/shared";
+import { Bot, Loader2, MessageCircle, Search, Truck, X } from "lucide-react";
+import Link from "next/link";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { ErrorText } from "@/components/ui";
+import { api, errorMessage } from "@/lib/api";
+
+type Store = {
+  id: string;
+  name: string;
+  createdAt: string;
+  owner: { name: string; email: string; phone: string | null } | null;
+  teamSize: number;
+  price: number;
+  notes: string;
+  suspended: boolean;
+  exempt: boolean;
+  pendingPayments: number;
+  status: BillingStatus;
+  blocked: boolean;
+  daysLeft: number;
+  endsAt: string | null;
+  trialEndsAt: string;
+  paidUntil: string | null;
+  whatsapp: boolean;
+  dropi: boolean;
+  ai: boolean;
+  orders30d: number;
+  lastActivity: string | null;
+};
+type Overview = {
+  metrics: {
+    total: number;
+    prueba: number;
+    activa: number;
+    vencida: number;
+    suspendida: number;
+    sinCobro: number;
+    mrr: number;
+    cobradoMes: number;
+    nuevas7d: number;
+    nuevas30d: number;
+    pruebasPorVencer: number;
+    pagosPendientes: number;
+  };
+  stores: Store[];
+};
+
+const fmtDate = (d: string | null) =>
+  d
+    ? new Date(d).toLocaleDateString("es-EC", { day: "2-digit", month: "short", year: "numeric" })
+    : "—";
+const money = (n: number) => `$${n.toLocaleString("es-EC", { maximumFractionDigits: 0 })}`;
+const ago = (d: string | null) => {
+  if (!d) return "Sin actividad";
+  const days = Math.floor((Date.now() - new Date(d).getTime()) / 86_400_000);
+  return days <= 0 ? "Hoy" : days === 1 ? "Ayer" : `Hace ${days} días`;
+};
+
+const STATUS_STYLE: Record<BillingStatus, string> = {
+  prueba: "bg-sky-100 text-sky-800 dark:bg-sky-950 dark:text-sky-200",
+  activa: "bg-brand-100 text-brand-800 dark:bg-brand-900 dark:text-brand-200",
+  vencida: "bg-red-100 text-red-800 dark:bg-red-950 dark:text-red-200",
+  suspendida: "bg-zinc-200 text-zinc-800 dark:bg-zinc-800 dark:text-zinc-200",
+  sin_cobro: "bg-violet-100 text-violet-800 dark:bg-violet-950 dark:text-violet-200",
+};
+const FILTERS: (BillingStatus | "todas")[] = [
+  "todas",
+  "prueba",
+  "activa",
+  "vencida",
+  "suspendida",
+  "sin_cobro",
+];
+
+export default function AdminHome() {
+  const [data, setData] = useState<Overview | null>(null);
+  const [error, setError] = useState("");
+  const [filter, setFilter] = useState<BillingStatus | "todas">("todas");
+  const [q, setQ] = useState("");
+  const [openId, setOpenId] = useState<string | null>(null);
+
+  const load = useCallback(async () => {
+    try {
+      setData(await api<Overview>("/api/admin/overview"));
+    } catch (e) {
+      setError(errorMessage(e));
+    }
+  }, []);
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  const stores = useMemo(() => {
+    const term = q.trim().toLowerCase();
+    return (data?.stores ?? []).filter(
+      (s) =>
+        (filter === "todas" || s.status === filter) &&
+        (!term ||
+          [s.name, s.owner?.name, s.owner?.email, s.owner?.phone]
+            .filter(Boolean)
+            .some((v) => String(v).toLowerCase().includes(term))),
+    );
+  }, [data, filter, q]);
+
+  if (!data)
+    return error ? (
+      <ErrorText>{error}</ErrorText>
+    ) : (
+      <div className="flex items-center gap-2 text-sm text-zinc-500">
+        <Loader2 className="size-4 animate-spin" /> Cargando…
+      </div>
+    );
+  const m = data.metrics;
+  const open = data.stores.find((s) => s.id === openId) ?? null;
+
+  return (
+    <div className="space-y-8">
+      <div>
+        <h1 className="text-2xl font-semibold tracking-tight">Resumen</h1>
+        <p className="text-sm text-zinc-500">Todas las tiendas de Selichat y su estado de pago.</p>
+      </div>
+
+      <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+        <Metric
+          label="Tiendas"
+          value={m.total}
+          hint={`${m.nuevas7d} nuevas esta semana · ${m.nuevas30d} en 30 días`}
+        />
+        <Metric
+          label="Pagando (al día)"
+          value={m.activa}
+          hint={`Ingreso mensual ${money(m.mrr)}`}
+          tone="brand"
+        />
+        <Metric
+          label="En prueba"
+          value={m.prueba}
+          hint={
+            m.pruebasPorVencer
+              ? `${m.pruebasPorVencer} vencen en 3 días o menos`
+              : "Ninguna por vencer"
+          }
+          tone="sky"
+        />
+        <Metric
+          label="Vencidas"
+          value={m.vencida}
+          hint={`${m.suspendida} suspendidas · ${m.sinCobro} sin cobro`}
+          tone={m.vencida ? "red" : undefined}
+        />
+        <Metric
+          label="Ingreso mensual (MRR)"
+          value={money(m.mrr)}
+          hint="Tiendas al día × su precio"
+        />
+        <Metric
+          label="Cobrado este mes"
+          value={money(m.cobradoMes)}
+          hint="Pagos aprobados desde el día 1"
+        />
+        <Link href="/admin/pagos" className="contents">
+          <Metric
+            label="Pagos por revisar"
+            value={m.pagosPendientes}
+            hint={m.pagosPendientes ? "Ver comprobantes →" : "Nada pendiente"}
+            tone={m.pagosPendientes ? "amber" : undefined}
+          />
+        </Link>
+        <Metric
+          label="Conversión de prueba"
+          value={
+            m.activa + m.vencida > 0
+              ? `${Math.round((m.activa / (m.activa + m.vencida)) * 100)}%`
+              : "—"
+          }
+          hint="Al día ÷ (al día + vencidas)"
+        />
+      </div>
+
+      <section className="space-y-3">
+        <div className="flex flex-wrap items-center gap-2">
+          <h2 className="mr-2 text-lg font-semibold">Tiendas</h2>
+          {FILTERS.map((f) => (
+            <button
+              key={f}
+              type="button"
+              onClick={() => setFilter(f)}
+              className={`rounded-full px-3 py-1 text-xs font-medium ${
+                filter === f
+                  ? "bg-zinc-900 text-white dark:bg-white dark:text-zinc-900"
+                  : "bg-zinc-100 text-zinc-600 hover:bg-zinc-200 dark:bg-zinc-800 dark:text-zinc-300"
+              }`}
+            >
+              {f === "todas" ? `Todas (${data.stores.length})` : BILLING_STATUS_LABEL[f]}
+            </button>
+          ))}
+          <label className="relative ml-auto">
+            <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-zinc-400" />
+            <input
+              className="input w-64 pl-9"
+              placeholder="Tienda, dueño, correo o teléfono"
+              value={q}
+              onChange={(e) => setQ(e.target.value)}
+            />
+          </label>
+        </div>
+
+        <div className="overflow-x-auto rounded-2xl border border-zinc-200 dark:border-zinc-800">
+          <table className="w-full min-w-[960px] text-sm">
+            <thead className="bg-zinc-50 text-left text-xs text-zinc-500 dark:bg-zinc-900">
+              <tr>
+                <th className="px-4 py-3 font-medium">Dueño y tienda</th>
+                <th className="px-4 py-3 font-medium">Registro</th>
+                <th className="px-4 py-3 font-medium">Estado de pago</th>
+                <th className="px-4 py-3 font-medium">Conectado</th>
+                <th className="px-4 py-3 font-medium">Pedidos 30 d</th>
+                <th className="px-4 py-3 font-medium">Actividad</th>
+                <th className="px-4 py-3" />
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-zinc-200 dark:divide-zinc-800">
+              {stores.map((s) => (
+                <tr key={s.id} className="hover:bg-zinc-50 dark:hover:bg-zinc-900/60">
+                  <td className="px-4 py-3">
+                    <p className="font-medium">{s.owner?.email ?? "Sin dueño"}</p>
+                    {s.owner?.phone ? (
+                      <a
+                        href={`https://wa.me/${s.owner.phone.replace(/\D/g, "")}`}
+                        target="_blank"
+                        rel="noopener"
+                        className="block text-xs text-brand-700 hover:underline dark:text-brand-300"
+                      >
+                        {s.owner.phone}
+                      </a>
+                    ) : (
+                      <p className="text-xs text-zinc-400">Sin teléfono</p>
+                    )}
+                    <p className="mt-0.5 text-xs text-zinc-500">
+                      {s.name}
+                      {s.owner?.name ? ` · ${s.owner.name}` : ""}
+                    </p>
+                  </td>
+                  <td className="px-4 py-3 whitespace-nowrap text-zinc-600 dark:text-zinc-300">
+                    {fmtDate(s.createdAt)}
+                  </td>
+                  <td className="px-4 py-3">
+                    <span
+                      className={`rounded-full px-2 py-0.5 text-xs font-medium ${STATUS_STYLE[s.status]}`}
+                    >
+                      {BILLING_STATUS_LABEL[s.status]}
+                    </span>
+                    <p className="mt-1 text-xs text-zinc-500">
+                      {s.status === "prueba"
+                        ? `${s.daysLeft} ${s.daysLeft === 1 ? "día" : "días"} de prueba`
+                        : s.status === "activa"
+                          ? `Hasta ${fmtDate(s.paidUntil)}`
+                          : s.status === "vencida"
+                            ? `Venció ${fmtDate(s.paidUntil ?? s.trialEndsAt)}`
+                            : ""}
+                      {s.pendingPayments > 0 && (
+                        <span className="ml-1 font-medium text-amber-600">
+                          · {s.pendingPayments} por revisar
+                        </span>
+                      )}
+                    </p>
+                  </td>
+                  <td className="px-4 py-3">
+                    <div className="flex gap-1.5">
+                      <Conn on={s.whatsapp} icon={MessageCircle} label="WhatsApp" />
+                      <Conn on={s.dropi} icon={Truck} label="Dropi" />
+                      <Conn on={s.ai} icon={Bot} label="IA propia" />
+                    </div>
+                  </td>
+                  <td className="px-4 py-3 tabular-nums">{s.orders30d}</td>
+                  <td className="px-4 py-3 text-xs text-zinc-500">{ago(s.lastActivity)}</td>
+                  <td className="px-4 py-3 text-right">
+                    <button type="button" className="btn-ghost" onClick={() => setOpenId(s.id)}>
+                      Gestionar
+                    </button>
+                  </td>
+                </tr>
+              ))}
+              {stores.length === 0 && (
+                <tr>
+                  <td colSpan={7} className="px-4 py-10 text-center text-sm text-zinc-500">
+                    No hay tiendas con ese filtro.
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      {open && <StorePanel store={open} onClose={() => setOpenId(null)} onChanged={load} />}
+    </div>
+  );
+}
+
+function Metric({
+  label,
+  value,
+  hint,
+  tone,
+}: {
+  label: string;
+  value: number | string;
+  hint?: string;
+  tone?: "brand" | "sky" | "red" | "amber";
+}) {
+  const color =
+    tone === "brand"
+      ? "text-brand-700 dark:text-brand-300"
+      : tone === "sky"
+        ? "text-sky-700 dark:text-sky-300"
+        : tone === "red"
+          ? "text-red-600 dark:text-red-400"
+          : tone === "amber"
+            ? "text-amber-600 dark:text-amber-400"
+            : "";
+  return (
+    <div className="rounded-2xl border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-900">
+      <p className="text-xs text-zinc-500">{label}</p>
+      <p className={`mt-1 text-2xl font-semibold tabular-nums ${color}`}>{value}</p>
+      {hint && <p className="mt-1 text-xs text-zinc-500">{hint}</p>}
+    </div>
+  );
+}
+
+function Conn({ on, icon: Icon, label }: { on: boolean; icon: typeof Bot; label: string }) {
+  return (
+    <span
+      title={`${label}: ${on ? "conectado" : "sin conectar"}`}
+      className={`grid size-7 place-items-center rounded-lg ${
+        on
+          ? "bg-brand-100 text-brand-700 dark:bg-brand-900 dark:text-brand-300"
+          : "bg-zinc-100 text-zinc-300 dark:bg-zinc-800 dark:text-zinc-600"
+      }`}
+    >
+      <Icon className="size-4" />
+    </span>
+  );
+}
+
+/** Acciones sobre una tienda: extender prueba, registrar pago, suspender, sin cobro, precio y notas. */
+function StorePanel({
+  store,
+  onClose,
+  onChanged,
+}: {
+  store: Store;
+  onClose: () => void;
+  onChanged: () => Promise<void>;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState("");
+  const [error, setError] = useState("");
+  const [days, setDays] = useState(7);
+  const [pay, setPay] = useState({
+    method: "transferencia" as PaymentMethod | "manual",
+    months: 1,
+    amount: String(store.price),
+    reference: "",
+  });
+  const [price, setPrice] = useState(String(store.price));
+  const [notes, setNotes] = useState(store.notes);
+
+  async function run(label: string, fn: () => Promise<unknown>) {
+    setBusy(true);
+    setError("");
+    setMsg("");
+    try {
+      await fn();
+      setMsg(label);
+      await onChanged();
+    } catch (e) {
+      setError(errorMessage(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+  const patch = (body: object) => api(`/api/admin/stores/${store.id}`, { method: "PATCH", body });
+
+  return (
+    <div className="fixed inset-0 z-40 flex justify-end">
+      <button
+        type="button"
+        aria-label="Cerrar"
+        className="absolute inset-0 cursor-default bg-black/40"
+        onClick={onClose}
+      />
+      <aside className="relative h-full w-full max-w-md overflow-y-auto bg-white p-6 shadow-2xl dark:bg-zinc-950">
+        <div className="flex items-start justify-between gap-3">
+          <div>
+            <h2 className="text-lg font-semibold">{store.name}</h2>
+            <p className="text-xs text-zinc-500">
+              Registrada el {fmtDate(store.createdAt)} · {store.teamSize}{" "}
+              {store.teamSize === 1 ? "usuario" : "usuarios"}
+            </p>
+            <span
+              className={`mt-2 inline-block rounded-full px-2 py-0.5 text-xs font-medium ${STATUS_STYLE[store.status]}`}
+            >
+              {BILLING_STATUS_LABEL[store.status]}
+              {store.status === "prueba" && ` · ${store.daysLeft} días`}
+              {store.status === "activa" && ` · hasta ${fmtDate(store.paidUntil)}`}
+            </span>
+          </div>
+          <button
+            type="button"
+            aria-label="Cerrar"
+            onClick={onClose}
+            className="rounded-lg p-1 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+          >
+            <X className="size-5" />
+          </button>
+        </div>
+
+        {msg && (
+          <p className="mt-4 rounded-lg bg-brand-50 p-2.5 text-sm text-brand-800 dark:bg-brand-950 dark:text-brand-200">
+            {msg}
+          </p>
+        )}
+        <div className="mt-2">
+          <ErrorText>{error}</ErrorText>
+        </div>
+
+        <Section title="Extender la prueba">
+          <div className="flex gap-2">
+            <select
+              className="input"
+              value={days}
+              onChange={(e) => setDays(Number(e.target.value))}
+            >
+              {[3, 7, 14, 30].map((d) => (
+                <option key={d} value={d}>
+                  +{d} días
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              className="btn shrink-0"
+              disabled={busy}
+              onClick={() =>
+                run(`Prueba extendida ${days} días.`, () => patch({ action: "extend_trial", days }))
+              }
+            >
+              Extender
+            </button>
+          </div>
+        </Section>
+
+        <Section title="Registrar un pago">
+          <p className="text-xs text-zinc-500">
+            Para pagos que te llegaron sin comprobante en Selichat. Queda aprobado al instante.
+          </p>
+          <div className="grid grid-cols-2 gap-2">
+            <select
+              className="input col-span-2"
+              value={pay.method}
+              onChange={(e) => setPay({ ...pay, method: e.target.value as PaymentMethod })}
+            >
+              {(Object.keys(PAYMENT_METHODS) as PaymentMethod[]).map((k) => (
+                <option key={k} value={k}>
+                  {PAYMENT_METHODS[k]}
+                </option>
+              ))}
+              <option value="manual">Otro</option>
+            </select>
+            <select
+              className="input"
+              value={pay.months}
+              onChange={(e) => {
+                const months = Number(e.target.value);
+                setPay({ ...pay, months, amount: String(store.price * months) });
+              }}
+            >
+              {[1, 2, 3, 6, 12].map((n) => (
+                <option key={n} value={n}>
+                  {n === 1 ? "1 mes" : `${n} meses`}
+                </option>
+              ))}
+            </select>
+            <input
+              className="input"
+              inputMode="decimal"
+              value={pay.amount}
+              onChange={(e) => setPay({ ...pay, amount: e.target.value.replace(/[^\d.]/g, "") })}
+              aria-label="Monto"
+            />
+            <input
+              className="input col-span-2"
+              placeholder="Referencia (opcional)"
+              value={pay.reference}
+              onChange={(e) => setPay({ ...pay, reference: e.target.value })}
+            />
+          </div>
+          <button
+            type="button"
+            className="btn w-full"
+            disabled={busy || !pay.amount}
+            onClick={() =>
+              run("Pago registrado.", () =>
+                api(`/api/admin/stores/${store.id}/payments`, {
+                  method: "POST",
+                  body: { ...pay, amount: Number(pay.amount) },
+                }),
+              )
+            }
+          >
+            Registrar pago
+          </button>
+        </Section>
+
+        <Section title="Estado de la tienda">
+          <label className="flex items-start gap-2 text-sm">
+            <input
+              type="checkbox"
+              className="mt-1"
+              checked={store.suspended}
+              disabled={busy}
+              onChange={(e) =>
+                run(e.target.checked ? "Tienda suspendida." : "Tienda reactivada.", () =>
+                  patch({ action: "suspend", value: e.target.checked }),
+                )
+              }
+            />
+            <span>
+              <b>Suspendida</b>: solo ve Inicio, configuración y pago; la IA no responde.
+            </span>
+          </label>
+          <label className="flex items-start gap-2 text-sm">
+            <input
+              type="checkbox"
+              className="mt-1"
+              checked={store.exempt}
+              disabled={busy}
+              onChange={(e) =>
+                run(e.target.checked ? "Tienda sin cobro." : "La tienda vuelve a pagar.", () =>
+                  patch({ action: "exempt", value: e.target.checked }),
+                )
+              }
+            />
+            <span>
+              <b>Sin cobro</b>: para tus tiendas, demos o aliados. Nunca se bloquea.
+            </span>
+          </label>
+        </Section>
+
+        <Section title="Precio mensual (USD)">
+          <div className="flex gap-2">
+            <input
+              className="input"
+              inputMode="decimal"
+              value={price}
+              onChange={(e) => setPrice(e.target.value.replace(/[^\d.]/g, ""))}
+            />
+            <button
+              type="button"
+              className="btn-ghost shrink-0"
+              disabled={busy || !price}
+              onClick={() =>
+                run("Precio actualizado.", () => patch({ action: "price", price: Number(price) }))
+              }
+            >
+              Guardar
+            </button>
+          </div>
+        </Section>
+
+        <Section title="Notas internas">
+          <textarea
+            className="input min-h-24"
+            value={notes}
+            maxLength={1000}
+            placeholder="Solo las ves tú."
+            onChange={(e) => setNotes(e.target.value)}
+          />
+          <button
+            type="button"
+            className="btn-ghost"
+            disabled={busy}
+            onClick={() => run("Notas guardadas.", () => patch({ action: "notes", notes }))}
+          >
+            Guardar notas
+          </button>
+        </Section>
+      </aside>
+    </div>
+  );
+}
+
+function Section({ title, children }: { title: string; children: React.ReactNode }) {
+  return (
+    <section className="mt-6 space-y-2 border-t border-zinc-200 pt-5 dark:border-zinc-800">
+      <h3 className="text-sm font-semibold">{title}</h3>
+      {children}
+    </section>
+  );
+}

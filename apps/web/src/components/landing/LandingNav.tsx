@@ -10,6 +10,7 @@ const LINKS = [
   { href: "#como-funciona", label: "Cómo funciona" },
   { href: "#funciones", label: "Funciones" },
   { href: "#dropi", label: "Dropi" },
+  { href: "#precios", label: "Precios" },
   { href: "#preguntas", label: "Preguntas" },
 ];
 

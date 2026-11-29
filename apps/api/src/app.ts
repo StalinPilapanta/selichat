@@ -11,6 +11,7 @@ import {
   type TranscriberResolver,
 } from "./ai/models.js";
 import { createAuth } from "./auth.js";
+import { isTenantBlocked } from "./billing/service.js";
 import { Geocoder } from "./carriers/agencias-geo.js";
 import type { Env } from "./env.js";
 import { createMailer } from "./mailer.js";
@@ -18,8 +19,10 @@ import { runMetaConversions } from "./meta/conversions.js";
 import { notifyStage, runOrderNotices } from "./orders/notify.js";
 import { type OnStage, syncDropiStatuses } from "./orders/service.js";
 import { RealtimeBus } from "./realtime.js";
+import { adminRoutes } from "./routes/admin.js";
 import { aiRoutes } from "./routes/ai.js";
 import { authRoutes } from "./routes/auth.js";
+import { billingRoutes } from "./routes/billing.js";
 import { dashboardRoutes } from "./routes/dashboard.js";
 import { type ImportDeps, importRoutes } from "./routes/import.js";
 import { inboxRoutes } from "./routes/inbox.js";
@@ -119,8 +122,10 @@ export async function buildApp(env: Env, deps: AppDeps = {}) {
   const resolveTranscriber =
     deps.resolveTranscriber ?? createTranscriberResolver(db, env.ENCRYPTION_KEY);
   const scheduler = new AgentScheduler(
-    (tenantId, conversationId) =>
-      runSalesAgent(
+    async (tenantId, conversationId) => {
+      // Prueba terminada sin pago: los mensajes llegan a la bandeja, pero la IA no responde.
+      if (await isTenantBlocked(db, tenantId)) return;
+      return runSalesAgent(
         {
           db,
           wa,
@@ -134,7 +139,8 @@ export async function buildApp(env: Env, deps: AppDeps = {}) {
         },
         tenantId,
         conversationId,
-      ),
+      );
+    },
     env.AGENT_DEBOUNCE_MS,
     (e, conversationId) =>
       app.log.error({ err: e, conversationId }, "error en el turno del agente"),
@@ -192,6 +198,9 @@ export async function buildApp(env: Env, deps: AppDeps = {}) {
     onInbound: (t, c) => scheduler.schedule(t, c),
   });
   await app.register(metaRoutes, { auth, db, wa });
+  const platform = { mail, adminEmails: env.PLATFORM_ADMIN_EMAILS, webUrl: env.WEB_URL };
+  await app.register(billingRoutes, { auth, db, ...platform });
+  await app.register(adminRoutes, { auth, db, ...platform });
   await app.register(orderRoutes, {
     auth,
     db,

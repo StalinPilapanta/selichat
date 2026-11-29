@@ -2,12 +2,14 @@
  * Página pública de Selichat: qué hace, cómo funciona y con qué se conecta. Arriba, «Ingresar»
  * y «Crear cuenta». Siempre en modo oscuro y con el verde de Selichat (no el de una tienda).
  */
-import { brandCssVars } from "@chatea/shared";
+import { brandCssVars, MONTHLY_PRICE, TRIAL_DAYS } from "@chatea/shared";
 import {
   BellRing,
   Bot,
+  Check,
   CheckCircle2,
   ClipboardCheck,
+  CreditCard,
   KanbanSquare,
   MapPin,
   PackageCheck,
@@ -95,7 +97,40 @@ const FEATURES = [
   },
 ];
 
+/** Lo que incluye el plan (una sola mensualidad por tienda). */
+const INCLUDED = [
+  "IA vendedora 24/7 en tu WhatsApp (API oficial de Meta)",
+  "Pedidos a Dropi sin copiar datos, con sus estados de vuelta",
+  "Avisos al cliente: guía, en camino, en agencia y entregado",
+  "Catálogo con importación desde Dropi y Chatea Pro",
+  "Bandeja compartida, leads y tablero de pedidos",
+  "Tu equipo: asesores y logística sin costo extra",
+  "Medición de ventas de tus anuncios en Meta",
+  "Soporte por WhatsApp",
+];
+const PAY_WITH = ["Transferencia bancaria", "Deuna", "Payphone", "Wallet de Dropi"];
+
 const FAQ = [
+  {
+    q: "¿Cuánto cuesta Selichat?",
+    a: `$${MONTHLY_PRICE} al mes por tienda, con los primeros ${TRIAL_DAYS} días gratis. Sin contrato: pagas mes a mes y puedes adelantar varios meses.`,
+  },
+  {
+    q: "¿Necesito tarjeta para probarlo?",
+    a: `No. Creas tu cuenta y tienes ${TRIAL_DAYS} días con todo incluido. Pagas solo si decides seguir.`,
+  },
+  {
+    q: "¿Cómo pago?",
+    a: "Por transferencia bancaria, Deuna, Payphone o desde tu wallet de Dropi. Subes el comprobante en «Plan y pago» y tu tienda queda al día.",
+  },
+  {
+    q: "¿Qué pasa cuando termina la prueba?",
+    a: "Tus datos se quedan guardados y los mensajes siguen llegando, pero la IA deja de responder hasta que actualices tu pago. Al pagar, todo vuelve a funcionar al instante.",
+  },
+  {
+    q: "¿Hay otros costos?",
+    a: "La IA la usas con tu propia cuenta (Claude, OpenAI, Gemini o Grok), así que su consumo lo cobra ese proveedor directamente. Meta cobra aparte algunas conversaciones de WhatsApp según su tarifa.",
+  },
   {
     q: "¿Necesito WhatsApp Business?",
     a: "Sí, conectas tu número con la API oficial de Meta (WhatsApp Cloud API). Te guiamos paso a paso desde Integraciones.",
@@ -157,7 +192,11 @@ export default function Home() {
               </a>
             </div>
             <ul className="mt-6 flex flex-wrap gap-x-5 gap-y-2 text-sm text-zinc-400">
-              {["Entras con tu correo o con Google", "Sin programar ni armar flujos"].map((t) => (
+              {[
+                `${TRIAL_DAYS} días gratis, sin tarjeta`,
+                "Entras con tu correo o con Google",
+                "Sin programar ni armar flujos",
+              ].map((t) => (
                 <li key={t} className="flex items-center gap-1.5">
                   <CheckCircle2 className="size-4 text-brand-400" /> {t}
                 </li>
@@ -279,6 +318,88 @@ export default function Home() {
         </div>
       </section>
 
+      {/* Precios */}
+      <section id="precios" className="mx-auto max-w-6xl scroll-mt-20 px-5 py-20">
+        <div className="text-center">
+          <span className="badge badge-brand">Precio simple</span>
+          <h2 className="mt-4 text-3xl font-bold tracking-tight text-white md:text-4xl">
+            Un solo plan, todo incluido
+          </h2>
+          <p className="mx-auto mt-3 max-w-2xl text-zinc-400">
+            Pruébalo {TRIAL_DAYS} días gratis. Si te sirve, sigues por ${MONTHLY_PRICE} al mes:
+            menos de lo que cuesta un asesor un par de días.
+          </p>
+        </div>
+        <div className="mx-auto mt-10 grid max-w-5xl gap-6 lg:grid-cols-[1.2fr_1fr]">
+          <div className="rounded-3xl border border-brand-500/40 bg-gradient-to-b from-brand-900/40 to-[#1b2537] p-8 shadow-2xl shadow-black/30">
+            <div className="flex flex-wrap items-start justify-between gap-4">
+              <div>
+                <h3 className="text-xl font-semibold text-white">Plan Selichat</h3>
+                <p className="text-sm text-zinc-400">Por tienda, con todo tu equipo</p>
+              </div>
+              <span className="rounded-full bg-brand-500/15 px-3 py-1 text-xs font-semibold text-brand-300">
+                {TRIAL_DAYS} días gratis
+              </span>
+            </div>
+            <div className="mt-6 flex items-end gap-1">
+              <span className="text-5xl font-extrabold tracking-tight text-white">
+                ${MONTHLY_PRICE}
+              </span>
+              <span className="pb-1.5 text-zinc-400">/ mes</span>
+            </div>
+            <p className="mt-1 text-sm text-zinc-400">Sin contrato. Cancelas cuando quieras.</p>
+            <ul className="mt-6 grid gap-2.5 sm:grid-cols-2">
+              {INCLUDED.map((t) => (
+                <li key={t} className="flex gap-2 text-sm text-zinc-200">
+                  <Check className="mt-0.5 size-4 shrink-0 text-brand-400" /> {t}
+                </li>
+              ))}
+            </ul>
+            <Link href="/registro" className="btn btn-lg mt-8 w-full justify-center">
+              Empezar mis {TRIAL_DAYS} días gratis
+            </Link>
+          </div>
+          <div className="space-y-6">
+            <div className="rounded-3xl border border-white/10 bg-[#1b2537] p-6">
+              <div className="flex items-center gap-2 font-semibold text-white">
+                <CreditCard className="size-5 text-brand-400" /> Pagas como prefieras
+              </div>
+              <ul className="mt-4 flex flex-wrap gap-2">
+                {PAY_WITH.map((m) => (
+                  <li
+                    key={m}
+                    className="rounded-full border border-white/10 bg-white/5 px-3 py-1.5 text-sm text-zinc-200"
+                  >
+                    {m}
+                  </li>
+                ))}
+              </ul>
+              <p className="mt-4 text-sm text-zinc-400">
+                Subes el comprobante desde tu panel y tu tienda queda al día. Puedes adelantar 3, 6
+                o 12 meses.
+              </p>
+            </div>
+            <div className="rounded-3xl border border-white/10 bg-[#1b2537] p-6">
+              <div className="font-semibold text-white">¿Cómo funciona la prueba?</div>
+              <ol className="mt-4 space-y-3 text-sm text-zinc-300">
+                {[
+                  "Creas tu cuenta y tu tienda en 2 minutos.",
+                  `Conectas WhatsApp, tu IA y Dropi: tienes ${TRIAL_DAYS} días con todo.`,
+                  "Te avisamos antes de que termine. Si te sirve, pagas y sigues vendiendo.",
+                ].map((t, i) => (
+                  <li key={t} className="flex gap-3">
+                    <span className="grid size-6 shrink-0 place-items-center rounded-full bg-brand-500/15 text-xs font-bold text-brand-300">
+                      {i + 1}
+                    </span>
+                    {t}
+                  </li>
+                ))}
+              </ol>
+            </div>
+          </div>
+        </div>
+      </section>
+
       {/* Preguntas */}
       <section id="preguntas" className="scroll-mt-20 border-t border-white/5 bg-[#172033]">
         <div className="mx-auto max-w-3xl px-5 py-20">
@@ -316,7 +437,8 @@ export default function Home() {
             Deja que Selichat atienda por ti
           </h2>
           <p className="mx-auto mt-3 max-w-xl text-zinc-300">
-            Crea tu cuenta, conecta tu WhatsApp, tu IA y tu Dropi, y empieza a vender.
+            Crea tu cuenta, conecta tu WhatsApp, tu IA y tu Dropi, y empieza a vender. {TRIAL_DAYS}{" "}
+            días gratis, luego ${MONTHLY_PRICE} al mes.
           </p>
           <div className="mt-8 flex flex-wrap justify-center gap-3">
             <Link href="/registro" className="btn btn-lg">

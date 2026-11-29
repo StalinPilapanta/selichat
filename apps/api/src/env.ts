@@ -15,6 +15,19 @@ const schema = z.object({
    * Por defecto sí; en pruebas no (las pruebas crean cuentas sin bandeja de correo).
    */
   REQUIRE_EMAIL_VERIFICATION: z.enum(["true", "false"]).optional(),
+  /**
+   * Correos del dueño de Selichat (separados por coma): entran al panel de administración de la
+   * plataforma (/admin). Solo cuentas con el correo confirmado.
+   */
+  PLATFORM_ADMIN_EMAILS: z
+    .string()
+    .default("")
+    .transform((v) =>
+      v
+        .split(",")
+        .map((e) => e.trim().toLowerCase())
+        .filter(Boolean),
+    ),
   SMTP_URL: z.string().optional(),
   EMAIL_FROM: z.string().default("Chatea <no-reply@example.com>"),
   LOG_LEVEL: z.string().default("info"),
