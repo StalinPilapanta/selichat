@@ -32,6 +32,8 @@ export const tenantSettings = pgTable("tenant_settings", {
   brandName: text("brand_name"),
   brandColor: text("brand_color"),
   logoUrl: text("logo_url"),
+  /** Ventas reportadas a Meta (Conversions API para WhatsApp); null = apagado. */
+  metaConversions: jsonb("meta_conversions").$type<Record<string, unknown>>(),
   ...timestamps,
 });
 

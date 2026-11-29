@@ -7,6 +7,7 @@ export * from "./countries.js";
 export * from "./crypto.js";
 export * from "./currencies.js";
 export * from "./leads.js";
+export * from "./meta-conversions.js";
 export * from "./orders.js";
 export * from "./prompts.js";
 export * from "./roles.js";

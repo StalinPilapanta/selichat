@@ -12,7 +12,8 @@ function widthFor(pathname: string): ContentWidth {
   if (p === "/panel/integraciones" || p === "/panel/integraciones/ia") return "lg";
   if (["/panel/integraciones/whatsapp", "/panel/configuracion", "/panel/equipo"].includes(p))
     return "md";
-  if (p === "/panel/integraciones/dropi" || p === "/panel/perfil") return "sm";
+  if (["/panel/integraciones/dropi", "/panel/integraciones/meta", "/panel/perfil"].includes(p))
+    return "sm";
   return "full";
 }
 

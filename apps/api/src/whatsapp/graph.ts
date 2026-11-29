@@ -74,6 +74,24 @@ export class Graph {
     return this.call<{ success: boolean }>("POST", `${wabaId}/subscribed_apps`);
   }
 
+  /** Píxel de WhatsApp (dataset) de la WABA, si ya existe; Meta lo crea uno por WABA. */
+  async findDataset(wabaId: string) {
+    const r = await this.call<{ id?: string; data?: { id: string }[] }>("GET", `${wabaId}/dataset`);
+    return r.id ?? r.data?.[0]?.id ?? null;
+  }
+  /** Crea el dataset de la WABA (si ya había uno, Meta devuelve ese mismo). */
+  async createDataset(wabaId: string) {
+    const r = await this.call<{ id: string }>("POST", `${wabaId}/dataset`);
+    return r.id;
+  }
+  /** Conversions API: eventos del dataset (ventas de anuncios de clic a WhatsApp). */
+  sendEvents(datasetId: string, body: Record<string, unknown>) {
+    return this.call<{ events_received?: number; fbtrace_id?: string }>(
+      "POST",
+      `${datasetId}/events`,
+      body,
+    );
+  }
   /** App de Meta a la que pertenece el token. */
   tokenApp() {
     return this.call<{ id: string; name?: string }>("GET", "app?fields=id,name");

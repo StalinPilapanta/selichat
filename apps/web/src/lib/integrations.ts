@@ -47,9 +47,10 @@ export const INTEGRATIONS: IntegrationInfo[] = [
   {
     key: "meta",
     icon: Megaphone,
-    name: "Meta (Conversiones)",
-    description: "Eventos de compra y lead hacia tus campañas de Meta Ads.",
-    phase: "Fase 4",
+    name: "Meta (ventas de anuncios)",
+    description:
+      "Avisa a Meta qué chats de tus anuncios terminaron en venta, para que tus campañas aprendan.",
+    href: "/panel/integraciones/meta",
   },
   {
     key: "sms",

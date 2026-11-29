@@ -14,6 +14,7 @@ import { createAuth } from "./auth.js";
 import { Geocoder } from "./carriers/agencias-geo.js";
 import type { Env } from "./env.js";
 import { createMailer } from "./mailer.js";
+import { runMetaConversions } from "./meta/conversions.js";
 import { notifyStage, runOrderNotices } from "./orders/notify.js";
 import { type OnStage, syncDropiStatuses } from "./orders/service.js";
 import { RealtimeBus } from "./realtime.js";
@@ -23,6 +24,7 @@ import { dashboardRoutes } from "./routes/dashboard.js";
 import { type ImportDeps, importRoutes } from "./routes/import.js";
 import { inboxRoutes } from "./routes/inbox.js";
 import { leadRoutes } from "./routes/leads.js";
+import { metaRoutes } from "./routes/meta.js";
 import { orderRoutes } from "./routes/orders.js";
 import { productRoutes } from "./routes/products.js";
 import { promptRoutes } from "./routes/prompts.js";
@@ -152,6 +154,12 @@ export async function buildApp(env: Env, deps: AppDeps = {}) {
             await runLeadHousekeeping(db);
           } catch (err) {
             app.log.error({ err }, "falló la pasada de recordatorios");
+          }
+          try {
+            // Ventas de anuncios de clic a WhatsApp → Meta (solo tiendas que lo activaron).
+            await runMetaConversions({ db, wa });
+          } catch (err) {
+            app.log.error({ err }, "falló el reporte de ventas a Meta");
           } finally {
             followUpsBusy = false;
           }
@@ -183,6 +191,7 @@ export async function buildApp(env: Env, deps: AppDeps = {}) {
     publicBaseUrl: env.WEB_URL,
     onInbound: (t, c) => scheduler.schedule(t, c),
   });
+  await app.register(metaRoutes, { auth, db, wa });
   await app.register(orderRoutes, {
     auth,
     db,

@@ -29,6 +29,8 @@ export const channels = pgTable(
     appSecretEnc: text("app_secret_enc").notNull(),
     /** PIN de verificación en dos pasos (cifrado) cuando Selichat registró el número. */
     twoStepPinEnc: text("two_step_pin_enc"),
+    /** Píxel de WhatsApp (dataset de Meta) del número: mide ventas de anuncios de clic a WhatsApp. */
+    metaDatasetId: text("meta_dataset_id"),
     /** Token que se pega en Meta para verificar el webhook (no es secreto crítico). */
     verifyToken: text("verify_token").notNull(),
     status: text("status").notNull().default("pendiente"), // pendiente | activo | error
