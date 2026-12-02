@@ -352,6 +352,21 @@ export default function DropiPage() {
         </section>
 
         <section className="card space-y-3">
+          <h2 className="font-medium">Transportadora a domicilio</h2>
+          {mcp ? (
+            <CarrierPicker
+              excluded={options.excludedCarriers}
+              onChange={(v) => set("excludedCarriers", v)}
+            />
+          ) : (
+            <p className="text-xs text-amber-700 dark:text-amber-300">
+              Con la conexión por token, Dropi elige la transportadora. Para que Selichat use la más
+              barata a domicilio, pulsa «Cambiar a mi cuenta Dropi» arriba.
+            </p>
+          )}
+        </section>
+
+        <section className="card space-y-3">
           <h2 className="font-medium">Antes de subir a Dropi</h2>
           <label className="block text-sm">
             <span className="label">
@@ -480,6 +495,68 @@ export default function DropiPage() {
       </form>
       <AgencyFinder />
     </>
+  );
+}
+
+/** Transportadoras de la cuenta Dropi: las desmarcadas no se usan a domicilio. */
+function CarrierPicker({
+  excluded,
+  onChange,
+}: {
+  excluded: string[];
+  onChange: (v: string[]) => void;
+}) {
+  const [carriers, setCarriers] = useState<string[] | null>(null);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    api<{ available: boolean; carriers: string[] }>("/api/integrations/dropi/carriers")
+      .then((r) => setCarriers(r.carriers))
+      .catch((e) => {
+        setCarriers([]);
+        setError(errorMessage(e));
+      });
+  }, []);
+  const off = new Set(excluded.map((x) => x.toUpperCase()));
+  // Las excluidas que ya no están en la cuenta se siguen mostrando para poder quitarlas.
+  const all = [...new Set([...(carriers ?? []), ...off])].sort();
+  return (
+    <div className="space-y-2 text-sm">
+      <div>
+        <span className="label">Transportadoras para entrega a domicilio</span>
+        <span className="block text-xs text-zinc-500">
+          Se elige la más barata que cotice el envío entre las marcadas. En agencia siempre es
+          Servientrega.
+        </span>
+      </div>
+      {carriers === null ? (
+        <p className="text-xs text-zinc-500">Cargando transportadoras de Dropi…</p>
+      ) : all.length === 0 ? (
+        <p className="text-xs text-zinc-500">Dropi no devolvió transportadoras para tu cuenta.</p>
+      ) : (
+        <div className="grid gap-1 sm:grid-cols-2">
+          {all.map((c) => (
+            <label key={c} className="flex items-center gap-2">
+              <input
+                type="checkbox"
+                checked={!off.has(c)}
+                onChange={(e) =>
+                  onChange(
+                    e.target.checked
+                      ? excluded.filter((x) => x.toUpperCase() !== c)
+                      : [...excluded, c],
+                  )
+                }
+              />
+              {c}
+              {carriers && !carriers.includes(c) && (
+                <span className="text-xs text-zinc-400">(ya no está en tu cuenta)</span>
+              )}
+            </label>
+          ))}
+        </div>
+      )}
+      <ErrorText>{error}</ErrorText>
+    </div>
   );
 }
 

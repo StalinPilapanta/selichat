@@ -99,6 +99,7 @@ export function toForm(p: any): ProductForm {
       "label",
       "featured",
       "freeShipping",
+      "homeDeliveryFee",
       "dropiProductId",
     ]),
     media: pick(p.media, ["kind", "url", "usage", "caption"]),
@@ -625,10 +626,11 @@ export function ProductEditor({
                 label: "",
                 featured: false,
                 freeShipping: false,
+                homeDeliveryFee: null,
                 dropiProductId: null,
               })}
               render={(o, s) => (
-                <div className="grid gap-2 sm:grid-cols-[6rem_8rem_1fr_9rem]">
+                <div className="grid gap-2 sm:grid-cols-[6rem_8rem_8rem_1fr_9rem]">
                   <Field label="Cantidad">
                     <input
                       className="input"
@@ -644,6 +646,18 @@ export function ProductEditor({
                       inputMode="decimal"
                       value={o.totalPrice}
                       onChange={(e) => s({ totalPrice: e.target.value.replace(",", ".") })}
+                    />
+                  </Field>
+                  <Field label="+ a domicilio">
+                    <input
+                      className="input"
+                      inputMode="decimal"
+                      placeholder="0"
+                      title="Recargo que se suma al total si el cliente pide entrega a domicilio. En agencia no se cobra."
+                      value={o.homeDeliveryFee ?? ""}
+                      onChange={(e) =>
+                        s({ homeDeliveryFee: e.target.value.replace(",", ".").trim() || null })
+                      }
                     />
                   </Field>
                   <Field label="Detalle">
@@ -664,7 +678,7 @@ export function ProductEditor({
                       onChange={(e) => s({ dropiProductId: e.target.value.trim() || null })}
                     />
                   </Field>
-                  <div className="flex gap-4 text-sm sm:col-span-4">
+                  <div className="flex gap-4 text-sm sm:col-span-5">
                     <label className="flex items-center gap-2">
                       <input
                         type="checkbox"

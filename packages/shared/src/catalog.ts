@@ -74,6 +74,8 @@ export const productInputSchema = z.object({
         label: z.string().max(120).default(""),
         featured: z.boolean().default(false),
         freeShipping: z.boolean().default(false),
+        /** Recargo si es entrega a domicilio (vacío = sin recargo; en agencia nunca). */
+        homeDeliveryFee: optionalPrice,
         /** ID del combo en Dropi (vacío = el ID del producto con la cantidad). */
         dropiProductId: z
           .string()

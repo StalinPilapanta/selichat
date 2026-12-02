@@ -167,7 +167,17 @@ export async function loadAgentPrompt(
       catalogForPrompt(product, { name: opts.tenantName, country: opts.country }),
     ),
   });
-  return { text: composed.text, media: product.media };
+  // Recargos por entrega a domicilio: el sistema los suma al pedido; la IA debe decirlos.
+  const fees = product.offers.filter((o) => Number(o.homeDeliveryFee ?? 0) > 0);
+  const feeText = fees.length
+    ? `\n\n---\n\nRECARGO POR ENTREGA A DOMICILIO (lo suma el sistema al pedido; inclúyelo en el resumen y en el total que le confirmas al cliente; si retira en agencia no hay recargo):\n${fees
+        .map(
+          (o) =>
+            `- ${o.quantity} x $${o.totalPrice}: a domicilio +$${Number(o.homeDeliveryFee).toFixed(2)} = $${(Number(o.totalPrice) + Number(o.homeDeliveryFee)).toFixed(2)}`,
+        )
+        .join("\n")}`
+    : "";
+  return { text: composed.text + feeText, media: product.media };
 }
 
 /** Nombre, país y zona horaria de la tienda. */
@@ -211,7 +221,7 @@ export interface TurnIO {
 }
 
 /** Tiempo máximo para la dirección aproximada de una ubicación GPS. */
-const REVERSE_BUDGET_MS = 5_000;
+const REVERSE_BUDGET_MS = 12_000;
 
 const LOCATION_PROMPT = (domicilio: boolean, agencia: boolean) =>
   `- use_location: el cliente compartió su ubicación GPS ([ubicación GPS del cliente] en el chat). Úsala en vez de pedirle que escriba la dirección:${
@@ -222,7 +232,7 @@ const LOCATION_PROMPT = (domicilio: boolean, agencia: boolean) =>
   }${
     domicilio
       ? `
-  · para="domicilio": guarda el punto en el pedido (el mensajero lo recibe como enlace de mapa) y te da la dirección aproximada. Confírmasela al cliente y pídele lo que falte para encontrarlo: número de casa o departamento y una referencia (color de la casa, un local cercano). Regístralo con update_order_data.`
+  · para="domicilio": guarda el punto en el pedido (el mensajero lo recibe como enlace de mapa) y te da la dirección aproximada con la calle transversal más cercana. Confírmasela al cliente y pídele lo que falte para encontrarlo: número de casa o departamento y una referencia (color de la casa, un local cercano). Regístralo con update_order_data.`
       : ""
   }${
     domicilio && agencia
@@ -630,11 +640,19 @@ ${describeCheckout(t.checkout, rules)}${
               }
               if (!homeOk(ciudad)) return { ok: false, motivo: homeDenied(ciudad) };
               const aproximada = loc.place || geo?.direccion || "";
+              // Ya escribió su dirección: se le suma la transversal del mapa como referencia.
+              const escrita = state.direccion?.trim();
+              const cruce = geo?.transversal;
+              const direccion = escrita
+                ? cruce && !normCity(escrita).includes(normCity(cruce))
+                  ? `${escrita} y ${cruce}`.slice(0, 300)
+                  : escrita
+                : aproximada || undefined;
               state = {
                 ...state,
                 ciudad,
                 provincia,
-                direccion: state.direccion?.trim() ? state.direccion : aproximada || undefined,
+                direccion,
                 referencia: withMapLink(state.referencia, mapsLink(loc)),
                 etapa: state.etapa === "confirmado" ? "confirmado" : "datos",
               };
@@ -643,6 +661,7 @@ ${describeCheckout(t.checkout, rules)}${
                 ok: true,
                 guardado: "El punto del mapa quedó en la referencia del pedido.",
                 direccionAproximada: aproximada || "(sin nombre de calle en el mapa)",
+                calleTransversal: geo?.transversal || undefined,
                 barrio: geo?.barrio || undefined,
                 ciudad: ciudad || undefined,
                 provincia: provincia || undefined,

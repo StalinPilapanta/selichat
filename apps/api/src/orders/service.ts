@@ -550,8 +550,13 @@ export function orderLine(
   product: FullProduct,
   quantity: number,
   variantName?: string,
+  /** Entrega a domicilio: se suma el recargo de la oferta (en agencia no). */
+  home = false,
 ): { line: OrderItem; total: number } {
-  const { total, variant, offer } = priceLine(product, quantity, variantName);
+  const priced = priceLine(product, quantity, variantName);
+  const { variant, offer } = priced;
+  const fee = home ? Number(offer?.homeDeliveryFee ?? 0) : 0;
+  const total = priced.total + Math.max(fee, 0);
   const comboId = offer?.dropiProductId?.trim();
   return {
     total,
@@ -594,7 +599,7 @@ export async function createOrderFromConversation(
     const [settings] = await tx.select().from(tenantSettings);
 
     const quantity = quantityFor(product, st.cantidad);
-    const { total, line } = orderLine(product, quantity, st.variante);
+    const { total, line } = orderLine(product, quantity, st.variante, !st.agencia?.trim());
     const customer: OrderCustomer = {
       ...splitName(st.nombre ?? row.contact.name ?? row.contact.profileName ?? ""),
       telefono: (st.telefono ?? "").replace(/\D/g, "") || row.contact.phone,
@@ -660,6 +665,96 @@ export interface ManualOrderInput {
   notes: string;
   /** Pedido armado desde una conversación: queda ligado a ella y a su contacto. */
   conversationId?: string;
+  /** Transportadora elegida a mano para domicilio (vacío = la más barata al subir). */
+  carrier?: string | null;
+}
+
+/** Transportadora que se guarda en el pedido: agencia = Servientrega; domicilio = la elegida. */
+const chosenCarrier = (input: ManualOrderInput) =>
+  input.customer.agencia?.trim() ? "SERVIENTREGA" : input.carrier?.trim().toUpperCase() || null;
+
+/** Productos tal como se suben a Dropi (combos = 1 unidad al precio total). */
+const dropiProducts = (items: OrderItem[]) =>
+  items.map((i) => ({
+    id: Number(i.dropiProductId),
+    price: Number(i.dropiPrice ?? i.unitPrice),
+    quantity: i.dropiQuantity ?? i.quantity,
+    ...(i.dropiVariationId ? { variation_id: Number(i.dropiVariationId) } : {}),
+  }));
+
+export interface ShippingQuote {
+  /** false = sin Dropi conectado con la cuenta (MCP): no se puede cotizar. */
+  available: boolean;
+  /** Motivo si no se pudo cotizar (ciudad sin cobertura, producto sin ID…). */
+  message?: string;
+  agencia: boolean;
+  options: { carrier: string; cost: number | null; error: string; excluded: boolean }[];
+  /** La que se usaría si no eligen otra. */
+  recommended: string | null;
+}
+
+/** Cotiza el envío de un pedido manual (antes de crearlo o de subirlo). */
+export async function quoteManual(
+  deps: DropiDeps,
+  tenantId: string,
+  input: ManualOrderInput,
+): Promise<ShippingQuote> {
+  const agencia = Boolean(input.customer.agencia?.trim());
+  const empty = { agencia, options: [], recommended: agencia ? "SERVIENTREGA" : null };
+  const dropi = await loadDropi(deps, tenantId);
+  const quote = dropi?.client.quote?.bind(dropi.client);
+  if (!dropi || !quote)
+    return {
+      ...empty,
+      available: false,
+      message: "Para cotizar, conecta Dropi con tu cuenta (Integraciones → Dropi).",
+    };
+  const { client, config } = dropi;
+  const lines = await withTenant(deps.db, tenantId, async (tx) => {
+    const [settings] = await tx.select().from(tenantSettings);
+    return (await priceManual(tx, input, settings?.currency || "USD")).lines;
+  });
+  const sinId = lines.find((l) => !l.dropiProductId);
+  if (sinId) return { ...empty, available: true, message: `«${sinId.name}» no tiene ID de Dropi.` };
+  const place = await resolvePlace(
+    client,
+    input.rateType,
+    input.customer.ciudad,
+    input.customer.provincia,
+    deps.db,
+  );
+  if (!place.ok || !place.cityId)
+    return {
+      ...empty,
+      available: true,
+      message: place.ok ? "Ciudad sin código en Dropi." : place.reason,
+    };
+  const q = await quote({
+    cityId: place.cityId,
+    zipCode: place.zipCode || null,
+    daneCode: place.daneCode || undefined,
+    cashOnDelivery: input.rateType === "CON RECAUDO",
+    products: dropiProducts(lines).map((x) => ({
+      id: x.id,
+      quantity: x.quantity,
+      price: x.price,
+      variationId: x.variation_id,
+    })),
+  });
+  const excluded = config.options.excludedCarriers.map((x) => x.toUpperCase());
+  const options = q.options
+    .map((o) => ({
+      carrier: o.carrier.toUpperCase(),
+      cost: o.cost,
+      error: o.error,
+      excluded: !agencia && excluded.some((x) => o.carrier.toUpperCase().includes(x)),
+    }))
+    .filter((o) => !agencia || o.carrier.includes("SERVIENTREGA"))
+    .sort((a, b) => (a.cost ?? Number.POSITIVE_INFINITY) - (b.cost ?? Number.POSITIVE_INFINITY));
+  const recommended = agencia
+    ? "SERVIENTREGA"
+    : (options.find((o) => o.cost != null && !o.excluded)?.carrier ?? null);
+  return { available: true, agencia, options, recommended };
 }
 
 /** Líneas con el precio del catálogo (ofertas, variantes) y el total cobrado. */
@@ -670,7 +765,12 @@ async function priceManual(tx: Tx, input: ManualOrderInput, fallbackCurrency: st
   for (const it of input.items) {
     const product = await loadProduct(tx, it.productId);
     if (!product) throw new OrderError("Uno de los productos ya no existe.");
-    const { total, line } = orderLine(product, it.quantity, it.variant);
+    const { total, line } = orderLine(
+      product,
+      it.quantity,
+      it.variant,
+      !input.customer.agencia?.trim(),
+    );
     sum += total;
     currency = product.currency || currency;
     lines.push(line);
@@ -756,6 +856,7 @@ export async function createManualOrder(db: Database, tenantId: string, input: M
         currency,
         rateType: input.rateType,
         notes: manualNotes(input),
+        carrier: chosenCarrier(input),
       })
       .returning();
     if (!order) throw new OrderError("No se pudo crear el pedido.");
@@ -812,6 +913,7 @@ export async function updateManualOrder(
         currency,
         rateType: input.rateType,
         notes: manualNotes(input),
+        carrier: chosenCarrier(input),
         stage,
         uploadError: null,
       })
@@ -944,12 +1046,7 @@ async function doUpload(
         );
     }
 
-    const products = order.items.map((i) => ({
-      id: Number(i.dropiProductId),
-      price: Number(i.dropiPrice ?? i.unitPrice),
-      quantity: i.dropiQuantity ?? i.quantity,
-      ...(i.dropiVariationId ? { variation_id: Number(i.dropiVariationId) } : {}),
-    }));
+    const products = dropiProducts(order.items);
 
     // Stock y costo de proveedor: Dropi rechaza vender por debajo del costo.
     if (config.options.checkStock && client.productInfo) {
@@ -971,7 +1068,11 @@ async function doUpload(
 
     // Cotización: confirma cobertura y costo de envío antes de crear (como el bot de ventas).
     let shippingCost: string | null = null;
-    if (config.options.quoteBeforeUpload && client.quote && place.cityId) {
+    /** A domicilio: la transportadora más barata que cotizó (sin las excluidas). */
+    // Elegida a mano antes de subir (pedido manual o corregido): se respeta.
+    const manual = !c.agencia && order.carrier ? order.carrier.toUpperCase() : "";
+    let carrier: string | null = c.agencia ? "SERVIENTREGA" : manual || null;
+    if ((config.options.quoteBeforeUpload || !c.agencia) && client.quote && place.cityId) {
       const q = await client
         .quote({
           cityId: place.cityId,
@@ -987,22 +1088,28 @@ async function doUpload(
         })
         .catch(() => null); // la cotización no responde: no se bloquea la venta
       if (q?.options.length) {
-        const ok = q.options.filter((o) => o.cost != null);
-        const want = c.agencia ? "SERVIENTREGA" : "";
+        const excluded = config.options.excludedCarriers.map((x) => x.toUpperCase());
+        const ok = q.options.filter(
+          (o) =>
+            o.cost != null &&
+            (Boolean(c.agencia) || !excluded.some((x) => o.carrier.toUpperCase().includes(x))),
+        );
+        const want = c.agencia ? "SERVIENTREGA" : manual;
         const pick = want
           ? q.options.find((o) => o.carrier.toUpperCase().includes(want))
           : ok.sort((a, b) => (a.cost ?? 0) - (b.cost ?? 0))[0];
         if (want && (!pick || pick.cost == null))
           return fail(
-            `Servientrega no cotiza este envío${pick?.error ? `: ${pick.error}` : " (no aparece en la cotización)"}.`,
+            `${want} no cotiza este envío${pick?.error ? `: ${pick.error}` : " (no aparece en la cotización)"}.${manual ? " Elige otra transportadora en el pedido." : ""}`,
           );
-        if (!want && !ok.length)
+        if (!want && !ok.length && config.options.quoteBeforeUpload)
           return fail(
             `Ninguna transportadora pudo cotizar este envío: ${q.options
               .map((o) => `${o.carrier} — ${o.error || "sin motivo"}`)
               .join("; ")}`.slice(0, 400),
           );
         if (pick?.cost != null) shippingCost = pick.cost.toFixed(2);
+        if (!want && pick?.carrier) carrier = pick.carrier;
       }
     }
 
@@ -1016,8 +1123,8 @@ async function doUpload(
           ? c.agencia // NOMBRE---SECTOR---DIRECCIÓN, el formato de retiro de las guías
           : [`RETIRO EN OFICINA: ${c.agencia}`, c.direccion].filter(Boolean).join(" — ")
         : [c.direccion, c.referencia].filter(Boolean).join(" — "),
-      // Retiro en agencia: la transportadora tiene que ser Servientrega.
-      ...(c.agencia ? { carrier: "SERVIENTREGA" } : {}),
+      // Agencia: Servientrega; domicilio: la más barata cotizada (solo MCP la respeta).
+      ...(carrier ? { carrier } : {}),
       country: config.country,
       state: place.department,
       city: place.city,
@@ -1045,7 +1152,7 @@ async function doUpload(
           uploadAttempts: order.uploadAttempts + 1,
           risk,
           ...(shippingCost ? { shippingCost } : {}),
-          ...(c.agencia ? { carrier: "SERVIENTREGA" } : {}),
+          ...(carrier ? { carrier } : {}),
           customer: { ...c, ciudad: place.city, provincia: place.department },
         })
         .where(and(eq(orders.id, orderId), isNull(orders.dropiOrderId)));
@@ -1054,7 +1161,7 @@ async function doUpload(
         source: opts.actor ?? "sistema",
         rawStatus: created.status,
         stage,
-        message: `Subido a Dropi: orden #${created.id}${opts.force ? " (aprobado por un asesor)" : ""}.`,
+        message: `Subido a Dropi: orden #${created.id}${carrier ? ` · ${carrier}${shippingCost ? ` $${shippingCost}` : ""}` : ""}${opts.force ? " (aprobado por un asesor)" : ""}.`,
       });
       // Los datos del pedido en la conversación quedan con la ciudad y provincia de Dropi.
       if (order.conversationId)

@@ -60,3 +60,26 @@ describe("cantidad anotada por la IA", () => {
     expect(quantityFor(drenaje, text)).toBe(q);
   });
 });
+
+describe("recargo de entrega a domicilio (por oferta)", () => {
+  const conRecargo = {
+    ...drenaje,
+    offers: [{ ...offer(1, "25.00", null), homeDeliveryFee: "4.00" }, offer(2, "35.00", "2002")],
+  } as unknown as P;
+
+  it("a domicilio se suma el recargo de la oferta (y al precio que recibe Dropi)", () => {
+    const { line, total } = orderLine(conRecargo, 1, undefined, true);
+    expect(total).toBe(29);
+    expect(line.unitPrice).toBe("29.00");
+  });
+
+  it("en agencia no se suma", () => {
+    expect(orderLine(conRecargo, 1, undefined, false).total).toBe(25);
+  });
+
+  it("una oferta sin recargo no cambia a domicilio", () => {
+    const { line, total } = orderLine(conRecargo, 2, undefined, true);
+    expect(total).toBe(35);
+    expect(line.dropiPrice).toBe("35.00");
+  });
+});

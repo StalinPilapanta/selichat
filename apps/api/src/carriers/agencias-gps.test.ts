@@ -41,10 +41,21 @@ describe("ubicación GPS → agencia Servientrega", () => {
     expect(chosen?.nombre).toBe(ref.nombre);
   });
 
-  it("dirección aproximada del punto (Nominatim reverse), solo con coordenadas", async () => {
+  it("dirección aproximada del punto con la transversal más cercana, solo con coordenadas", async () => {
     const urls: string[] = [];
     const geo = new Geocoder(async (url) => {
       urls.push(String(url));
+      if (String(url).includes("overpass"))
+        return Response.json({
+          elements: [
+            {
+              tags: { name: "Avenida Amazonas" },
+              geometry: [{ lat: -0.18, lon: -78.48 }],
+            },
+            { tags: { name: "Whymper" }, geometry: [{ lat: -0.1805, lon: -78.4801 }] },
+            { tags: { name: "Orellana" }, geometry: [{ lat: -0.185, lon: -78.48 }] },
+          ],
+        });
       return Response.json({
         address: {
           road: "Avenida Amazonas",
@@ -57,7 +68,9 @@ describe("ubicación GPS → agencia Servientrega", () => {
     });
     const d = await geo.inverso(-0.18, -78.48);
     expect(d).toEqual({
-      direccion: "Avenida Amazonas N34-120, La Carolina",
+      direccion: "Avenida Amazonas N34-120 y Whymper, La Carolina",
+      calle: "Avenida Amazonas N34-120",
+      transversal: "Whymper",
       barrio: "La Carolina",
       ciudad: "Quito",
       provincia: "Pichincha",

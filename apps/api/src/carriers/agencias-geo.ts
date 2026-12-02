@@ -15,6 +15,15 @@ import { DIRECTORIO, type DirRow } from "./servientrega-directorio.js";
 const PHOTON_URL = "https://photon.komoot.io/api/";
 const NOMINATIM_URL = "https://nominatim.openstreetmap.org/search";
 const NOMINATIM_REVERSE_URL = "https://nominatim.openstreetmap.org/reverse";
+/** Servidores públicos de Overpass: si uno está saturado se prueba el siguiente. */
+const OVERPASS_URL = "https://overpass-api.de/api/interpreter";
+const OVERPASS_TIMEOUT_MS = 3_000;
+/** Tope para la transversal: si tarda más, la dirección sale sin ella. */
+const TRANSVERSAL_BUDGET_MS = 7_000;
+/** Respaldo sin Overpass: calles a ~45 m del punto en cada dirección (Nominatim). */
+const PASO_GRADOS = 0.0004;
+/** Radio para buscar la calle transversal más cercana al punto GPS. */
+const RADIO_TRANSVERSAL_M = 150;
 const USER_AGENT = "selichat/1.0";
 
 /** Agencias a más de esto del centro de su ciudad se ignoran (coordenadas erróneas). */
@@ -380,7 +389,16 @@ export function referenciasDeLugar(textos: string[], ciudad: string, excluir = "
 }
 
 type Punto = { lat: number; lon: number; nombre: string; calle: boolean };
-export type DireccionGps = { direccion: string; barrio: string; ciudad: string; provincia: string };
+export type DireccionGps = {
+  direccion: string;
+  /** Calle principal del punto (con número de casa si el mapa lo tiene). */
+  calle?: string;
+  /** Calle con nombre más cercana distinta de la principal (referencia para el mensajero). */
+  transversal?: string;
+  barrio: string;
+  ciudad: string;
+  provincia: string;
+};
 type LatLon = { lat: number; lon: number };
 
 /** Geocodificador con 1 petición por segundo (política de OpenStreetMap) y caché. */
@@ -391,14 +409,14 @@ export class Geocoder {
 
   constructor(private readonly fetchImpl: typeof fetch = fetch) {}
 
-  private get(url: string): Promise<unknown> {
+  private get(url: string, timeoutMs = 4_000): Promise<unknown> {
     const run = this.queue.then(async () => {
       const wait = 1100 - (Date.now() - this.last);
       if (wait > 0 && this.last) await new Promise((r) => setTimeout(r, wait));
       try {
         const res = await this.fetchImpl(url, {
           headers: { "User-Agent": USER_AGENT, Accept: "application/json" },
-          signal: AbortSignal.timeout(4_000),
+          signal: AbortSignal.timeout(timeoutMs),
         });
         return res.ok ? await res.json() : null;
       } catch {
@@ -477,12 +495,68 @@ export class Geocoder {
       .join(" ");
     const barrio = a.neighbourhood ?? a.suburb ?? a.quarter ?? a.residential ?? "";
     const ciudad = a.city ?? a.town ?? a.village ?? a.municipality ?? a.county ?? "";
+    const road = a.road ?? a.pedestrian ?? a.footway ?? "";
+    const transversal = await Promise.race([
+      this.transversal(lat, lon, road).catch(() => null),
+      new Promise<null>((r) => setTimeout(() => r(null), TRANSVERSAL_BUDGET_MS).unref?.()),
+    ]);
+    const esquina = [calle, transversal].filter(Boolean).join(" y ");
     return {
-      direccion: [calle, barrio].filter(Boolean).join(", "),
+      direccion: [esquina, barrio].filter(Boolean).join(", "),
+      ...(calle ? { calle } : {}),
+      ...(transversal ? { transversal } : {}),
       barrio,
       ciudad,
       provincia: (a.state ?? "").replace(/^provincia (de |del )?/i, ""),
     };
+  }
+
+  /**
+   * Calle con nombre más cercana al punto que no sea la principal (Overpass/OpenStreetMap):
+   * la «transversal» que el mensajero usa como referencia. Solo salen las coordenadas.
+   */
+  async transversal(lat: number, lon: number, principal: string): Promise<string | null> {
+    const q = `[out:json][timeout:5];way(around:${RADIO_TRANSVERSAL_M},${lat.toFixed(6)},${lon.toFixed(6)})[highway~"^(trunk|primary|secondary|tertiary|unclassified|residential|living_street|pedestrian)$"][name];out tags geom;`;
+    type Ways = {
+      elements?: { tags?: Record<string, string>; geometry?: { lat: number; lon: number }[] }[];
+    };
+    const d = (await this.get(
+      `${OVERPASS_URL}?data=${encodeURIComponent(q)}`,
+      OVERPASS_TIMEOUT_MS,
+    )) as Ways | null;
+    const main = norm(principal);
+    let best: { nombre: string; d: number } | null = null;
+    for (const w of d?.elements ?? []) {
+      const nombre = w.tags?.name?.trim();
+      if (!nombre || (main && norm(nombre) === main)) continue;
+      for (const p of w.geometry ?? []) {
+        const dist = km(lat, lon, p.lat, p.lon);
+        if (!best || dist < best.d) best = { nombre, d: dist };
+      }
+    }
+    if (best) return best.nombre;
+    // Overpass saturado o sin calles: se mira alrededor del punto con Nominatim.
+    if (Array.isArray(d?.elements) && d.elements.length) return null;
+    for (const [dy, dx] of [
+      [PASO_GRADOS, 0],
+      [-PASO_GRADOS, 0],
+      [0, PASO_GRADOS],
+      [0, -PASO_GRADOS],
+    ] as const) {
+      const p = new URLSearchParams({
+        lat: (lat + dy).toFixed(6),
+        lon: (lon + dx).toFixed(6),
+        format: "json",
+        zoom: "17",
+        "accept-language": "es",
+      });
+      const r = (await this.get(`${NOMINATIM_REVERSE_URL}?${p}`)) as {
+        address?: Record<string, string>;
+      } | null;
+      const nombre = r?.address?.road?.trim();
+      if (nombre && norm(nombre) !== main) return nombre;
+    }
+    return null;
   }
 
   /** Lugares posibles para la consulta dentro de la ciudad (con caché). */

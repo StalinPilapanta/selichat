@@ -103,7 +103,13 @@ export interface CatalogForPrompt {
     initialMessage: string;
     entryQuestion: string;
   };
-  offers: { quantity: number; totalPrice: string; label: string; freeShipping: boolean }[];
+  offers: {
+    quantity: number;
+    totalPrice: string;
+    label: string;
+    freeShipping: boolean;
+    homeDeliveryFee?: string | null;
+  }[];
   variants: { name: string; price: string | null }[];
   faqs: { question: string; answer: string }[];
   upsells: { name: string; price: string | null; description: string; active: boolean }[];
@@ -118,7 +124,14 @@ export function buildBuiltinVariables(c: CatalogForPrompt): Record<BuiltinVariab
   const cur = c.currency;
   const offers = c.offers
     .map((o) => {
-      const extra = [o.label, o.freeShipping ? "envío gratis" : ""].filter(Boolean).join(", ");
+      const fee = Number(o.homeDeliveryFee ?? 0);
+      const extra = [
+        o.label,
+        o.freeShipping ? "envío gratis" : "",
+        fee > 0 ? `+${money(fee.toFixed(2), cur)} si es entrega a domicilio` : "",
+      ]
+        .filter(Boolean)
+        .join(", ");
       return `- ${o.quantity} x ${money(o.totalPrice, cur)}${extra ? ` (${extra})` : ""}`;
     })
     .join("\n");

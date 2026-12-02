@@ -1,0 +1,1 @@
+ALTER TABLE "product_offers" ADD COLUMN "home_delivery_fee" numeric(12, 2);

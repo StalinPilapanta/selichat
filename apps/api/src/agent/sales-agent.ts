@@ -476,17 +476,15 @@ async function onConfirmed(deps: AgentDeps, tenantId: string, conversationId: st
   if (!deps.dropi) return;
   const dropiDeps: DropiDeps = { db: deps.db, ...deps.dropi };
   try {
+    const dropi = await loadDropi(dropiDeps, tenantId);
     const { order, created } = await createOrderFromConversation(
       deps.db,
       tenantId,
       conversationId,
-      {
-        source: "ia",
-      },
+      { source: "ia" },
     );
     deps.bus.publish(tenantId, { type: "conversation", conversationId });
     if (!created) return;
-    const dropi = await loadDropi(dropiDeps, tenantId);
     if (!dropi?.config.options.autoUpload) return;
     // En segundo plano: la respuesta al cliente no espera a Dropi.
     void uploadOrder(dropiDeps, tenantId, order.id, { actor: "ia" })

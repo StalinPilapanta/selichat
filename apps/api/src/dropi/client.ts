@@ -110,6 +110,8 @@ export interface DropiApi {
     products: { id: number; quantity: number; price: number; variationId?: number }[];
     direction?: string;
   }): Promise<DropiQuote>;
+  /** Transportadoras habilitadas en la cuenta (MCP). */
+  listCarriers?(): Promise<{ id: number; name: string }[]>;
   /** Stock y costo de proveedor de un producto (MCP; busca por nombre y compara el id). */
   productInfo?(id: number, nameHint: string): Promise<DropiProductInfo | null>;
   getOrder?(id: string): Promise<DropiOrderStatus | null>;

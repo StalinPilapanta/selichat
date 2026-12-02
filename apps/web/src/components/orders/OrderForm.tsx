@@ -9,16 +9,24 @@ import { api, errorMessage } from "@/lib/api";
 
 type ProductRow = { id: string; name: string; price: string; currency: string; status: string };
 type ProductDetail = ProductRow & {
-  offers: { quantity: number; totalPrice: string; label?: string | null }[];
+  offers: {
+    quantity: number;
+    totalPrice: string;
+    label?: string | null;
+    homeDeliveryFee?: string | null;
+  }[];
   variants: { name: string; price: string | null }[];
 };
 export type Line = { productId: string; quantity: number; variant: string };
 
-/** Precio como lo calcula el API: oferta por cantidad, si no variante/producto × cantidad. */
-function linePrice(p: ProductDetail | undefined, l: Line) {
+/**
+ * Precio como lo calcula el API: oferta por cantidad (+ su recargo si es a domicilio), si no
+ * variante/producto × cantidad.
+ */
+function linePrice(p: ProductDetail | undefined, l: Line, home = false) {
   if (!p) return 0;
   const offer = p.offers.find((o) => o.quantity === l.quantity);
-  if (offer) return Number(offer.totalPrice);
+  if (offer) return Number(offer.totalPrice) + (home ? Number(offer.homeDeliveryFee ?? 0) : 0);
   const v = p.variants.find((x) => x.name === l.variant);
   return Number(v?.price ?? p.price) * l.quantity;
 }
@@ -187,6 +195,153 @@ function AgencyPicker({
   );
 }
 
+type QuoteResult = {
+  available: boolean;
+  message?: string;
+  agencia: boolean;
+  options: { carrier: string; cost: number | null; error: string; excluded: boolean }[];
+  recommended: string | null;
+};
+
+/**
+ * Cotización del envío en Dropi: cada transportadora con su costo (o el motivo si no puede).
+ * A domicilio se puede elegir; sin elegir, al subir se usa la más barata. Agencia = Servientrega.
+ */
+function ShippingQuote({
+  ready,
+  agencia,
+  carrier,
+  onCarrier,
+  body,
+  stamp,
+}: {
+  ready: boolean;
+  agencia: boolean;
+  carrier: string | null;
+  onCarrier: (c: string | null) => void;
+  body: () => object;
+  stamp: string;
+}) {
+  const [quote, setQuote] = useState<QuoteResult | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    void stamp;
+    setQuote(null);
+    setError("");
+  }, [stamp]);
+  async function run() {
+    setBusy(true);
+    setError("");
+    try {
+      setQuote(await api<QuoteResult>("/api/orders/quote", { method: "POST", body: body() }));
+    } catch (e) {
+      setError(errorMessage(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+  const money = (n: number | null) => (n == null ? "—" : `$${n.toFixed(2)}`);
+  return (
+    <div className="space-y-2 rounded-lg border border-zinc-200 p-3 dark:border-zinc-800">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="text-sm">
+          <span className="font-medium">Transportadora: </span>
+          {agencia
+            ? "Servientrega (retiro en agencia)"
+            : carrier
+              ? carrier
+              : "la más barata al subir"}
+          {!agencia && carrier && (
+            <button
+              type="button"
+              className="ml-2 text-xs underline"
+              onClick={() => onCarrier(null)}
+            >
+              usar la más barata
+            </button>
+          )}
+        </div>
+        <button
+          type="button"
+          className="btn-secondary btn-sm"
+          disabled={!ready || busy}
+          title={ready ? undefined : "Completa ciudad, entrega y productos para cotizar"}
+          onClick={run}
+        >
+          {busy ? "Cotizando…" : quote ? "Volver a cotizar" : "Cotizar envío"}
+        </button>
+      </div>
+      {quote && !quote.available && <p className="text-xs text-amber-700">{quote.message}</p>}
+      {quote?.available && quote.message && <p className="text-xs text-red-600">{quote.message}</p>}
+      {quote?.available && quote.options.length > 0 && (
+        <ul className="divide-y divide-zinc-100 text-sm dark:divide-zinc-800">
+          {quote.options.map((o) => {
+            const selectable = !agencia && o.cost != null;
+            const chosen = agencia
+              ? o.carrier.includes("SERVIENTREGA")
+              : (carrier ?? quote.recommended) === o.carrier;
+            return (
+              <li key={o.carrier}>
+                {agencia ? (
+                  <div className="flex items-center gap-2 py-1.5">
+                    <span className="flex-1">
+                      {o.carrier}
+                      {o.carrier === quote.recommended && (
+                        <span className="ml-1 text-xs text-emerald-600">
+                          {agencia ? "" : "· más barata"}
+                        </span>
+                      )}
+                      {o.excluded && (
+                        <span className="ml-1 text-xs text-zinc-400">
+                          · desmarcada en Integraciones
+                        </span>
+                      )}
+                      {o.error && <span className="block text-xs text-red-600">{o.error}</span>}
+                    </span>
+                    <span className="tabular-nums">{money(o.cost)}</span>
+                  </div>
+                ) : (
+                  <label
+                    className={`flex items-center gap-2 py-1.5 ${selectable ? "cursor-pointer" : "opacity-70"}`}
+                  >
+                    <input
+                      type="radio"
+                      name="carrier"
+                      disabled={!selectable}
+                      checked={chosen}
+                      onChange={() => onCarrier(o.carrier)}
+                    />
+                    <span className="flex-1">
+                      {o.carrier}
+                      {o.carrier === quote.recommended && (
+                        <span className="ml-1 text-xs text-emerald-600">
+                          {agencia ? "" : "· más barata"}
+                        </span>
+                      )}
+                      {o.excluded && (
+                        <span className="ml-1 text-xs text-zinc-400">
+                          · desmarcada en Integraciones
+                        </span>
+                      )}
+                      {o.error && <span className="block text-xs text-red-600">{o.error}</span>}
+                    </span>
+                    <span className="tabular-nums">{money(o.cost)}</span>
+                  </label>
+                )}
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      {quote?.available && !quote.message && quote.options.length === 0 && (
+        <p className="text-xs text-zinc-500">Dropi no devolvió transportadoras para este envío.</p>
+      )}
+      <ErrorText>{error}</ErrorText>
+    </div>
+  );
+}
+
 /** Datos con los que se abre el formulario (pedido a corregir o lo que juntó el chat). */
 export type OrderFormInitial = {
   customer?: Partial<typeof EMPTY_CUSTOMER> & { agencia?: string };
@@ -194,6 +349,8 @@ export type OrderFormInitial = {
   total?: string;
   rateType?: string;
   notes?: string;
+  /** Transportadora elegida para domicilio. */
+  carrier?: string | null;
 };
 
 /** Lo que hace falta de un pedido guardado para abrirlo en el formulario. */
@@ -203,6 +360,7 @@ export type SavedOrder = {
   total: string;
   rateType: string | null;
   notes: string | null;
+  carrier?: string | null;
 };
 
 /** Un pedido guardado, como datos iniciales para corregirlo antes de subirlo. */
@@ -228,6 +386,7 @@ export function orderFormInitial(o: SavedOrder): OrderFormInitial {
       })),
     total: Number(o.total).toFixed(2),
     rateType: o.rateType ?? "CON RECAUDO",
+    carrier: c.agencia ? null : (o.carrier ?? null),
     // La nota de retiro en agencia se vuelve a armar al guardar.
     notes: (o.notes ?? "")
       .split(" · ")
@@ -283,6 +442,8 @@ export function OrderFormPanel({
   const [rateType, setRateType] = useState(initial?.rateType ?? "CON RECAUDO");
   const [notes, setNotes] = useState(initial?.notes ?? "");
   const [upload, setUpload] = useState(false);
+  /** Transportadora elegida para domicilio (null = la más barata al subir). */
+  const [carrier, setCarrier] = useState<string | null>(initial?.carrier ?? null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [places, setPlaces] = useState<Places | null>(null);
@@ -351,7 +512,10 @@ export function OrderFormPanel({
           .catch(() => {});
   }, [lines, details]);
 
-  const computed = lines.reduce((sum, l) => sum + linePrice(details[l.productId], l), 0);
+  const computed = lines.reduce(
+    (sum, l) => sum + linePrice(details[l.productId], l, delivery === "domicilio"),
+    0,
+  );
   // El total arranca con el precio del catálogo (ofertas incluidas) y se puede cambiar.
   useEffect(() => {
     if (!totalTouched) setTotal(computed > 0 ? computed.toFixed(2) : "");
@@ -458,6 +622,28 @@ export function OrderFormPanel({
     className: `input${bad(k) ? " border-red-500 ring-1 ring-red-500" : ""}`,
   });
 
+  /** Datos del pedido como los espera el API (para guardar y para cotizar). */
+  const payload = () => ({
+    customer:
+      delivery === "agencia" && agency
+        ? {
+            ...customer,
+            direccion: agencyRegistro(agency),
+            referencia: "",
+            agencia: agencyRegistro(agency),
+          }
+        : customer,
+    items: lines.map((l) => ({
+      productId: l.productId,
+      quantity: l.quantity,
+      ...(l.variant ? { variant: l.variant } : {}),
+    })),
+    total: totalNum,
+    rateType,
+    notes,
+    carrier: delivery === "domicilio" ? carrier : null,
+  });
+
   async function save(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
     setTried(true);
@@ -479,23 +665,7 @@ export function OrderFormPanel({
           method: orderId ? "PUT" : "POST",
           body: {
             ...(conversationId && !orderId ? { conversationId } : {}),
-            customer:
-              delivery === "agencia" && agency
-                ? {
-                    ...customer,
-                    direccion: agencyRegistro(agency),
-                    referencia: "",
-                    agencia: agencyRegistro(agency),
-                  }
-                : customer,
-            items: lines.map((l) => ({
-              productId: l.productId,
-              quantity: l.quantity,
-              ...(l.variant ? { variant: l.variant } : {}),
-            })),
-            total: totalNum,
-            rateType,
-            notes,
+            ...payload(),
             upload,
           },
         },
@@ -747,7 +917,7 @@ export function OrderFormPanel({
                 )}
                 <div className="text-xs text-zinc-500">
                   {d
-                    ? `${linePrice(d, l).toFixed(2)} ${d.currency}${offer ? ` · oferta ${offer.label || `${offer.quantity} unidades`}` : ""}`
+                    ? `${linePrice(d, l, delivery === "domicilio").toFixed(2)} ${d.currency}${offer ? ` · oferta ${offer.label || `${offer.quantity} unidades`}` : ""}`
                     : "Calculando precio…"}
                 </div>
               </div>
@@ -809,6 +979,27 @@ export function OrderFormPanel({
               </select>
             </label>
           </div>
+          <ShippingQuote
+            ready={
+              lines.length > 0 &&
+              customer.ciudad.trim().length >= 2 &&
+              (delivery === "domicilio" || Boolean(agency))
+            }
+            agencia={delivery === "agencia"}
+            carrier={carrier}
+            onCarrier={setCarrier}
+            body={payload}
+            // Cambia lo que se cotiza: la cotización anterior ya no vale.
+            stamp={JSON.stringify([
+              customer.ciudad,
+              customer.provincia,
+              delivery,
+              agency?.registro,
+              lines,
+              rateType,
+              totalNum,
+            ])}
+          />
           <label className="block">
             <span className="label">Notas</span>
             <input className="input" value={notes} onChange={(e) => setNotes(e.target.value)} />

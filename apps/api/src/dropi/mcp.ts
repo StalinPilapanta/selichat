@@ -515,11 +515,18 @@ export class DropiMcpClient implements DropiApi {
 
   private carriers: { id: number; name: string }[] | null = null;
 
-  /** id de la transportadora por nombre (list_carriers), o null si la cuenta no la tiene. */
-  async carrierId(name: string) {
+  /** Transportadoras habilitadas en la cuenta (list_carriers). */
+  async listCarriers() {
     this.carriers ??= items(await this.call("list_carriers"))
       .map((c) => ({ id: Number(c.id), name: str(c.name).toUpperCase() }))
-      .filter((c) => c.id);
+      .filter((c) => c.id && c.name);
+    return this.carriers;
+  }
+
+  /** id de la transportadora por nombre (list_carriers), o null si la cuenta no la tiene. */
+  async carrierId(name: string) {
+    await this.listCarriers();
+    if (!this.carriers) return null;
     const n = name.toUpperCase();
     return this.carriers.find((c) => c.name === n || c.name.includes(n))?.id ?? null;
   }

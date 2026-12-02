@@ -39,6 +39,7 @@ import {
   loadDropi,
   type OnStage,
   OrderError,
+  quoteManual,
   readDropiConfig,
   updateManualOrder,
   uploadOrder,
@@ -124,6 +125,8 @@ const manualOrder = z.object({
   upload: z.boolean().default(false),
   /** Pedido armado desde la ficha de una conversación. */
   conversationId: z.uuid().optional(),
+  /** Transportadora elegida para domicilio (vacío = la más barata al subir). */
+  carrier: z.string().trim().max(60).nullable().optional(),
 });
 
 export async function orderRoutes(
@@ -150,6 +153,20 @@ export async function orderRoutes(
     const [r] = await db.select().from(dropiRoutes).where(eq(dropiRoutes.tenantId, tenantId));
     return r ? `${opts.publicBaseUrl}/api/webhooks/dropi/${r.secret}` : null;
   };
+
+  /** Transportadoras de la cuenta Dropi (solo MCP), para elegir cuáles no usar. */
+  app.get("/api/integrations/dropi/carriers", { preHandler: admins }, async (req, reply) => {
+    const dropi = await loadDropi(deps, req.ctx.tenantId).catch(() => null);
+    if (!dropi?.client.listCarriers) return { available: false, carriers: [] };
+    try {
+      const list = await dropi.client.listCarriers();
+      return { available: true, carriers: [...new Set(list.map((c) => c.name))].sort() };
+    } catch (e) {
+      return reply
+        .code(502)
+        .send({ error: "dropi_no_responde", message: (e as Error).message.slice(0, 200) });
+    }
+  });
 
   app.get("/api/integrations/dropi", { preHandler: admins }, async (req) => {
     const [row] = await withTenant(db, req.ctx.tenantId, (tx) =>
@@ -455,6 +472,27 @@ export async function orderRoutes(
       );
     },
   );
+
+  /** Cotiza el envío con los datos del formulario (antes de crear o de subir el pedido). */
+  app.post("/api/orders/quote", { preHandler: anyMember }, async (req, reply) => {
+    const body = manualOrder.omit({ upload: true }).safeParse(req.body);
+    if (!body.success)
+      return reply.code(400).send({
+        error: "datos_invalidos",
+        detail: body.error.issues[0]?.message,
+        issues: body.error.issues,
+      });
+    try {
+      return await quoteManual(deps, req.ctx.tenantId, body.data);
+    } catch (e) {
+      if (e instanceof OrderError)
+        return reply.code(409).send({ error: "no_se_puede", message: e.message });
+      return reply.code(502).send({
+        error: "dropi_no_responde",
+        message: `Dropi no respondió la cotización: ${(e as Error).message}`.slice(0, 300),
+      });
+    }
+  });
 
   /** Pedido ingresado a mano (llamada, local, otra red social). */
   app.post("/api/orders", { preHandler: anyMember }, async (req, reply) => {

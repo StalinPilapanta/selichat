@@ -335,6 +335,8 @@ export const dropiOptionsSchema = z.object({
   quoteBeforeUpload: z.boolean().default(true),
   /** Revisar stock y costo de proveedor en Dropi antes de subir (MCP). */
   checkStock: z.boolean().default(true),
+  /** A domicilio se usa la transportadora más barata que cotice, salvo estas (MCP). */
+  excludedCarriers: z.array(z.string().trim().min(2).max(60)).max(20).default([]),
   notices: orderNoticesSchema.prefault({}),
 });
 export type DropiOptions = z.infer<typeof dropiOptionsSchema>;
