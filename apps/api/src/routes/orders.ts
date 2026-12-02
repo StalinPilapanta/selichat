@@ -45,12 +45,14 @@ import {
   uploadOrder,
   writeDropiConfig,
 } from "../orders/service.js";
+import { createWebOrder, webOrderSchema } from "../orders/web.js";
 import { requireTenant } from "../plugins/tenant.js";
 import { advanceLead } from "../services/leads.js";
 
 const {
   integrations,
   dropiRoutes,
+  webOrderRoutes,
   orders,
   orderEvents,
   contacts,
@@ -140,6 +142,8 @@ export async function orderRoutes(
     agencyUrl?: string;
     /** Avisos al cliente cuando Dropi cambia la etapa. */
     onStage?: OnStage;
+    /** Entró un pedido de la tienda web (para refrescar la bandeja). */
+    onWebOrder?: (tenantId: string, conversationId: string | null) => void;
   },
 ) {
   const { auth, db } = opts;
@@ -405,6 +409,65 @@ export async function orderRoutes(
     // 200 siempre: si no es un pedido nuestro, que Dropi reintente no sirve de nada.
     return { ok: true };
   });
+
+  // ---------- Pedidos de la tienda web (público; la URL lleva un secreto por tienda) ----------
+
+  const webOrdersUrl = (secret: string) =>
+    `${opts.publicBaseUrl}/api/webhooks/web-orders/${secret}`;
+
+  app.get("/api/integrations/web-orders", { preHandler: admins }, async (req) => {
+    const [r] = await db
+      .select()
+      .from(webOrderRoutes)
+      .where(eq(webOrderRoutes.tenantId, req.ctx.tenantId));
+    return { url: r ? webOrdersUrl(r.secret) : null };
+  });
+
+  /** Crea la URL (o la cambia: la anterior deja de funcionar). */
+  app.post("/api/integrations/web-orders", { preHandler: admins }, async (req) => {
+    const secret = randomBytes(24).toString("base64url");
+    await db
+      .insert(webOrderRoutes)
+      .values({ tenantId: req.ctx.tenantId, secret })
+      .onConflictDoUpdate({ target: webOrderRoutes.tenantId, set: { secret } });
+    await withTenant(db, req.ctx.tenantId, (tx) =>
+      tx.insert(auditLog).values({ actorUserId: req.ctx.userId, action: "tienda_web.url" }),
+    );
+    return { url: webOrdersUrl(secret) };
+  });
+
+  app.post<{ Params: { secret: string } }>(
+    "/api/webhooks/web-orders/:secret",
+    async (req, reply) => {
+      const secret = req.params.secret;
+      if (!/^[A-Za-z0-9_-]{20,64}$/.test(secret)) return reply.code(404).send();
+      const [route] = await db
+        .select()
+        .from(webOrderRoutes)
+        .where(eq(webOrderRoutes.secret, secret));
+      if (!route) return reply.code(404).send();
+      const body = webOrderSchema.safeParse(req.body);
+      if (!body.success)
+        return reply.code(400).send({ error: "datos_invalidos", detail: body.error.issues });
+      const tenantId = route.tenantId;
+      try {
+        const { order, created } = await createWebOrder(db, tenantId, body.data);
+        if (created) {
+          opts.onWebOrder?.(tenantId, order.conversationId);
+          // Igual que un pedido cerrado por la IA: se sube solo si la tienda lo tiene activo.
+          const dropi = await loadDropi(deps, tenantId).catch(() => null);
+          if (dropi?.config.options.autoUpload)
+            void uploadOrder(deps, tenantId, order.id, { actor: "sistema" }).catch((err) =>
+              req.log.error({ orderId: order.id, err }, "falló la subida del pedido web"),
+            );
+        }
+        return { ok: true, id: order.id, repetido: !created };
+      } catch (err) {
+        if (err instanceof OrderError) return reply.code(422).send({ error: err.message });
+        throw err;
+      }
+    },
+  );
 
   // ---------- Pedidos ----------
 

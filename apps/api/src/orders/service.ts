@@ -501,7 +501,7 @@ export const forgetDuplicates = (client: DropiApi) => {
 export class OrderError extends Error {}
 
 /** Etapas en las que el pedido sigue vivo (para no duplicarlo). */
-const ORDER_OPEN: OrderStage[] = [
+export const ORDER_OPEN: OrderStage[] = [
   "pendiente_subida",
   "revision",
   "error_subida",
@@ -793,7 +793,7 @@ const manualNotes = (input: ManualOrderInput) =>
     .filter(Boolean)
     .join(" · ");
 
-const countryOf = (settings: { country?: string | null } | undefined) =>
+export const countryOf = (settings: { country?: string | null } | undefined) =>
   (settings?.country && settings.country in DROPI_COUNTRIES
     ? settings.country
     : "EC") as DropiCountry;

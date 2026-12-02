@@ -209,6 +209,9 @@ export async function buildApp(env: Env, deps: AppDeps = {}) {
     publicBaseUrl: env.WEB_URL,
     agencyUrl: env.SERVIENTREGA_URL,
     onStage,
+    onWebOrder: (tenantId, conversationId) => {
+      if (conversationId) bus.publish(tenantId, { type: "conversation", conversationId });
+    },
   });
   await app.register(inboxRoutes, { auth, db, bus, wa, uploadDir: env.UPLOAD_DIR });
   await app.register(leadRoutes, { auth, db, bus });

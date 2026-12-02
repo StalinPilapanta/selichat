@@ -427,6 +427,8 @@ export default function DropiPage() {
 
         <NoticesCard notices={options.notices} onChange={setNotices} />
 
+        <WebStoreCard />
+
         {mcp && (
           <section className="card space-y-1">
             <h2 className="font-medium">Estados de vuelta</h2>
@@ -582,6 +584,61 @@ const AGENCY_OPTIONS: { value: AgencyMode; label: string; hint: string }[] = [
 ];
 
 /** Modo de entrega: la IA ofrece (o exige) retiro en agencia Servientrega. */
+/** URL para que la tienda web mande sus pedidos a Selichat (y de aquí a Dropi). */
+function WebStoreCard() {
+  const [url, setUrl] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    api<{ url: string | null }>("/api/integrations/web-orders")
+      .then((r) => setUrl(r.url))
+      .catch(() => {});
+  }, []);
+  const create = async () => {
+    if (url && !window.confirm("La URL actual dejará de funcionar. ¿Crear una nueva?")) return;
+    setBusy(true);
+    setError("");
+    try {
+      setUrl((await api<{ url: string }>("/api/integrations/web-orders", { method: "POST" })).url);
+    } catch (e) {
+      setError(errorMessage(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <section className="card space-y-3">
+      <h2 className="font-medium">Pedidos de tu tienda web</h2>
+      <p className="text-sm text-zinc-500">
+        Pega esta URL en tu tienda (variable <code>ORDER_WEBHOOK_URL</code>). Cada pedido del
+        formulario entra aquí con el ID de Dropi del combo, se sube a Dropi si tienes la subida
+        automática y, cuando el cliente escribe por WhatsApp, la IA ya lo ve como pedido confirmado.
+      </p>
+      {url && (
+        <div className="flex items-center gap-2">
+          <input className="input flex-1 font-mono text-xs" readOnly value={url} />
+          <button
+            type="button"
+            className="btn h-9 px-3"
+            onClick={async () => {
+              await navigator.clipboard.writeText(url);
+              setCopied(true);
+              setTimeout(() => setCopied(false), 1500);
+            }}
+          >
+            {copied ? "Copiada" : "Copiar"}
+          </button>
+        </div>
+      )}
+      <button type="button" className="btn-quiet h-9 px-3 text-sm" disabled={busy} onClick={create}>
+        {url ? "Crear una URL nueva" : "Crear URL"}
+      </button>
+      <ErrorText>{error}</ErrorText>
+    </section>
+  );
+}
+
 function AgencyFinder() {
   const [state, setState] = useState<{
     available: boolean;

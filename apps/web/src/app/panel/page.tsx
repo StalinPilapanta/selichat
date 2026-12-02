@@ -404,7 +404,7 @@ export default function Page() {
                           <div className="truncate text-xs text-zinc-500">
                             {o.items.map((i) => `${i.quantity}× ${i.name}`).join(", ")}
                             {o.customer.ciudad ? ` · ${o.customer.ciudad}` : ""}
-                            {o.source === "ia" ? " · IA" : ""}
+                            {o.source === "ia" ? " · IA" : o.source === "web" ? " · Web" : ""}
                           </div>
                         </div>
                         <div className="shrink-0 text-right">

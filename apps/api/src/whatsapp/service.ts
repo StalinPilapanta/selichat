@@ -1,6 +1,7 @@
 import { schema, type Tx } from "@chatea/db";
 import { decryptSecret, normalizeRecipient } from "@chatea/shared";
 import { and, desc, eq, inArray, sql } from "drizzle-orm";
+import { attachWebOrder } from "../orders/web.js";
 import type { InboxEvent } from "../realtime.js";
 import { reopenOnInbound } from "../services/leads.js";
 import { Graph, type OutgoingPayload } from "./graph.js";
@@ -99,7 +100,12 @@ export async function ingestWebhook(
           referral: sql`coalesce(${contacts.referral}, excluded.referral)`,
         },
       })
-      .returning({ id: contacts.id });
+      .returning({
+        id: contacts.id,
+        name: contacts.name,
+        profileName: contacts.profileName,
+        phone: contacts.phone,
+      });
     if (!contact) continue;
 
     const [conv] = await tx
@@ -132,7 +138,7 @@ export async function ingestWebhook(
     if (!inserted) continue; // reintento de Meta: ya estaba guardado
 
     const productId = conv.productId ?? (await matchProduct(tx, m));
-    await tx
+    const [after] = await tx
       .update(conversations)
       .set({
         status: "abierta",
@@ -144,10 +150,22 @@ export async function ingestWebhook(
         followUpsSent: 0,
         productId,
       })
-      .where(eq(conversations.id, conv.id));
+      .where(eq(conversations.id, conv.id))
+      .returning({ botPaused: conversations.botPaused });
     // Volvió a escribir: si se había perdido por no responder (o ya salió del tablero), se reabre.
     await reopenOnInbound(tx, conv.id);
-    events.push({ type: "message", conversationId: conv.id, messageId: inserted.id });
+    // Compró en la tienda web y ahora escribe: su pedido pasa a esta conversación.
+    await attachWebOrder(tx, conv.id, contact.id);
+    events.push({
+      type: "message",
+      conversationId: conv.id,
+      messageId: inserted.id,
+      inbound: {
+        from: contact.name || contact.profileName || `+${contact.phone}`,
+        preview: previewOf(m.type, m.body).slice(0, 140),
+        botActive: !after?.botPaused,
+      },
+    });
   }
 
   for (const st of parsed.statuses.filter((x) => x.phoneNumberId === ch.phoneNumberId)) {

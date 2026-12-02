@@ -232,7 +232,11 @@ function OrderPanel({
             {o && (
               <p className="text-xs text-zinc-500">
                 {when(o.createdAt)} ·{" "}
-                {o.source === "ia" ? "cerrado por la IA" : "creado por un asesor"}
+                {o.source === "ia"
+                  ? "cerrado por la IA"
+                  : o.source === "web"
+                    ? "de la tienda web"
+                    : "creado por un asesor"}
               </p>
             )}
           </div>
@@ -674,7 +678,7 @@ function OrdersList({
                     )}
                   </td>
                   <td className="px-3 py-2 text-xs text-zinc-500">
-                    {o.source === "ia" ? "IA" : "Asesor"}
+                    {o.source === "ia" ? "IA" : o.source === "web" ? "Web" : "Asesor"}
                   </td>
                   <td className="px-3 py-2 text-xs whitespace-nowrap text-zinc-500">
                     {when(o.createdAt)}

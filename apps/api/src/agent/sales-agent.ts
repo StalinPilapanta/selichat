@@ -511,6 +511,7 @@ async function handoff(deps: AgentDeps, tenantId: string, conversationId: string
       .where(eq(conversations.id, conversationId)),
   );
   deps.bus.publish(tenantId, { type: "conversation", conversationId });
+  deps.bus.publish(tenantId, { type: "handoff", conversationId, reason: reason.slice(0, 140) });
 }
 
 async function recordRun(

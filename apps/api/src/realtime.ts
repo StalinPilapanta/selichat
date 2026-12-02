@@ -2,7 +2,14 @@ import { EventEmitter } from "node:events";
 
 /** Eventos que la bandeja recibe en vivo. */
 export type InboxEvent =
-  | { type: "message"; conversationId: string; messageId: string }
+  | {
+      type: "message";
+      conversationId: string;
+      messageId: string;
+      /** Solo en mensajes que entran del cliente: datos para el aviso de escritorio. */
+      inbound?: { from: string; preview: string; botActive: boolean };
+    }
+  | { type: "handoff"; conversationId: string; reason: string }
   | { type: "status"; conversationId: string; messageId: string; status: string }
   | { type: "conversation"; conversationId: string };
 

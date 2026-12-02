@@ -136,6 +136,15 @@ export const dropiRoutes = pgTable("dropi_routes", {
     .references(() => organization.id, { onDelete: "cascade" }),
 });
 
+/** URL secreta por tienda para recibir pedidos de su tienda web (sin sesión, como Dropi). */
+export const webOrderRoutes = pgTable("web_order_routes", {
+  secret: text("secret").primaryKey(),
+  tenantId: text("tenant_id")
+    .notNull()
+    .unique()
+    .references(() => organization.id, { onDelete: "cascade" }),
+});
+
 /**
  * Provincias y ciudades de Dropi por país (las mismas para todas las tiendas): se cargan una
  * vez y la IA verifica ciudades sin consultar a Dropi en cada mensaje. Sin RLS: es catálogo

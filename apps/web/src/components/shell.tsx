@@ -40,7 +40,7 @@ import { Logo } from "@/components/ui";
 import { api } from "@/lib/api";
 import { useBranding } from "@/lib/branding";
 import { INTEGRATIONS } from "@/lib/integrations";
-import { useBrowserNotices } from "@/lib/order-alerts";
+import { type MessageAlerts, useAlertPrefs, useBrowserNotices } from "@/lib/order-alerts";
 
 export type NavItem = {
   href: string;
@@ -669,6 +669,7 @@ function BellMenu({ nav }: { nav: NavData | null }) {
   const alerts = alertsOf(nav);
   const urgent = alerts.some((x) => x.danger);
   const notices = useBrowserNotices();
+  const { prefs, update } = useAlertPrefs();
   const on = notices.state === "activo";
   return (
     <div ref={ref} className="relative">
@@ -693,23 +694,61 @@ function BellMenu({ nav }: { nav: NavData | null }) {
       </button>
       {open && (
         <div className="absolute top-full right-0 z-50 mt-2 w-80 rounded-2xl border border-zinc-200 bg-white p-2 shadow-xl dark:border-zinc-800 dark:bg-zinc-900">
-          {notices.state !== "no_soportado" && (
-            <div className="mb-1 border-b border-zinc-200 px-2 pt-1 pb-3 dark:border-zinc-800">
-              <div className="text-sm font-semibold">Este navegador</div>
+          <div className="mb-1 border-b border-zinc-200 px-2 pt-1 pb-3 dark:border-zinc-800">
+            <div className="text-sm font-semibold">Avisos en este navegador</div>
+            {notices.state !== "no_soportado" && (
               <p className="text-xs text-zinc-500">
                 {on
-                  ? "Te avisamos aquí cada vez que entra un pedido."
+                  ? "Ventanas de escritorio activas cuando el panel está en segundo plano."
                   : notices.state === "bloqueado"
-                    ? "El navegador bloqueó los avisos: actívalos en el candado junto a la dirección."
-                    : "Los avisos de pedidos nuevos están apagados aquí."}
+                    ? "El navegador bloqueó las ventanas de aviso: actívalas en el candado junto a la dirección."
+                    : "Las ventanas de aviso están apagadas; el sonido funciona igual con el panel abierto."}
               </p>
-              {notices.state === "pedir" && (
-                <button type="button" className="btn mt-2 h-8 px-3" onClick={notices.enable}>
-                  Activar avisos
-                </button>
-              )}
+            )}
+            {notices.state === "pedir" && (
+              <button type="button" className="btn mt-2 h-8 px-3" onClick={notices.enable}>
+                Activar ventanas de aviso
+              </button>
+            )}
+            <div className="mt-2 space-y-1.5 text-sm">
+              <label className="flex items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={prefs.sound}
+                  onChange={(e) => update({ sound: e.target.checked })}
+                />
+                Sonido
+              </label>
+              <label className="flex items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={prefs.orders}
+                  onChange={(e) => update({ orders: e.target.checked })}
+                />
+                Pedidos nuevos
+              </label>
+              <label className="flex items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={prefs.handoff}
+                  onChange={(e) => update({ handoff: e.target.checked })}
+                />
+                Cliente pide un asesor
+              </label>
+              <label className="flex items-center justify-between gap-2">
+                <span>Mensajes nuevos</span>
+                <select
+                  className="rounded-lg border border-zinc-200 bg-transparent px-2 py-1 text-xs dark:border-zinc-700"
+                  value={prefs.messages}
+                  onChange={(e) => update({ messages: e.target.value as MessageAlerts })}
+                >
+                  <option value="sin_bot">Solo sin IA</option>
+                  <option value="todos">Todos</option>
+                  <option value="off">Ninguno</option>
+                </select>
+              </label>
             </div>
-          )}
+          </div>
           <div className="px-2 pt-1 pb-2 text-xs font-semibold text-zinc-500">Alertas</div>
           {alerts.length === 0 ? (
             <p className="px-2 pb-2 text-sm text-zinc-500">Todo en orden por ahora.</p>
