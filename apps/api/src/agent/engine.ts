@@ -20,9 +20,11 @@ import { generateText, type ModelMessage, stepCountIs, tool } from "ai";
 import { asc, eq } from "drizzle-orm";
 import { z } from "zod";
 import type { ResolvedModel } from "../ai/models.js";
+import type { DireccionGps } from "../carriers/agencias-geo.js";
 import type { Agency, AgencySearch } from "../carriers/servientrega.js";
 import { activePrompt, catalogForPrompt, loadProduct } from "../services/catalog.js";
 import type { SendInput } from "../whatsapp/service.js";
+import { type GpsLocation, mapsLink } from "./format.js";
 
 const { products, productTriggers } = schema;
 
@@ -200,6 +202,57 @@ export interface TurnIO {
   findAgencies?(texto: string, hint?: { ciudad?: string }): Promise<AgencySearch>;
   /** Valida la agencia elegida (registro o nombre de una agencia mostrada). */
   chooseAgency?(value: string): Promise<Agency | null>;
+  /** Agencias con retiro más cercanas a un punto GPS. */
+  agenciesNear?(lat: number, lon: number): Promise<AgencySearch>;
+  /** Dirección aproximada de un punto GPS (calle, barrio, ciudad). */
+  reverseGeocode?(lat: number, lon: number): Promise<DireccionGps | null>;
+}
+
+/** Tiempo máximo para la dirección aproximada de una ubicación GPS. */
+const REVERSE_BUDGET_MS = 5_000;
+
+const LOCATION_PROMPT = (domicilio: boolean, agencia: boolean) =>
+  `- use_location: el cliente compartió su ubicación GPS ([ubicación GPS del cliente] en el chat). Úsala en vez de pedirle que escriba la dirección:${
+    agencia
+      ? `
+  · para="agencia": te da las agencias Servientrega con retiro más cercanas a ese punto, con su distancia. Ofrécele la primera como la más cercana (nombre, dirección y a cuántos km) y las otras como opción; cuando elija, llama choose_agency con su "registro".`
+      : ""
+  }${
+    domicilio
+      ? `
+  · para="domicilio": guarda el punto en el pedido (el mensajero lo recibe como enlace de mapa) y te da la dirección aproximada. Confírmasela al cliente y pídele lo que falte para encontrarlo: número de casa o departamento y una referencia (color de la casa, un local cercano). Regístralo con update_order_data.`
+      : ""
+  }${
+    domicilio && agencia
+      ? `
+  · Si no sabes si prefiere entrega a domicilio o retirar en agencia, pregúntaselo antes de usarla.`
+      : ""
+  }`;
+
+type AgencyLite = Agency & { distanciaKm?: number };
+/** Lo que ve el modelo de una búsqueda de agencias. */
+const agenciesForModel = (r: AgencySearch) => ({
+  ok: r.agencias.length > 0 || r.estado === "falta_sector",
+  estado: r.estado,
+  ciudad: r.ciudad,
+  agenciasConRetiroEnLaCiudad: r.totalCiudad,
+  nota: r.nota || undefined,
+  agencias: (r.agencias as AgencyLite[]).map((a) => ({
+    registro: a.registro,
+    nombre: a.nombreCorto,
+    direccion: a.direccion,
+    sector: a.sector,
+    horario: a.horario,
+    sabados: a.finDeSemana,
+    ...(typeof a.distanciaKm === "number" ? { distanciaKm: a.distanciaKm } : {}),
+  })),
+});
+
+/** Referencia del pedido con el enlace del mapa (reemplaza uno anterior). */
+function withMapLink(referencia: string | undefined, link: string) {
+  const base = (referencia ?? "").replace(/\s*·?\s*Ubicación GPS: \S+/g, "").trim();
+  const tag = `Ubicación GPS: ${link}`;
+  return base ? `${base.slice(0, 300 - tag.length - 3)} · ${tag}` : tag;
 }
 
 const AGENCY_STEPS = `  · find_agencies con la ciudad y el sector, barrio o una referencia tal como lo dijo el cliente (si lo corrige, usa lo más reciente). Según "estado": unica → confírmale esa agencia; cercanas → ofrécele la primera como la más cercana y las otras como opción; lista → muéstralas numeradas (nombre corto y dirección) y pídele que responda con el número; falta_sector → pídele el sector o barrio, o una referencia (parque, colegio, avenida, centro comercial), y vuelve a buscar; sin_retiro o sin_ciudad → explícale con amabilidad y pide otra zona o ciudad.
@@ -228,6 +281,8 @@ export interface TurnInput {
   } | null;
   /** La tienda solo envía a agencia: la agencia reemplaza a la dirección (obligatoria). */
   agencyOnly?: boolean;
+  /** Última ubicación GPS que compartió el cliente (activa use_location). */
+  location?: GpsLocation | null;
   prompt: AgentPrompt;
   /** ¿La conversación ya tiene producto? (si no, se ofrece select_product) */
   hasProduct: boolean;
@@ -263,6 +318,10 @@ export async function runAgentTurn(t: TurnInput): Promise<TurnResult> {
   const findAgencies = t.io.findAgencies?.bind(t.io);
   const chooseAgency = t.io.chooseAgency?.bind(t.io);
   const rules = { agencyOnly: Boolean(t.agencyOnly && findAgencies) };
+  const loc = t.location ?? null;
+  const agenciesNear = findAgencies ? t.io.agenciesNear?.bind(t.io) : undefined;
+  const locDomicilio = Boolean(loc && !rules.agencyOnly);
+  const locAgencia = Boolean(loc && agenciesNear && chooseAgency);
   const agencyPrompt =
     findAgencies && (rules.agencyOnly ? AGENCY_PROMPT_SOLO : AGENCY_PROMPT_OPCION);
   const stableSystem = [
@@ -286,6 +345,10 @@ export async function runAgentTurn(t: TurnInput): Promise<TurnResult> {
 ${describeCheckout(t.checkout, rules)}${
   t.order
     ? `\nEstado del pedido: ${ORDER_STAGES[t.order.stage as OrderStage] ?? t.order.stage}${t.order.dropiOrderId ? ` · Dropi #${t.order.dropiOrderId}` : ""}${t.order.trackingCode ? ` · guía ${t.order.trackingCode}` : ""}${t.order.carrier ? ` · ${t.order.carrier}` : ""} · total ${t.order.total} ${t.order.currency}`
+    : ""
+}${
+  locDomicilio || locAgencia
+    ? `\n\nUbicación del cliente:\n${LOCATION_PROMPT(locDomicilio, locAgencia)}`
     : ""
 }`;
 
@@ -401,24 +464,7 @@ ${describeCheckout(t.checkout, rules)}${
               calls.push({ name: "find_agencies", input: { texto } });
               try {
                 const r = await findAgencies(texto, { ciudad: state.ciudad });
-                return {
-                  ok: r.agencias.length > 0 || r.estado === "falta_sector",
-                  estado: r.estado,
-                  ciudad: r.ciudad,
-                  agenciasConRetiroEnLaCiudad: r.totalCiudad,
-                  nota: r.nota || undefined,
-                  agencias: r.agencias.map((a) => ({
-                    registro: a.registro,
-                    nombre: a.nombreCorto,
-                    direccion: a.direccion,
-                    sector: a.sector,
-                    horario: a.horario,
-                    sabados: a.finDeSemana,
-                    ...("distanciaKm" in a && typeof a.distanciaKm === "number"
-                      ? { distanciaKm: a.distanciaKm }
-                      : {}),
-                  })),
-                };
+                return agenciesForModel(r);
               } catch {
                 return { ok: false, motivo: "No se pudo consultar las agencias ahora." };
               }
@@ -474,6 +520,84 @@ ${describeCheckout(t.checkout, rules)}${
                 }),
               }
             : {}),
+        }
+      : {}),
+    ...(loc && (locDomicilio || locAgencia)
+      ? {
+          use_location: tool({
+            description:
+              "Usa la ubicación GPS que compartió el cliente: agencias Servientrega más cercanas (para retiro) o guardar el punto y la dirección aproximada (para entrega a domicilio).",
+            inputSchema: z.object({
+              para: z
+                .enum(
+                  locDomicilio && locAgencia
+                    ? ["domicilio", "agencia"]
+                    : locAgencia
+                      ? ["agencia"]
+                      : ["domicilio"],
+                )
+                .describe("domicilio = entrega en ese punto; agencia = retiro en la más cercana"),
+            }),
+            execute: async ({ para }) => {
+              calls.push({ name: "use_location", input: { para } });
+              if (para === "agencia") {
+                if (!agenciesNear) return { ok: false, motivo: "No hay retiro en agencia." };
+                try {
+                  return agenciesForModel(await agenciesNear(loc.lat, loc.lon));
+                } catch {
+                  return { ok: false, motivo: "No se pudo consultar las agencias ahora." };
+                }
+              }
+              const geo = t.io.reverseGeocode
+                ? await Promise.race([
+                    t.io.reverseGeocode(loc.lat, loc.lon).catch(() => null),
+                    new Promise<null>((r) =>
+                      setTimeout(() => r(null), REVERSE_BUDGET_MS).unref?.(),
+                    ),
+                  ])
+                : null;
+              let ciudad = state.ciudad;
+              let provincia = state.provincia;
+              let aviso: string | undefined;
+              if (!ciudad?.trim() && geo?.ciudad) {
+                ciudad = geo.ciudad;
+                provincia = geo.provincia || provincia;
+                if (checkCity) {
+                  const c = await checkCity(geo.ciudad, geo.provincia || undefined).catch(
+                    () => null,
+                  );
+                  if (c?.ok) {
+                    ciudad = c.city;
+                    provincia = c.department;
+                  } else if (c && !c.ok) {
+                    ciudad = state.ciudad;
+                    provincia = state.provincia;
+                    aviso = c.reason;
+                  }
+                }
+              }
+              const aproximada = loc.place || geo?.direccion || "";
+              state = {
+                ...state,
+                ciudad,
+                provincia,
+                direccion: state.direccion?.trim() ? state.direccion : aproximada || undefined,
+                referencia: withMapLink(state.referencia, mapsLink(loc)),
+                etapa: state.etapa === "confirmado" ? "confirmado" : "datos",
+              };
+              await t.io.saveCheckout(state);
+              return {
+                ok: true,
+                guardado: "El punto del mapa quedó en la referencia del pedido.",
+                direccionAproximada: aproximada || "(sin nombre de calle en el mapa)",
+                barrio: geo?.barrio || undefined,
+                ciudad: ciudad || undefined,
+                provincia: provincia || undefined,
+                aviso,
+                faltan: missingCheckoutFields(state, rules),
+              };
+            },
+          }),
         }
       : {}),
     ...(!t.hasProduct

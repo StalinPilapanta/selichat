@@ -21,7 +21,12 @@ import {
   VISION_KINDS,
 } from "../ai/models.js";
 import type { Geocoder } from "../carriers/agencias-geo.js";
-import { agencyMode, findAgencies, resolveAgency } from "../carriers/servientrega.js";
+import {
+  agencyMode,
+  findAgencies,
+  findAgenciesNear,
+  resolveAgency,
+} from "../carriers/servientrega.js";
 import {
   createOrderFromConversation,
   type DropiDeps,
@@ -39,7 +44,7 @@ import {
   type WaConfig,
 } from "../whatsapp/service.js";
 import { CONFIRMED_LABEL, loadAgentPrompt, runAgentTurn, tenantInfo } from "./engine.js";
-import { sameReply, splitReply, toModelMessages, withImages } from "./format.js";
+import { lastLocation, sameReply, splitReply, toModelMessages, withImages } from "./format.js";
 import { prepareTurnMedia } from "./media.js";
 
 const { conversations, contacts, messages, products, agentRuns, tenantSettings } = schema;
@@ -64,6 +69,8 @@ export interface AgentDeps {
   dropi?: Omit<DropiDeps, "db">;
   /** Buscador de agencias Servientrega (URL de la plataforma). */
   agencies?: AgencyDeps;
+  /** Dirección aproximada de las ubicaciones GPS del cliente (null = no consultar). */
+  geocoder?: Geocoder | null;
   log?: { warn: (o: object, m: string) => void; error: (o: object, m: string) => void };
   /** Pausa con «escribiendo…» entre burbujas (ms por carácter, con tope); 0 en pruebas. */
   typingPaceMs?: number;
@@ -231,6 +238,7 @@ async function salesTurn(
       ? await agencyMode(db, tenantId, deps.agencies.encryptionKey)
       : "off";
     const agencies = mode !== "off" ? deps.agencies : null;
+    const geocoder = deps.geocoder ?? deps.agencies?.geocoder ?? null;
 
     const started = Date.now();
     let turn: Awaited<ReturnType<typeof runAgentTurn>>;
@@ -257,6 +265,7 @@ async function salesTurn(
         prompt,
         order: order ?? null,
         agencyOnly: mode === "solo",
+        location: lastLocation(history),
         hasProduct: Boolean(conv.productId),
         checkout: (conv.checkoutState ?? {}) as CheckoutState,
         context: {
@@ -288,7 +297,11 @@ async function salesTurn(
                   }),
                 chooseAgency: (value: string) =>
                   resolveAgency(agencies.url, value, agencies.fetchImpl),
+                agenciesNear: async (lat: number, lon: number) => findAgenciesNear(lat, lon),
               }
+            : {}),
+          ...(geocoder
+            ? { reverseGeocode: (lat: number, lon: number) => geocoder.inverso(lat, lon) }
             : {}),
           selectProduct: (productId) =>
             withTenant(db, tenantId, async (tx) => {

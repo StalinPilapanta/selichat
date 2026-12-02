@@ -134,6 +134,7 @@ export async function buildApp(env: Env, deps: AppDeps = {}) {
           resolveTranscriber,
           dropi,
           agencies,
+          geocoder,
           log: app.log,
           typingPaceMs: env.NODE_ENV === "test" ? 0 : 25,
         },

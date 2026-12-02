@@ -14,6 +14,7 @@ import { DIRECTORIO, type DirRow } from "./servientrega-directorio.js";
 
 const PHOTON_URL = "https://photon.komoot.io/api/";
 const NOMINATIM_URL = "https://nominatim.openstreetmap.org/search";
+const NOMINATIM_REVERSE_URL = "https://nominatim.openstreetmap.org/reverse";
 const USER_AGENT = "selichat/1.0";
 
 /** Agencias a más de esto del centro de su ciudad se ignoran (coordenadas erróneas). */
@@ -117,6 +118,33 @@ function ordenarDesde(lista: GeoAgency[], lat: number, lon: number, limite: numb
     }))
     .sort((a, b) => (a.distanciaKm ?? 0) - (b.distanciaKm ?? 0))
     .slice(0, limite);
+}
+
+/** Una ubicación GPS más lejos que esto de toda agencia con retiro no tiene agencia cercana. */
+const MAX_KM_GPS = 40;
+
+/**
+ * Agencias con retiro más cercanas a un punto GPS (la ubicación que comparte el cliente por
+ * WhatsApp), en todo el país. Se descartan las de coordenadas erróneas (lejos de su ciudad).
+ */
+export function cercanasAPunto(lat: number, lon: number, limite = 3, maxKm = MAX_KM_GPS) {
+  if (!Number.isFinite(lat) || !Number.isFinite(lon)) return [];
+  const candidatas = ordenarDesde(
+    directorio().filter((a) => a.entregaEnOficina && a.lat != null && a.lon != null),
+    lat,
+    lon,
+    limite * 4,
+  ).filter((a) => (a.distanciaKm ?? 0) <= maxKm);
+  const validas = new Map<string, Set<string>>();
+  const ok = (a: GeoAgency) => {
+    let s = validas.get(a.ciudad);
+    if (!s) {
+      s = new Set(agenciasCiudad(a.ciudad).lista.map((x) => x.nombre));
+      validas.set(a.ciudad, s);
+    }
+    return s.has(a.nombre);
+  };
+  return candidatas.filter(ok).slice(0, limite);
 }
 
 // ---------- Nombre de la agencia escrito por el cliente ----------
@@ -352,6 +380,7 @@ export function referenciasDeLugar(textos: string[], ciudad: string, excluir = "
 }
 
 type Punto = { lat: number; lon: number; nombre: string; calle: boolean };
+export type DireccionGps = { direccion: string; barrio: string; ciudad: string; provincia: string };
 type LatLon = { lat: number; lon: number };
 
 /** Geocodificador con 1 petición por segundo (política de OpenStreetMap) y caché. */
@@ -422,6 +451,38 @@ export class Geocoder {
       nombre: String(x.display_name ?? "").split(",")[0] ?? "",
       calle: x.class === "highway",
     }));
+  }
+
+  /**
+   * Dirección aproximada de un punto GPS (Nominatim reverse). Solo salen las coordenadas,
+   * nunca el nombre ni el teléfono del cliente.
+   */
+  async inverso(lat: number, lon: number): Promise<DireccionGps | null> {
+    if (!Number.isFinite(lat) || !Number.isFinite(lon)) return null;
+    const p = new URLSearchParams({
+      lat: lat.toFixed(6),
+      lon: lon.toFixed(6),
+      format: "json",
+      zoom: "18",
+      addressdetails: "1",
+      "accept-language": "es",
+    });
+    const d = (await this.get(`${NOMINATIM_REVERSE_URL}?${p}`)) as {
+      address?: Record<string, string>;
+    } | null;
+    const a = d?.address;
+    if (!a) return null;
+    const calle = [a.road ?? a.pedestrian ?? a.footway ?? "", a.house_number ?? ""]
+      .filter(Boolean)
+      .join(" ");
+    const barrio = a.neighbourhood ?? a.suburb ?? a.quarter ?? a.residential ?? "";
+    const ciudad = a.city ?? a.town ?? a.village ?? a.municipality ?? a.county ?? "";
+    return {
+      direccion: [calle, barrio].filter(Boolean).join(", "),
+      barrio,
+      ciudad,
+      provincia: (a.state ?? "").replace(/^provincia (de |del )?/i, ""),
+    };
   }
 
   /** Lugares posibles para la consulta dentro de la ciudad (con caché). */

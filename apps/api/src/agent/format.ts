@@ -32,6 +32,10 @@ function textOf(m: HistoryMessage): string {
     return `[audio del cliente, transcrito] ${transcript}`;
   if (m.type === "audio")
     return "[audio que no se pudo transcribir: pide amablemente que lo escriba]";
+  if (m.type === "location") {
+    const place = body && body !== "📍 Ubicación" ? `: ${body}` : "";
+    return `[ubicación GPS del cliente${place}] (úsala con use_location)`;
+  }
   return body ? `[${label}] ${body}` : `[${label} sin texto]`;
 }
 
@@ -97,3 +101,28 @@ export function withImages(
   };
   return out;
 }
+
+export interface GpsLocation {
+  lat: number;
+  lon: number;
+  /** Nombre y dirección que manda WhatsApp si el cliente eligió un lugar. */
+  place: string;
+}
+
+/** Última ubicación GPS que compartió el cliente en el historial (o null). */
+export function lastLocation(history: HistoryMessage[]): GpsLocation | null {
+  for (let i = history.length - 1; i >= 0; i--) {
+    const m = history[i];
+    if (m?.direction !== "in" || m.type !== "location") continue;
+    const lat = Number(m.data?.latitude);
+    const lon = Number(m.data?.longitude);
+    if (!Number.isFinite(lat) || !Number.isFinite(lon) || (lat === 0 && lon === 0)) continue;
+    const body = m.body.trim();
+    return { lat, lon, place: body === "📍 Ubicación" ? "" : body };
+  }
+  return null;
+}
+
+/** Enlace del punto para el mensajero (va en la referencia del pedido). */
+export const mapsLink = (l: { lat: number; lon: number }) =>
+  `https://maps.google.com/?q=${l.lat.toFixed(6)},${l.lon.toFixed(6)}`;

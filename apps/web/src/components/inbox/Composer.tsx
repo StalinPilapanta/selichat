@@ -1,18 +1,21 @@
 "use client";
 /**
  * Caja de escritura: «Responder» o «Nota interna» (Alt+R / Alt+N), borrador por conversación,
- * respuestas rápidas con «/», adjuntar con el clip, arrastrando o pegando una imagen, y si
- * pasaron las 24 h, el envío de una plantilla aprobada.
+ * respuestas rápidas con «/», adjuntar con el clip, arrastrando o pegando una imagen (se ve
+ * antes de enviar y el texto va como descripción), y si pasaron las 24 h, el envío de una
+ * plantilla aprobada.
  */
 import { windowRemainingMs } from "@chatea/shared";
 import {
   Clock,
+  FileText,
   LayoutTemplate,
   Lock,
   Paperclip,
   Plus,
   SendHorizontal,
   Trash2,
+  X,
   Zap,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -22,6 +25,22 @@ import type { ConversationDetail, QuickReply, Template } from "./types";
 
 const ACCEPT =
   "image/jpeg,image/png,image/webp,video/mp4,audio/mpeg,audio/ogg,audio/mp4,application/pdf";
+const ACCEPTED = ACCEPT.split(",");
+/** Límite de WhatsApp: 5 MB las imágenes, 16 MB lo demás. */
+const maxBytes = (type: string) => (type.startsWith("image/") ? 5 : 16) * 1024 * 1024;
+
+function sizeLabel(bytes: number) {
+  return bytes < 1024 * 1024
+    ? `${Math.max(1, Math.round(bytes / 1024))} KB`
+    : `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+}
+
+/** Archivo elegido que aún no se envía (se ve antes de mandarlo). */
+interface Pending {
+  file: File;
+  /** URL local para la vista previa (imagen o video). */
+  url: string | null;
+}
 
 function remaining(lastInboundAt: string | null) {
   const ms = windowRemainingMs(lastInboundAt);
@@ -167,6 +186,7 @@ export function Composer({
   const [quick, setQuick] = useState<QuickReply[]>([]);
   const [quickOpen, setQuickOpen] = useState(false);
   const [sel, setSel] = useState(0);
+  const [pending, setPending] = useState<Pending | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const area = useRef<HTMLTextAreaElement>(null);
   const open = conv.windowOpen;
@@ -177,7 +197,15 @@ export function Composer({
     setText(readDraft(conv.id));
     setMode("reply");
     setError("");
+    setPending(null);
   }, [conv.id]);
+  // La URL local de la vista previa se libera al quitarla o cambiarla.
+  useEffect(() => {
+    const url = pending?.url;
+    return () => {
+      if (url) URL.revokeObjectURL(url);
+    };
+  }, [pending]);
   useEffect(() => {
     if (mode === "reply") writeDraft(conv.id, text);
   }, [conv.id, text, mode]);
@@ -266,9 +294,36 @@ export function Composer({
     }
   }
 
+  /** Adjunta el archivo y lo muestra; se envía con el botón (o Enter). */
+  function pick(file: File) {
+    setError("");
+    if (!open) {
+      setError("Con la ventana de 24 h cerrada solo se pueden enviar plantillas.");
+      return;
+    }
+    if (!ACCEPTED.includes(file.type)) {
+      setError("Ese tipo de archivo no se puede enviar por WhatsApp.");
+      return;
+    }
+    if (file.size > maxBytes(file.type)) {
+      setError(
+        `El archivo pesa ${sizeLabel(file.size)}; WhatsApp acepta hasta ${sizeLabel(maxBytes(file.type))}.`,
+      );
+      return;
+    }
+    const visual = file.type.startsWith("image/") || file.type.startsWith("video/");
+    setPending({ file, url: visual ? URL.createObjectURL(file) : null });
+    setTimeout(() => area.current?.focus(), 0);
+  }
+
   async function submit() {
     const body = text.trim();
-    if (!body || busy) return;
+    if (busy) return;
+    if (pending && mode === "reply") {
+      if (await sendFile(pending.file)) setPending(null);
+      return;
+    }
+    if (!body) return;
     if (mode === "note") {
       setBusy(true);
       setError("");
@@ -289,23 +344,28 @@ export function Composer({
   async function sendFile(file: File) {
     if (!open) {
       setError("Con la ventana de 24 h cerrada solo se pueden enviar plantillas.");
-      return;
+      return false;
     }
     setBusy(true);
     setError("");
     try {
       const up = await uploadFile(file);
-      await send({
+      const caption = text.trim();
+      // Los audios no llevan descripción en WhatsApp: el texto se manda aparte.
+      const ok = await send({
         kind: "media",
         mediaType: up.kind,
         url: up.url,
-        caption: text.trim() || undefined,
+        caption: up.kind === "audio" ? undefined : caption || undefined,
         filename: up.kind === "document" ? file.name : undefined,
       });
-      setText("");
+      if (ok && up.kind === "audio" && caption) await send({ kind: "text", body: caption });
+      if (ok) setText("");
+      return ok;
     } catch (e) {
       setError(errorMessage(e));
       setBusy(false);
+      return false;
     }
   }
 
@@ -444,12 +504,12 @@ export function Composer({
         e.preventDefault();
         setDragging(false);
         const f = e.dataTransfer.files?.[0];
-        if (f) sendFile(f);
+        if (f) pick(f);
       }}
     >
       {dragging && (
         <div className="pointer-events-none absolute inset-1 z-10 grid place-items-center rounded-2xl border-2 border-dashed border-brand-400 bg-brand-50/90 text-sm font-semibold text-brand-800 dark:bg-brand-950/90 dark:text-brand-200">
-          Suelta el archivo para enviarlo
+          Suelta el archivo para adjuntarlo
         </div>
       )}
       {(quickOpen || slashCount > 0) && (
@@ -492,6 +552,44 @@ export function Composer({
         </div>
       )}
       <div className="mb-2">{tabs}</div>
+      {pending && !note && (
+        <div className="mb-2 flex items-start gap-3 rounded-2xl border border-zinc-200 bg-zinc-50 p-2 dark:border-zinc-800 dark:bg-zinc-950">
+          {pending.url && pending.file.type.startsWith("image/") ? (
+            // biome-ignore lint/performance/noImgElement: vista previa local (blob:), no pasa por next/image
+            <img
+              src={pending.url}
+              alt="Vista previa de la imagen a enviar"
+              className="max-h-48 max-w-[60%] rounded-xl object-contain"
+            />
+          ) : pending.url ? (
+            <video src={pending.url} className="max-h-48 max-w-[60%] rounded-xl" controls muted />
+          ) : (
+            <span className="grid size-14 shrink-0 place-items-center rounded-xl bg-white text-zinc-500 dark:bg-zinc-900">
+              <FileText />
+            </span>
+          )}
+          <div className="min-w-0 flex-1 text-sm">
+            <div className="truncate font-medium">{pending.file.name || "Imagen pegada"}</div>
+            <div className="text-xs text-zinc-500">{sizeLabel(pending.file.size)}</div>
+            <p className="mt-1 text-xs text-zinc-500">
+              {pending.file.type.startsWith("audio/")
+                ? "Lo que escribas se envía como un mensaje aparte."
+                : "Lo que escribas abajo va como descripción."}{" "}
+              Pulsa enviar cuando esté lista.
+            </p>
+          </div>
+          <button
+            type="button"
+            className="btn-quiet btn-icon btn-sm"
+            aria-label="Quitar archivo"
+            title="Quitar (Esc)"
+            disabled={busy}
+            onClick={() => setPending(null)}
+          >
+            <X />
+          </button>
+        </div>
+      )}
       <div className="flex items-end gap-2">
         {!note && (
           <>
@@ -523,7 +621,7 @@ export function Composer({
           accept={ACCEPT}
           onChange={(e) => {
             const f = e.target.files?.[0];
-            if (f) sendFile(f);
+            if (f) pick(f);
             e.target.value = "";
           }}
         />
@@ -538,7 +636,9 @@ export function Composer({
           placeholder={
             note
               ? "Nota para tu equipo (el cliente no la ve)…"
-              : "Escribe un mensaje… «/» para respuestas rápidas"
+              : pending
+                ? "Añade una descripción (opcional)…"
+                : "Escribe un mensaje… «/» para respuestas rápidas"
           }
           aria-label={note ? "Nota interna" : "Mensaje"}
           value={text}
@@ -547,7 +647,7 @@ export function Composer({
             const f = [...e.clipboardData.files].find((x) => x.type.startsWith("image/"));
             if (f && !note) {
               e.preventDefault();
-              sendFile(f);
+              pick(f);
             }
           }}
           onKeyDown={(e) => {
@@ -569,6 +669,11 @@ export function Composer({
                 return;
               }
             }
+            if (e.key === "Escape" && pending) {
+              e.preventDefault();
+              setPending(null);
+              return;
+            }
             if (e.key === "Enter" && !e.shiftKey) {
               e.preventDefault();
               submit();
@@ -578,7 +683,7 @@ export function Composer({
         <button
           type="button"
           className={note ? "btn bg-amber-500 hover:bg-amber-600" : "btn btn-icon"}
-          disabled={busy || !text.trim()}
+          disabled={busy || (!text.trim() && !(pending && !note))}
           onClick={submit}
           aria-label={note ? "Guardar nota" : "Enviar"}
         >

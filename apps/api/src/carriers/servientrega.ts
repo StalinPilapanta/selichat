@@ -14,6 +14,7 @@ import { type Database, schema, withTenant } from "@chatea/db";
 import { decryptSecret, encryptSecret } from "@chatea/shared";
 import { eq } from "drizzle-orm";
 import {
+  cercanasAPunto,
   cercanasASinRetiro,
   ciudadDe,
   deCiudad,
@@ -289,6 +290,28 @@ export async function findAgencies(
     }
   }
   return r;
+}
+
+/** Agencias con retiro más cercanas a la ubicación GPS que compartió el cliente. */
+export function findAgenciesNear(lat: number, lon: number, limite = 3): AgencySearch {
+  const agencias = cercanasAPunto(lat, lon, limite);
+  const first = agencias[0];
+  if (!first)
+    return {
+      estado: "sin_retiro",
+      ciudad: null,
+      totalCiudad: 0,
+      agencias: [],
+      nota: "No hay agencias con retiro cerca de esa ubicación: pídele su ciudad y sector.",
+    };
+  remember(agencias);
+  return {
+    estado: "cercanas",
+    ciudad: first.ciudad,
+    totalCiudad: deCiudad(first.ciudad, true).length,
+    agencias,
+    nota: "Ordenadas por distancia a la ubicación GPS que envió el cliente.",
+  };
 }
 
 /**
