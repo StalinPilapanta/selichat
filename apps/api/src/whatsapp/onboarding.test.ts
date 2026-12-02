@@ -137,6 +137,29 @@ describe("discover", () => {
     expect(d.warnings.join(" ")).toContain("usuario del sistema");
     expect(d.numbers.map((n) => n.phoneNumberId)).toEqual(["P1"]);
   });
+
+  it("sin target_ids ni business_management, usa la cuenta escrita a mano", async () => {
+    const m = fakeMeta({
+      ...happy,
+      "GET debug_token": (c) =>
+        onlyApp(c) ?? {
+          data: {
+            type: "SYSTEM_USER",
+            expires_at: 0,
+            scopes: ["whatsapp_business_messaging", "whatsapp_business_management"],
+            granular_scopes: [
+              { scope: "whatsapp_business_management" },
+              { scope: "whatsapp_business_messaging" },
+            ],
+          },
+        },
+      "GET me/businesses": () => fail(400, 100, "Missing Permission"),
+    });
+    expect((await discover(TOKEN, SECRET, m.opts)).accounts).toEqual([]);
+    const d = await discover(TOKEN, SECRET, m.opts, "W1");
+    expect(d.accounts).toEqual([{ id: "W1", name: "Cuenta Tienda" }]);
+    expect(d.numbers.map((n) => n.phoneNumberId)).toEqual(["P1"]);
+  });
 });
 
 describe("autoSetup", () => {

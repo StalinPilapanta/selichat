@@ -57,6 +57,12 @@ export async function discover(
   accessToken: string,
   appSecret: string,
   o: Opts,
+  /**
+   * WABA que la tienda indica a mano. Hace falta cuando Meta no incluye `target_ids` en
+   * el token (pasa con las cuentas del modelo nuevo de «Messaging accounts») y el token
+   * no tiene `business_management` para listar las del portafolio.
+   */
+  manualWabaId?: string,
 ): Promise<Discovery> {
   const user = graph(accessToken, o);
   let app: { id: string; name?: string };
@@ -95,6 +101,7 @@ export async function discover(
       .filter((g) => REQUIRED_SCOPES.includes(g.scope))
       .flatMap((g) => g.target_ids ?? []),
   );
+  if (manualWabaId) wabaIds.add(manualWabaId);
   if (wabaIds.size === 0) {
     const owned = await user.ownedWabas().catch(() => []);
     for (const w of owned) wabaIds.add(w.id);

@@ -209,11 +209,19 @@ export async function whatsappRoutes(
 
   /** Paso 1 de la conexión: con token + App Secret, lista los números disponibles. */
   app.post("/api/channels/discover", { preHandler: admins }, async (req, reply) => {
-    const body = channelBody.pick({ accessToken: true, appSecret: true }).safeParse(req.body);
+    const body = channelBody
+      .pick({ accessToken: true, appSecret: true })
+      .extend({ wabaId: channelBody.shape.wabaId.optional() })
+      .safeParse(req.body);
     if (!body.success)
       return reply.code(400).send({ error: "datos_invalidos", issues: body.error.issues });
     try {
-      const d = await discover(body.data.accessToken, body.data.appSecret, graphOpts);
+      const d = await discover(
+        body.data.accessToken,
+        body.data.appSecret,
+        graphOpts,
+        body.data.wabaId,
+      );
       const taken = d.numbers.length
         ? await db
             .select({ phoneNumberId: channelRoutes.phoneNumberId })

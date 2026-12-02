@@ -446,6 +446,8 @@ function SetupChecklist({ setup }: { setup: Setup }) {
 function ConnectForm({ onDone }: { onDone: () => void }) {
   const [creds, setCreds] = useState({ accessToken: "", appSecret: "" });
   const [found, setFound] = useState<Discovered | null>(null);
+  /** Identificador de la cuenta de WhatsApp escrito a mano, si Meta no lo da con el token. */
+  const [manualWaba, setManualWaba] = useState("");
   const [pick, setPick] = useState("");
   const [name, setName] = useState("WhatsApp principal");
   const [setup, setSetup] = useState<Setup | null>(null);
@@ -521,7 +523,11 @@ function ConnectForm({ onDone }: { onDone: () => void }) {
     setBusy(true);
     setError("");
     try {
-      const d = await api<Discovered>("/api/channels/discover", { method: "POST", body: creds });
+      const wabaId = manualWaba.replace(/\D/g, "");
+      const d = await api<Discovered>("/api/channels/discover", {
+        method: "POST",
+        body: wabaId ? { ...creds, wabaId } : creds,
+      });
       setFound(d);
       const free = d.numbers.filter((n) => !n.alreadyConnected);
       setPick(free.length === 1 ? (free[0]?.phoneNumberId ?? "") : "");
@@ -614,9 +620,30 @@ function ConnectForm({ onDone }: { onDone: () => void }) {
         {found.accounts.length === 0 && (
           <div className="space-y-2">
             <ErrorText>
-              El token no da acceso a ninguna cuenta de WhatsApp. Asígnale al usuario del sistema tu
-              cuenta de WhatsApp con control total y vuelve a generar el token (pasos 2 y 3).
+              Meta no nos dijo a qué cuenta de WhatsApp da acceso este token. Escribe el
+              identificador de tu cuenta de WhatsApp y lo buscamos directo.
             </ErrorText>
+            <form className="flex flex-wrap items-end gap-2" onSubmit={find}>
+              <label className="block min-w-60 flex-1">
+                <span className="label">Identificador de la cuenta de WhatsApp</span>
+                <input
+                  className="input font-mono"
+                  inputMode="numeric"
+                  placeholder="Ej. 973751895568891"
+                  value={manualWaba}
+                  onChange={(e) => setManualWaba(e.target.value)}
+                />
+              </label>
+              <button type="submit" className="btn" disabled={busy || !/\d{5,}/.test(manualWaba)}>
+                {busy ? "Buscando…" : "Buscar números"}
+              </button>
+            </form>
+            <p className="text-sm text-zinc-500">
+              Lo encuentras en WhatsApp Manager (business.facebook.com/wa/manage) → arriba, junto
+              al nombre de la cuenta; o en tu app → WhatsApp → Configuración de la API → «Identificador
+              de la cuenta de WhatsApp Business». Si no funciona, revisa que el usuario del sistema
+              tenga esa cuenta asignada con control total y vuelve a generar el token.
+            </p>
             <details className="rounded-lg border border-zinc-200 p-3 text-sm dark:border-zinc-800">
               <summary className="cursor-pointer font-medium">Ver la guía paso a paso</summary>
               <MetaGuide />
