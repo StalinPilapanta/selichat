@@ -74,6 +74,14 @@ export const productInputSchema = z.object({
         label: z.string().max(120).default(""),
         featured: z.boolean().default(false),
         freeShipping: z.boolean().default(false),
+        /** ID del combo en Dropi (vacío = el ID del producto con la cantidad). */
+        dropiProductId: z
+          .string()
+          .trim()
+          .max(40)
+          .nullable()
+          .optional()
+          .transform((v) => v || null),
       }),
     )
     .max(20)

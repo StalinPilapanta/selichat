@@ -525,7 +525,47 @@ export function priceLine(product: FullProduct, quantity: number, variantName?: 
       product.variants.find((v) => normPlace(v.name).includes(wanted)))
     : undefined;
   const unit = Number(variant?.price ?? product.price);
-  return { total: offer ? Number(offer.totalPrice) : unit * quantity, variant };
+  return { total: offer ? Number(offer.totalPrice) : unit * quantity, variant, offer };
+}
+
+/**
+ * Cantidad de lo que anotó la IA («2», «oferta 3 por $40», «la de 35»): si el número no es
+ * la cantidad de una oferta pero sí su precio total, gana esa oferta.
+ */
+export function quantityFor(product: FullProduct, text: string | undefined) {
+  const q = parseQuantity(text);
+  if (product.offers.some((o) => o.quantity === q)) return q;
+  const nums = [...(text ?? "").matchAll(/\d+(?:[.,]\d+)?/g)].map((m) =>
+    Number(m[0].replace(",", ".")),
+  );
+  const byPrice = product.offers.find((o) => nums.includes(Number(o.totalPrice)));
+  return byPrice?.quantity ?? q;
+}
+
+/**
+ * Línea del pedido. Si la oferta tiene su propio ID en Dropi (combo «3 drenajes»), a Dropi
+ * se sube 1 unidad de ese ID al precio total; si no, el ID del producto con la cantidad.
+ */
+export function orderLine(
+  product: FullProduct,
+  quantity: number,
+  variantName?: string,
+): { line: OrderItem; total: number } {
+  const { total, variant, offer } = priceLine(product, quantity, variantName);
+  const comboId = offer?.dropiProductId?.trim();
+  return {
+    total,
+    line: {
+      productId: product.id,
+      name: product.name,
+      quantity,
+      unitPrice: (total / quantity).toFixed(2),
+      dropiProductId: comboId || product.dropiProductId,
+      dropiVariationId: comboId ? null : (variant?.dropiVariationId ?? null),
+      variant: variant?.name ?? variantName,
+      ...(comboId ? { dropiQuantity: 1, dropiPrice: total.toFixed(2) } : {}),
+    },
+  };
 }
 
 /** Crea (o devuelve el ya existente) pedido de una conversación con su checkout. */
@@ -553,8 +593,8 @@ export async function createOrderFromConversation(
     if (!product) throw new OrderError("El producto ya no existe.");
     const [settings] = await tx.select().from(tenantSettings);
 
-    const quantity = parseQuantity(st.cantidad);
-    const { total, variant } = priceLine(product, quantity, st.variante);
+    const quantity = quantityFor(product, st.cantidad);
+    const { total, line } = orderLine(product, quantity, st.variante);
     const customer: OrderCustomer = {
       ...splitName(st.nombre ?? row.contact.name ?? row.contact.profileName ?? ""),
       telefono: (st.telefono ?? "").replace(/\D/g, "") || row.contact.phone,
@@ -565,17 +605,7 @@ export async function createOrderFromConversation(
       referencia: st.referencia ?? "",
       ...(st.agencia ? { agencia: st.agencia } : {}),
     };
-    const items: OrderItem[] = [
-      {
-        productId: product.id,
-        name: product.name,
-        quantity,
-        unitPrice: (total / quantity).toFixed(2),
-        dropiProductId: product.dropiProductId,
-        dropiVariationId: variant?.dropiVariationId ?? null,
-        variant: variant?.name ?? st.variante,
-      },
-    ];
+    const items: OrderItem[] = [line];
     const [order] = await tx
       .insert(orders)
       .values({
@@ -640,23 +670,18 @@ async function priceManual(tx: Tx, input: ManualOrderInput, fallbackCurrency: st
   for (const it of input.items) {
     const product = await loadProduct(tx, it.productId);
     if (!product) throw new OrderError("Uno de los productos ya no existe.");
-    const { total, variant } = priceLine(product, it.quantity, it.variant);
+    const { total, line } = orderLine(product, it.quantity, it.variant);
     sum += total;
     currency = product.currency || currency;
-    lines.push({
-      productId: product.id,
-      name: product.name,
-      quantity: it.quantity,
-      unitPrice: (total / it.quantity).toFixed(2),
-      dropiProductId: product.dropiProductId,
-      dropiVariationId: variant?.dropiVariationId ?? null,
-      variant: variant?.name ?? it.variant,
-    });
+    lines.push(line);
   }
   const total = input.total ?? sum;
   // Total escrito a mano: se reparte en las líneas para que Dropi reciba el mismo monto.
   if (input.total !== undefined && sum > 0)
-    for (const l of lines) l.unitPrice = ((Number(l.unitPrice) * total) / sum).toFixed(2);
+    for (const l of lines) {
+      l.unitPrice = ((Number(l.unitPrice) * total) / sum).toFixed(2);
+      if (l.dropiPrice) l.dropiPrice = ((Number(l.dropiPrice) * total) / sum).toFixed(2);
+    }
   return { lines, total, currency };
 }
 
@@ -921,8 +946,8 @@ async function doUpload(
 
     const products = order.items.map((i) => ({
       id: Number(i.dropiProductId),
-      price: Number(i.unitPrice),
-      quantity: i.quantity,
+      price: Number(i.dropiPrice ?? i.unitPrice),
+      quantity: i.dropiQuantity ?? i.quantity,
       ...(i.dropiVariationId ? { variation_id: Number(i.dropiVariationId) } : {}),
     }));
 

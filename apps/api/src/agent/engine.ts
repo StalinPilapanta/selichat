@@ -30,7 +30,7 @@ const { products, productTriggers } = schema;
 
 /** Cómo debe usar el modelo las herramientas (se suma al prompt). */
 export const TOOLS_PROMPT = `Herramientas:
-- update_order_data: registra cada dato del pedido apenas el cliente lo dé (nombre, teléfono, provincia, ciudad, dirección, cantidad u oferta, variante). Llama a la herramienta y luego responde.
+- update_order_data: registra cada dato del pedido apenas el cliente lo dé (nombre, teléfono, provincia, ciudad, dirección, cantidad u oferta, variante). En "cantidad" escribe primero el número de unidades de la oferta elegida (p. ej. "2 unidades - oferta $35"), aunque el cliente la nombre por su precio. Llama a la herramienta y luego responde.
 - confirm_order: cuando estén todos los datos obligatorios y el cliente haya aceptado el resumen del pedido.
 - send_media: envía una imagen, video o audio del producto por su número de recurso cuando ayude a vender (no repitas uno ya enviado).
 - handoff_to_human: si el cliente pide hablar con una persona, está molesto, hace un reclamo, o pregunta algo que no está en tus instrucciones.
@@ -41,12 +41,14 @@ Responde SIEMPRE con texto para el cliente después de usar herramientas. Separa
  * El guion del producto da el tono y los argumentos; esto asegura que la venta se cierre
  * con todos los datos y que después de confirmar no se vuelva a vender ni se derive.
  */
-export function salesFlowPrompt(agencyOnly: boolean, agencies: boolean) {
+export function salesFlowPrompt(agencyOnly: boolean, agencies: boolean, agencyFirst = false) {
   const entrega = agencyOnly
     ? "ciudad y la agencia Servientrega donde retira (con find_agencies y choose_agency; no hay entrega a domicilio)"
-    : agencies
-      ? "ciudad y, según prefiera, dirección de entrega con una referencia o la agencia Servientrega donde retira"
-      : "ciudad y dirección de entrega con una referencia";
+    : agencyFirst && agencies
+      ? "ciudad y la agencia Servientrega donde retira (con find_agencies y choose_agency); dirección de domicilio solo si el cliente la pide y su ciudad lo permite"
+      : agencies
+        ? "ciudad y, según prefiera, dirección de entrega con una referencia o la agencia Servientrega donde retira"
+        : "ciudad y dirección de entrega con una referencia";
   return `Flujo de la venta (síguelo en orden; la "Etapa" del contexto dice dónde vas):
 1. Descubrimiento: saluda, entiende para quién es y qué necesita. Una pregunta a la vez.
 2. Oferta: conecta beneficios con su necesidad y ofrece las opciones del catálogo (recomienda una). Resuelve objeciones con lo que dicen tus instrucciones.
@@ -255,6 +257,14 @@ function withMapLink(referencia: string | undefined, link: string) {
   return base ? `${base.slice(0, 300 - tag.length - 3)} · ${tag}` : tag;
 }
 
+const normCity = (v?: string) =>
+  (v ?? "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/\s+/g, " ")
+    .trim();
+
 const AGENCY_STEPS = `  · find_agencies con la ciudad y el sector, barrio o una referencia tal como lo dijo el cliente (si lo corrige, usa lo más reciente). Según "estado": unica → confírmale esa agencia; cercanas → ofrécele la primera como la más cercana y las otras como opción; lista → muéstralas numeradas (nombre corto y dirección) y pídele que responda con el número; falta_sector → pídele el sector o barrio, o una referencia (parque, colegio, avenida, centro comercial), y vuelve a buscar; sin_retiro o sin_ciudad → explícale con amabilidad y pide otra zona o ciudad.
   · Si el cliente nombra una zona o agencia ("Huachi Grande", "la del centro"), relaciónala con las mostradas; si no está, búscala con find_agencies.
   · Cuando elija, llama choose_agency con el "registro" exacto de esa agencia: eso deja agencia, ciudad y provincia en el pedido. Nunca escribas la agencia a mano con update_order_data ni inventes agencias; solo se ofrecen las que devuelve la herramienta (todas entregan en oficina).
@@ -265,6 +275,16 @@ ${AGENCY_STEPS}`;
 
 const AGENCY_PROMPT_SOLO = `- ENTREGA EN AGENCIA SERVIENTREGA (regla de la tienda, tiene prioridad sobre el guion): todos los pedidos se envían a una agencia Servientrega donde el cliente retira y paga; NO hay entrega a domicilio, así que no pidas dirección de domicilio. Los datos de entrega son: nombre y apellido, ciudad y la agencia elegida. Pide ciudad y sector o barrio donde le quede mejor retirarlo:
 ${AGENCY_STEPS}`;
+
+const AGENCY_PROMPT_PRIMERO = (
+  homeCities: string[],
+) => `- ENTREGA: AGENCIA SERVIENTREGA PRIMERO (regla de la tienda, tiene prioridad sobre el guion): la opción principal es retirar y pagar en una agencia Servientrega. Pide ciudad y sector o barrio y ofrécele la agencia más cercana; no ofrezcas entrega a domicilio por tu cuenta.
+${AGENCY_STEPS}
+  · Entrega a domicilio: solo si el cliente la pide${
+    homeCities.length
+      ? ` y su ciudad es una de estas: ${homeCities.join(", ")}. Entonces pídele dirección con una referencia y regístrala con update_order_data. Si la pide en otra ciudad, explícale con amabilidad que ahí solo hay retiro en agencia y ofrécele la más cercana.`
+      : `: hoy la tienda no entrega a domicilio en ninguna ciudad, así que explícale con amabilidad que solo hay retiro en agencia y ofrécele la más cercana.`
+  }`;
 
 const CITY_PROMPT = `- check_city: apenas el cliente diga su ciudad, verifícala (con su provincia si la dio). Si hay varias con ese nombre, pregúntale la provincia; si no hay cobertura, díselo con amabilidad y pide otra ciudad o una dirección cercana.`;
 
@@ -281,6 +301,8 @@ export interface TurnInput {
   } | null;
   /** La tienda solo envía a agencia: la agencia reemplaza a la dirección (obligatoria). */
   agencyOnly?: boolean;
+  /** Agencia primero: domicilio solo si el cliente lo pide y su ciudad está en la lista. */
+  agencyFirst?: { homeCities: string[] } | null;
   /** Última ubicación GPS que compartió el cliente (activa use_location). */
   location?: GpsLocation | null;
   prompt: AgentPrompt;
@@ -320,15 +342,29 @@ export async function runAgentTurn(t: TurnInput): Promise<TurnResult> {
   const rules = { agencyOnly: Boolean(t.agencyOnly && findAgencies) };
   const loc = t.location ?? null;
   const agenciesNear = findAgencies ? t.io.agenciesNear?.bind(t.io) : undefined;
-  const locDomicilio = Boolean(loc && !rules.agencyOnly);
+  const first = findAgencies && !rules.agencyOnly ? (t.agencyFirst ?? null) : null;
+  /** Modo «agencia primero»: ¿se acepta domicilio en esa ciudad? */
+  const homeOk = (ciudad?: string) => {
+    if (!first) return true;
+    const c = normCity(ciudad);
+    return Boolean(c) && first.homeCities.some((h) => normCity(h) === c);
+  };
+  const homeDenied = (ciudad?: string) =>
+    `En ${ciudad || "esa ciudad"} la tienda no entrega a domicilio: solo retiro en agencia Servientrega. Explícaselo con amabilidad y ofrécele la agencia más cercana.`;
+  const locDomicilio = Boolean(loc && !rules.agencyOnly && (!first || first.homeCities.length));
   const locAgencia = Boolean(loc && agenciesNear && chooseAgency);
   const agencyPrompt =
-    findAgencies && (rules.agencyOnly ? AGENCY_PROMPT_SOLO : AGENCY_PROMPT_OPCION);
+    findAgencies &&
+    (rules.agencyOnly
+      ? AGENCY_PROMPT_SOLO
+      : first
+        ? AGENCY_PROMPT_PRIMERO(first.homeCities)
+        : AGENCY_PROMPT_OPCION);
   const stableSystem = [
     t.prompt.text,
     [
       TOOLS_PROMPT,
-      salesFlowPrompt(rules.agencyOnly, Boolean(findAgencies)),
+      salesFlowPrompt(rules.agencyOnly, Boolean(findAgencies), Boolean(first)),
       checkCity && CITY_PROMPT,
       agencyPrompt,
     ]
@@ -348,7 +384,11 @@ ${describeCheckout(t.checkout, rules)}${
     : ""
 }${
   locDomicilio || locAgencia
-    ? `\n\nUbicación del cliente:\n${LOCATION_PROMPT(locDomicilio, locAgencia)}`
+    ? `\n\nUbicación del cliente:\n${LOCATION_PROMPT(locDomicilio, locAgencia)}${
+        first
+          ? '\n  · Agencia primero: usa para="agencia" salvo que el cliente haya pedido entrega a domicilio.'
+          : ""
+      }`
     : ""
 }`;
 
@@ -363,16 +403,26 @@ ${describeCheckout(t.checkout, rules)}${
       inputSchema: checkoutUpdateSchema.omit({ etapa: true }),
       execute: async (input) => {
         calls.push({ name: "update_order_data", input });
-        const clean = Object.fromEntries(
+        const clean: Partial<CheckoutState> = Object.fromEntries(
           Object.entries(input).filter(([, v]) => typeof v === "string" && v.trim()),
         );
+        // Agencia primero: la dirección de domicilio solo vale en las ciudades permitidas.
+        const ciudad = clean.ciudad ?? state.ciudad;
+        let motivo: string | undefined;
+        if (first && clean.direccion && !state.agencia?.trim() && ciudad && !homeOk(ciudad)) {
+          delete clean.direccion;
+          delete clean.referencia;
+          motivo = homeDenied(ciudad);
+        }
         state = {
           ...state,
           ...clean,
           etapa: state.etapa === "confirmado" ? "confirmado" : "datos",
         };
         await t.io.saveCheckout(state);
-        return { ok: true, faltan: missingCheckoutFields(state, rules) };
+        return motivo
+          ? { ok: false, motivo, faltan: missingCheckoutFields(state, rules) }
+          : { ok: true, faltan: missingCheckoutFields(state, rules) };
       },
     }),
     confirm_order: tool({
@@ -382,6 +432,8 @@ ${describeCheckout(t.checkout, rules)}${
         calls.push({ name: "confirm_order", input: {} });
         const faltan = missingCheckoutFields(state, rules);
         if (faltan.length) return { ok: false, faltan };
+        if (first && !state.agencia?.trim() && !homeOk(state.ciudad))
+          return { ok: false, motivo: homeDenied(state.ciudad), faltan: ["agencia"] };
         state = { ...state, etapa: "confirmado" };
         await t.io.saveCheckout(state, CONFIRMED_LABEL);
         return { ok: true };
@@ -576,6 +628,7 @@ ${describeCheckout(t.checkout, rules)}${
                   }
                 }
               }
+              if (!homeOk(ciudad)) return { ok: false, motivo: homeDenied(ciudad) };
               const aproximada = loc.place || geo?.direccion || "";
               state = {
                 ...state,

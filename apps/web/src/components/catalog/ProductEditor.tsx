@@ -93,7 +93,14 @@ export function toForm(p: any): ProductForm {
     variants: pick(p.variants ?? [], ["name", "attributes", "price", "dropiVariationId"]),
     initialMessage: p.initialMessage,
     entryQuestion: p.entryQuestion,
-    offers: pick(p.offers, ["quantity", "totalPrice", "label", "featured", "freeShipping"]),
+    offers: pick(p.offers, [
+      "quantity",
+      "totalPrice",
+      "label",
+      "featured",
+      "freeShipping",
+      "dropiProductId",
+    ]),
     media: pick(p.media, ["kind", "url", "usage", "caption"]),
     faqs: pick(p.faqs, ["question", "answer"]),
     triggers: pick(p.triggers, ["kind", "value"]),
@@ -618,9 +625,10 @@ export function ProductEditor({
                 label: "",
                 featured: false,
                 freeShipping: false,
+                dropiProductId: null,
               })}
               render={(o, s) => (
-                <div className="grid gap-2 sm:grid-cols-[6rem_8rem_1fr]">
+                <div className="grid gap-2 sm:grid-cols-[6rem_8rem_1fr_9rem]">
                   <Field label="Cantidad">
                     <input
                       className="input"
@@ -646,7 +654,17 @@ export function ProductEditor({
                       onChange={(e) => s({ label: e.target.value })}
                     />
                   </Field>
-                  <div className="flex gap-4 text-sm sm:col-span-3">
+                  <Field label="ID en Dropi">
+                    <input
+                      className="input"
+                      inputMode="numeric"
+                      placeholder="El del producto"
+                      title="Si este combo es un producto propio en Dropi, pon su ID: se sube como 1 unidad al precio total."
+                      value={o.dropiProductId ?? ""}
+                      onChange={(e) => s({ dropiProductId: e.target.value.trim() || null })}
+                    />
+                  </Field>
+                  <div className="flex gap-4 text-sm sm:col-span-4">
                     <label className="flex items-center gap-2">
                       <input
                         type="checkbox"

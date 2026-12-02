@@ -93,6 +93,8 @@ export const productOffers = pgTable(
     label: text("label").notNull().default(""),
     featured: boolean("featured").notNull().default(false),
     freeShipping: boolean("free_shipping").notNull().default(false),
+    /** Combo con producto propio en Dropi: se sube como 1 unidad de este ID al precio total. */
+    dropiProductId: text("dropi_product_id"),
     position: integer("position").notNull().default(0),
   },
   (t) => [index("product_offers_product_idx").on(t.productId)],

@@ -26,9 +26,18 @@ import {
 const { integrations } = schema;
 export const SERVIENTREGA_KIND = "servientrega";
 
-/** off = no se usa; opcion = retiro en agencia como alternativa; solo = todo va a agencia. */
-export type AgencyMode = "off" | "opcion" | "solo";
-export const AGENCY_MODES: AgencyMode[] = ["off", "opcion", "solo"];
+/**
+ * off = no se usa; opcion = domicilio con la agencia como alternativa; solo = todo va a
+ * agencia; primero = agencia primero y domicilio solo si el cliente lo pide en `homeCities`.
+ */
+export type AgencyMode = "off" | "opcion" | "solo" | "primero";
+export const AGENCY_MODES: AgencyMode[] = ["off", "opcion", "solo", "primero"];
+
+export interface AgencySettings {
+  mode: AgencyMode;
+  /** Modo «primero»: ciudades donde se acepta entrega a domicilio si el cliente la pide. */
+  homeCities: string[];
+}
 
 /** Tiempo máximo para ubicar la referencia del cliente en el mapa. */
 const GEO_BUDGET_MS = 6_000;
@@ -339,21 +348,36 @@ export async function resolveAgency(
 // ---------- Modo de entrega por tienda ----------
 
 /** Modo de la tienda (fila `integrations` kind=servientrega; config {mode}). */
+export async function agencySettings(
+  db: Database,
+  tenantId: string,
+  encryptionKey: string,
+): Promise<AgencySettings> {
+  const [row] = await withTenant(db, tenantId, (tx) =>
+    tx.select().from(integrations).where(eq(integrations.kind, SERVIENTREGA_KIND)),
+  );
+  if (row?.status !== "active") return { mode: "off", homeCities: [] };
+  try {
+    const cfg = JSON.parse(decryptSecret(row.configEnc, encryptionKey)) as {
+      mode?: string;
+      homeCities?: unknown;
+    };
+    const homeCities = Array.isArray(cfg.homeCities)
+      ? cfg.homeCities.filter((c): c is string => typeof c === "string" && Boolean(c.trim()))
+      : [];
+    const mode = cfg.mode === "solo" || cfg.mode === "primero" ? cfg.mode : "opcion";
+    return { mode, homeCities };
+  } catch {
+    return { mode: "opcion", homeCities: [] };
+  }
+}
+
 export async function agencyMode(
   db: Database,
   tenantId: string,
   encryptionKey: string,
 ): Promise<AgencyMode> {
-  const [row] = await withTenant(db, tenantId, (tx) =>
-    tx.select().from(integrations).where(eq(integrations.kind, SERVIENTREGA_KIND)),
-  );
-  if (row?.status !== "active") return "off";
-  try {
-    const cfg = JSON.parse(decryptSecret(row.configEnc, encryptionKey)) as { mode?: string };
-    return cfg.mode === "solo" ? "solo" : "opcion";
-  } catch {
-    return "opcion";
-  }
+  return (await agencySettings(db, tenantId, encryptionKey)).mode;
 }
 
 export async function setAgencyMode(
@@ -361,6 +385,7 @@ export async function setAgencyMode(
   tenantId: string,
   mode: AgencyMode,
   encryptionKey: string,
+  homeCities: string[] = [],
 ) {
   await withTenant(db, tenantId, async (tx) => {
     const [row] = await tx
@@ -369,7 +394,7 @@ export async function setAgencyMode(
       .where(eq(integrations.kind, SERVIENTREGA_KIND));
     const values = {
       status: mode === "off" ? "inactive" : "active",
-      configEnc: encryptSecret(JSON.stringify({ mode }), encryptionKey),
+      configEnc: encryptSecret(JSON.stringify({ mode, homeCities }), encryptionKey),
     };
     if (row) await tx.update(integrations).set(values).where(eq(integrations.id, row.id));
     else await tx.insert(integrations).values({ kind: SERVIENTREGA_KIND, ...values });

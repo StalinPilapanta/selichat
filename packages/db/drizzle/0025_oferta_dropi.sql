@@ -1,0 +1,1 @@
+ALTER TABLE "product_offers" ADD COLUMN "dropi_product_id" text;

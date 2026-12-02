@@ -21,6 +21,7 @@ import {
   AGENCY_MODES,
   type AgencyMode,
   agencyMode,
+  agencySettings,
   setAgencyMode,
 } from "../carriers/servientrega.js";
 import { DropiClient, DropiError } from "../dropi/client.js";
@@ -346,8 +347,8 @@ export async function orderRoutes(
   // ---------- Buscador de agencias Servientrega ----------
 
   app.get("/api/integrations/servientrega", { preHandler: admins }, async (req) => {
-    const mode = await agencyMode(db, req.ctx.tenantId, deps.encryptionKey);
-    return { available: Boolean(opts.agencyUrl), mode, enabled: mode !== "off" };
+    const { mode, homeCities } = await agencySettings(db, req.ctx.tenantId, deps.encryptionKey);
+    return { available: Boolean(opts.agencyUrl), mode, homeCities, enabled: mode !== "off" };
   });
 
   app.put("/api/integrations/servientrega", { preHandler: admins }, async (req, reply) => {
@@ -356,6 +357,8 @@ export async function orderRoutes(
         mode: z.enum(AGENCY_MODES as [AgencyMode, ...AgencyMode[]]).optional(),
         /** Forma anterior: true = «opcion». */
         enabled: z.boolean().optional(),
+        /** Modo «primero»: ciudades con entrega a domicilio. */
+        homeCities: z.array(z.string().trim().min(2).max(80)).max(50).optional(),
       })
       .safeParse(req.body);
     if (!b.success || (!b.data.mode && b.data.enabled === undefined))
@@ -363,11 +366,13 @@ export async function orderRoutes(
     const mode: AgencyMode = b.data.mode ?? (b.data.enabled ? "opcion" : "off");
     if (mode !== "off" && !opts.agencyUrl)
       return reply.code(409).send({ error: "no_disponible", message: "Falta SERVIENTREGA_URL." });
-    await setAgencyMode(db, req.ctx.tenantId, mode, deps.encryptionKey);
+    const prev = await agencySettings(db, req.ctx.tenantId, deps.encryptionKey);
+    const homeCities = [...new Set(b.data.homeCities ?? prev.homeCities)];
+    await setAgencyMode(db, req.ctx.tenantId, mode, deps.encryptionKey, homeCities);
     await withTenant(db, req.ctx.tenantId, (tx) =>
       tx.insert(auditLog).values({ actorUserId: req.ctx.userId, action: `agencias.${mode}` }),
     );
-    return { ok: true, mode, enabled: mode !== "off" };
+    return { ok: true, mode, homeCities, enabled: mode !== "off" };
   });
 
   // ---------- Webhook de Dropi (público; la URL lleva un secreto por tienda) ----------

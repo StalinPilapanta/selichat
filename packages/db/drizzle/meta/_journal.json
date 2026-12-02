@@ -176,6 +176,13 @@
       "when": 1795988933300,
       "tag": "0024_cobros",
       "breakpoints": true
+    },
+    {
+      "idx": 25,
+      "version": "7",
+      "when": 1796213462663,
+      "tag": "0025_oferta_dropi",
+      "breakpoints": true
     }
   ]
 }

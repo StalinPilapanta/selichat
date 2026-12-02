@@ -41,6 +41,9 @@ export interface OrderItem {
   dropiProductId: string | null;
   dropiVariationId: string | null;
   variant?: string;
+  /** Combo con ID propio en Dropi: unidades y precio por unidad que se suben (1 × total). */
+  dropiQuantity?: number;
+  dropiPrice?: string;
 }
 
 /** Resultado de la huella del comprador al momento de subir. */

@@ -483,13 +483,18 @@ export default function DropiPage() {
   );
 }
 
-type AgencyMode = "off" | "opcion" | "solo";
+type AgencyMode = "off" | "opcion" | "solo" | "primero";
 
 const AGENCY_OPTIONS: { value: AgencyMode; label: string; hint: string }[] = [
   {
     value: "solo",
     label: "Todo a agencia Servientrega",
     hint: "No hay entrega a domicilio: la IA pide ciudad y sector, le muestra las agencias donde puede retirar y registra la elegida. El pedido sube a Dropi con Servientrega y la dirección de la agencia.",
+  },
+  {
+    value: "primero",
+    label: "Agencia primero, domicilio en algunas ciudades",
+    hint: "La IA ofrece primero retirar en una agencia Servientrega. Solo acepta entrega a domicilio si el cliente la pide y su ciudad está en la lista de abajo.",
   },
   {
     value: "opcion",
@@ -501,22 +506,43 @@ const AGENCY_OPTIONS: { value: AgencyMode; label: string; hint: string }[] = [
 
 /** Modo de entrega: la IA ofrece (o exige) retiro en agencia Servientrega. */
 function AgencyFinder() {
-  const [state, setState] = useState<{ available: boolean; mode: AgencyMode } | null>(null);
+  const [state, setState] = useState<{
+    available: boolean;
+    mode: AgencyMode;
+    homeCities?: string[];
+  } | null>(null);
+  const [cities, setCities] = useState("");
+  const [saved, setSaved] = useState(false);
   const [error, setError] = useState("");
   useEffect(() => {
-    api<{ available: boolean; mode: AgencyMode }>("/api/integrations/servientrega")
-      .then(setState)
+    api<{ available: boolean; mode: AgencyMode; homeCities?: string[] }>(
+      "/api/integrations/servientrega",
+    )
+      .then((s) => {
+        setState(s);
+        setCities((s.homeCities ?? []).join(", "));
+      })
       .catch((e) => setError(errorMessage(e)));
   }, []);
-  async function choose(mode: AgencyMode) {
+  async function choose(mode: AgencyMode, homeCities?: string[]) {
     setError("");
+    setSaved(false);
     try {
-      await api("/api/integrations/servientrega", { method: "PUT", body: { mode } });
-      setState((s) => (s ? { ...s, mode } : s));
+      await api("/api/integrations/servientrega", {
+        method: "PUT",
+        body: homeCities ? { mode, homeCities } : { mode },
+      });
+      setState((s) => (s ? { ...s, mode, ...(homeCities ? { homeCities } : {}) } : s));
+      if (homeCities) setSaved(true);
     } catch (e) {
       setError(errorMessage(e));
     }
   }
+  const cityList = () =>
+    cities
+      .split(/[,\n]/)
+      .map((c) => c.trim())
+      .filter((c) => c.length >= 2);
   if (!state?.available) return null;
   return (
     <section className="card mt-6 space-y-3">
@@ -544,6 +570,39 @@ function AgencyFinder() {
           </label>
         ))}
       </div>
+      {state.mode === "primero" && (
+        <form
+          className="space-y-2 rounded-lg border border-zinc-200 p-3 dark:border-zinc-800"
+          onSubmit={(e) => {
+            e.preventDefault();
+            choose("primero", cityList());
+          }}
+        >
+          <label className="block text-sm font-medium" htmlFor="home-cities">
+            Ciudades con entrega a domicilio
+          </label>
+          <textarea
+            id="home-cities"
+            className="input min-h-16"
+            placeholder="Quito, Guayaquil, Cuenca"
+            value={cities}
+            onChange={(e) => {
+              setCities(e.target.value);
+              setSaved(false);
+            }}
+          />
+          <p className="text-xs text-zinc-500">
+            Sepáralas con comas. Si el cliente pide domicilio en otra ciudad, la IA le explica que
+            ahí solo hay retiro en agencia. Vacío = ninguna ciudad con domicilio.
+          </p>
+          <div className="flex items-center gap-3">
+            <button type="submit" className="btn btn-sm">
+              Guardar ciudades
+            </button>
+            {saved && <span className="text-xs text-emerald-600">Guardado ✓</span>}
+          </div>
+        </form>
+      )}
       <ErrorText>{error}</ErrorText>
     </section>
   );

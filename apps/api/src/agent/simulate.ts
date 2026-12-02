@@ -11,7 +11,7 @@ import type { CheckoutState } from "@chatea/shared";
 import { generateText, type ModelMessage, Output } from "ai";
 import { z } from "zod";
 import type { ModelResolver } from "../ai/models.js";
-import { agencyMode, findAgencies, resolveAgency } from "../carriers/servientrega.js";
+import { agencySettings, findAgencies, resolveAgency } from "../carriers/servientrega.js";
 import { type DropiDeps, loadDropi, resolvePlace } from "../orders/service.js";
 import { loadProduct } from "../services/catalog.js";
 import { type AgentPrompt, loadAgentPrompt, runAgentTurn, tenantInfo } from "./engine.js";
@@ -58,9 +58,10 @@ async function context(deps: SimDeps, tenantId: string, productId: string) {
   const resolved = await deps.resolveModel(tenantId, "ventas");
   // Mismas herramientas que en WhatsApp: cobertura de Dropi y agencias (solo lectura).
   const dropi = deps.dropi ? await loadDropi({ db: deps.db, ...deps.dropi }, tenantId) : null;
-  const mode = deps.agencies?.url
-    ? await agencyMode(deps.db, tenantId, deps.agencies.encryptionKey)
-    : "off";
+  const delivery = deps.agencies?.url
+    ? await agencySettings(deps.db, tenantId, deps.agencies.encryptionKey)
+    : { mode: "off" as const, homeCities: [] as string[] };
+  const mode = delivery.mode;
   const agencies = mode !== "off" ? deps.agencies : null;
   return {
     tenant,
@@ -68,6 +69,7 @@ async function context(deps: SimDeps, tenantId: string, productId: string) {
     dropi,
     agencies,
     agencyOnly: mode === "solo",
+    agencyFirst: mode === "primero" ? { homeCities: delivery.homeCities } : null,
     db: deps.db,
     ...loaded,
   };
@@ -104,6 +106,7 @@ async function agentReply(
     resolved: c.resolved,
     prompt,
     agencyOnly: c.agencyOnly,
+    agencyFirst: c.agencyFirst,
     hasProduct: true,
     checkout,
     context: {

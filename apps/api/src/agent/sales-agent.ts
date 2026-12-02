@@ -22,7 +22,7 @@ import {
 } from "../ai/models.js";
 import type { Geocoder } from "../carriers/agencias-geo.js";
 import {
-  agencyMode,
+  agencySettings,
   findAgencies,
   findAgenciesNear,
   resolveAgency,
@@ -234,9 +234,10 @@ async function salesTurn(
     if (!prompt) return { status: "omitido", reason: "producto_no_existe" };
 
     const dropi = deps.dropi ? await loadDropi({ db, ...deps.dropi }, tenantId) : null;
-    const mode = deps.agencies?.url
-      ? await agencyMode(db, tenantId, deps.agencies.encryptionKey)
-      : "off";
+    const delivery = deps.agencies?.url
+      ? await agencySettings(db, tenantId, deps.agencies.encryptionKey)
+      : { mode: "off" as const, homeCities: [] as string[] };
+    const mode = delivery.mode;
     const agencies = mode !== "off" ? deps.agencies : null;
     const geocoder = deps.geocoder ?? deps.agencies?.geocoder ?? null;
 
@@ -265,6 +266,7 @@ async function salesTurn(
         prompt,
         order: order ?? null,
         agencyOnly: mode === "solo",
+        agencyFirst: mode === "primero" ? { homeCities: delivery.homeCities } : null,
         location: lastLocation(history),
         hasProduct: Boolean(conv.productId),
         checkout: (conv.checkoutState ?? {}) as CheckoutState,

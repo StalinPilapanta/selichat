@@ -324,7 +324,7 @@ export function OrderFormPanel({
     if (!initial)
       api<{ mode: string }>("/api/agencies")
         .then((r) => {
-          if (r.mode === "solo") setDelivery("agencia");
+          if (r.mode === "solo" || r.mode === "primero") setDelivery("agencia");
         })
         .catch(() => {});
     api<ProductRow[]>("/api/products")
