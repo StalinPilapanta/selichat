@@ -311,15 +311,15 @@
 </div></div>
 
 <div class="nav">
-  <button id="prev" aria-label="Anterior">←</button>
+  <button type="button" id="prev" aria-label="Anterior">←</button>
   <span class="count" id="count"></span>
-  <button id="next" aria-label="Siguiente">→</button>
+  <button type="button" id="next" aria-label="Siguiente">→</button>
 </div>
 
 <script>
   const slides=[...document.querySelectorAll('.slide')];
   let i=Math.max(0,Math.min(slides.length-1,(parseInt(location.hash.slice(1))||1)-1));
-  const show=()=>{slides.forEach((s,k)=>s.classList.toggle('on',k===i));
+  const show=()=>{slides.forEach((s,k)=>{s.classList.toggle('on',k===i);});
     document.getElementById('count').textContent=`${i+1} / ${slides.length}`;
     document.getElementById('progress').style.width=`${(i+1)/slides.length*100}%`;
     history.replaceState(null,'',`#${i+1}`);};

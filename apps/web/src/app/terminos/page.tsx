@@ -16,10 +16,10 @@ export default function Page() {
 
       <H2>1. El servicio</H2>
       <p>
-        Selichat permite a la tienda conectar su número de WhatsApp Business, atender a sus
-        clientes con ayuda de IA, gestionar leads, pedidos y envíos, y enviar notificaciones sobre
-        el estado de esos pedidos. Algunas funciones dependen de servicios de terceros que la tienda
-        conecta (Meta, proveedores de IA, plataformas logísticas).
+        Selichat permite a la tienda conectar su número de WhatsApp Business, atender a sus clientes
+        con ayuda de IA, gestionar leads, pedidos y envíos, y enviar notificaciones sobre el estado
+        de esos pedidos. Algunas funciones dependen de servicios de terceros que la tienda conecta
+        (Meta, proveedores de IA, plataformas logísticas).
       </p>
 
       <H2>2. Cuenta y acceso</H2>
@@ -58,16 +58,16 @@ export default function Page() {
 
       <H2>4. Respuestas generadas con IA</H2>
       <p>
-        Los asistentes de IA generan respuestas automáticas a partir del catálogo y la
-        configuración de la tienda. Pueden cometer errores. La tienda es responsable de revisar su
-        configuración, de la información que entrega a sus clientes y de los precios, promociones y
-        pedidos que acepte.
+        Los asistentes de IA generan respuestas automáticas a partir del catálogo y la configuración
+        de la tienda. Pueden cometer errores. La tienda es responsable de revisar su configuración,
+        de la información que entrega a sus clientes y de los precios, promociones y pedidos que
+        acepte.
       </p>
 
       <H2>5. Contenido y datos de la tienda</H2>
       <p>
-        La tienda conserva la propiedad de su contenido y de los datos de sus clientes. Nos
-        autoriza a tratarlos solo para prestar el servicio, según la{" "}
+        La tienda conserva la propiedad de su contenido y de los datos de sus clientes. Nos autoriza
+        a tratarlos solo para prestar el servicio, según la{" "}
         <a className="text-brand-700 underline" href="/privacidad">
           Política de privacidad
         </a>
@@ -84,8 +84,8 @@ export default function Page() {
       <H2>7. Disponibilidad</H2>
       <p>
         Hacemos lo posible por mantener el servicio disponible, pero puede haber interrupciones por
-        mantenimiento o por fallas de terceros (Meta, proveedores de IA, logística, alojamiento).
-        El servicio se ofrece «tal cual», sin garantías de resultados de venta.
+        mantenimiento o por fallas de terceros (Meta, proveedores de IA, logística, alojamiento). El
+        servicio se ofrece «tal cual», sin garantías de resultados de venta.
       </p>
 
       <H2>8. Limitación de responsabilidad</H2>

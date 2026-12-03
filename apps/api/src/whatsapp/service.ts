@@ -36,7 +36,34 @@ const RANK: Record<string, number> = {
   recibido: 0,
 };
 
-const norm = (t: string) => t.normalize("NFKC").toLowerCase().replace(/\s+/g, " ").trim();
+/**
+ * Texto comparable para palabras clave: sin tildes, sin mayúsculas y sin signos
+ * ("¡Colágeno!" → "colageno"), para que el cliente no tenga que escribir exacto.
+ */
+export const normKeyword = (t: string) =>
+  t
+    .normalize("NFD")
+    .replace(/[̀-ͯ]/g, "")
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, " ")
+    .trim();
+
+/**
+ * Palabra clave que aparece en el texto como palabras completas, aceptando el plural
+ * ("colágenos" coincide con "colágeno", pero "mega" no coincide con "omegas").
+ * Si hay varias, gana la más larga ("me interesa el Mega Red" antes que "Mega Red").
+ */
+export function findKeyword<T extends { value: string }>(body: string, keywords: T[]): T | null {
+  const text = ` ${normKeyword(body)} `;
+  if (!text.trim()) return null;
+  const has = (v: string) => [" ", "s ", "es "].some((end) => text.includes(` ${v}${end}`));
+  return (
+    keywords
+      .map((k) => ({ k, v: normKeyword(k.value) }))
+      .filter(({ v }) => v && has(v))
+      .sort((a, b) => b.v.length - a.v.length)[0]?.k ?? null
+  );
+}
 
 /** Producto activo cuyo disparador coincide con el anuncio o con el texto del primer mensaje. */
 export async function matchProduct(tx: Tx, msg: InboundMessage): Promise<string | null> {
@@ -54,19 +81,13 @@ export async function matchProduct(tx: Tx, msg: InboundMessage): Promise<string 
       );
     if (hit) return hit.id;
   }
-  const text = norm(msg.body);
-  if (!text) return null;
+  if (!normKeyword(msg.body)) return null;
   const keywords = await tx
     .select({ id: products.id, value: productTriggers.value })
     .from(productTriggers)
     .innerJoin(products, eq(products.id, productTriggers.productId))
     .where(and(eq(productTriggers.kind, "keyword"), eq(products.status, "activo")));
-  // La coincidencia más larga gana ("me interesa el Mega Red" antes que "Mega Red").
-  const found = keywords
-    .map((k) => ({ ...k, v: norm(k.value) }))
-    .filter((k) => k.v && (text === k.v || text.includes(k.v)))
-    .sort((a, b) => b.v.length - a.v.length)[0];
-  return found?.id ?? null;
+  return findKeyword(msg.body, keywords)?.id ?? null;
 }
 
 /** Guarda mensajes y estados de un webhook ya verificado (dentro de withTenant). */

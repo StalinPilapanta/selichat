@@ -17,7 +17,7 @@ import {
   PLATFORM_PROMPT,
 } from "@chatea/shared";
 import { generateText, type ModelMessage, stepCountIs, tool } from "ai";
-import { asc, eq } from "drizzle-orm";
+import { and, asc, eq, ne } from "drizzle-orm";
 import { z } from "zod";
 import type { ResolvedModel } from "../ai/models.js";
 import type { DireccionGps } from "../carriers/agencias-geo.js";
@@ -33,6 +33,7 @@ export const TOOLS_PROMPT = `Herramientas:
 - update_order_data: registra cada dato del pedido apenas el cliente lo dé (nombre, teléfono, provincia, ciudad, dirección, cantidad u oferta, variante). En "cantidad" escribe primero el número de unidades de la oferta elegida (p. ej. "2 unidades - oferta $35"), aunque el cliente la nombre por su precio. Llama a la herramienta y luego responde.
 - confirm_order: cuando estén todos los datos obligatorios y el cliente haya aceptado el resumen del pedido.
 - send_media: envía una imagen, video o audio del producto por su número de recurso cuando ayude a vender (no repitas uno ya enviado).
+- change_product: solo si el cliente quiere otro producto de la tienda en lugar del actual (ver «Otros productos de la tienda»).
 - handoff_to_human: si el cliente pide hablar con una persona, está molesto, hace un reclamo, o pregunta algo que no está en tus instrucciones.
 Responde SIEMPRE con texto para el cliente después de usar herramientas. Separa ideas distintas con una línea en blanco: cada párrafo se envía como un mensaje aparte (máximo 3).`;
 
@@ -108,6 +109,25 @@ Productos disponibles:
 ${list || "(catálogo vacío)"}`;
 }
 
+/**
+ * Con producto ya elegido: los demás productos de la tienda, por si el cliente pide otro
+ * (vino por un anuncio pero quiere algo distinto, o cambia de opinión antes de confirmar).
+ */
+export function otherProductsPrompt(
+  catalog: { id: string; name: string; description: string; price: string; currency: string }[],
+) {
+  if (!catalog.length) return "";
+  const list = catalog
+    .map((p) => {
+      const desc = shortDescription(p.description);
+      return `- id=${p.id} | ${p.name}${desc ? ` — ${desc}` : ""} | ${p.price} ${p.currency}`;
+    })
+    .join("\n");
+  return `## Otros productos de la tienda
+Tu guion es del producto de arriba. Si el cliente dice claramente que quiere otro producto de esta lista en lugar de ese (no solo una pregunta de paso), llama a change_product con su id y sigue la venta con el nuevo. Si solo pregunta por otro, respóndele en una frase y vuelve al producto actual. No cambies de producto después de confirmar el pedido.
+${list}`;
+}
+
 /** Prompt del producto (o de catálogo general si aún no hay producto). null = producto no existe. */
 export async function loadAgentPrompt(
   tx: Tx,
@@ -149,9 +169,21 @@ export async function loadAgentPrompt(
   }
   const product = await loadProduct(tx, opts.productId);
   if (!product) return null;
-  const [master, productPrompt] = await Promise.all([
+  const [master, productPrompt, others] = await Promise.all([
     activePrompt(tx, "master", null),
     activePrompt(tx, "product", product.id),
+    tx
+      .select({
+        id: products.id,
+        name: products.name,
+        description: products.description,
+        price: products.price,
+        currency: products.currency,
+      })
+      .from(products)
+      .where(and(eq(products.status, "activo"), ne(products.id, product.id)))
+      .orderBy(asc(products.name))
+      .limit(50),
   ]);
   const composed = composePrompt({
     platform: PLATFORM_PROMPT,
@@ -177,7 +209,8 @@ export async function loadAgentPrompt(
         )
         .join("\n")}`
     : "";
-  return { text: composed.text + feeText, media: product.media };
+  const othersText = others.length ? `\n\n---\n\n${otherProductsPrompt(others)}` : "";
+  return { text: composed.text + feeText + othersText, media: product.media };
 }
 
 /** Nombre, país y zona horaria de la tienda. */
@@ -406,6 +439,8 @@ ${describeCheckout(t.checkout, rules)}${
   const calls: { name: string; input: unknown }[] = [];
   let state: CheckoutState = { ...t.checkout };
   let handedOff = false;
+  /** Cambió de producto en este turno: el guion y los recursos cargados son del anterior. */
+  let switched = false;
 
   const tools = {
     update_order_data: tool({
@@ -466,6 +501,12 @@ ${describeCheckout(t.checkout, rules)}${
             inputSchema: z.object({ resource: z.number().int().min(1) }),
             execute: async ({ resource }) => {
               calls.push({ name: "send_media", input: { resource } });
+              if (switched)
+                return {
+                  ok: false,
+                  error:
+                    "cambiaste_de_producto: los recursos del nuevo estarán en el próximo turno",
+                };
               const m = media[resource - 1];
               if (!m || !["image", "video", "audio", "document"].includes(m.kind))
                 return { ok: false, error: "recurso_no_existe" };
@@ -684,7 +725,35 @@ ${describeCheckout(t.checkout, rules)}${
             },
           }),
         }
-      : {}),
+      : {
+          change_product: tool({
+            description:
+              "Cambia el producto de la conversación por otro de la lista «Otros productos de la tienda» cuando el cliente quiere ese en lugar del actual.",
+            inputSchema: z.object({ productId: z.uuid() }),
+            execute: async ({ productId }) => {
+              calls.push({ name: "change_product", input: { productId } });
+              if (state.etapa === "confirmado")
+                return {
+                  ok: false,
+                  motivo:
+                    "El pedido ya está confirmado: no se cambia el producto. Si el cliente quiere otro, pásalo a un asesor con handoff_to_human.",
+                };
+              const ok = await t.io.selectProduct(productId);
+              if (!ok) return { ok: false, error: "producto_no_existe" };
+              switched = true;
+              // La cantidad/oferta y la variante eran del producto anterior; nombre, ciudad,
+              // dirección y agencia siguen sirviendo.
+              const { cantidad: _c, variante: _v, ...rest } = state;
+              state = rest;
+              await t.io.saveCheckout(state);
+              return {
+                ok: true,
+                nota: "Producto cambiado. Confírmale el cambio con su nombre y precio de la lista y pregúntale qué necesita saber; en tu próximo mensaje tendrás el guion, las ofertas y los recursos del nuevo producto. Vuelve a pedir la cantidad u oferta.",
+                faltan: missingCheckoutFields(state, rules),
+              };
+            },
+          }),
+        }),
   };
 
   const result = await generateText({
