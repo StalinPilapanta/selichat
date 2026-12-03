@@ -1073,6 +1073,7 @@ describe.skipIf(!hasDb)("pedidos y Dropi (IA confirma → Dropi → webhook)", (
       available: true,
       mode: "off",
       enabled: false,
+      homeCities: [],
     });
     await h.call(s.cookie, "PUT", "/api/integrations/servientrega", { enabled: true });
     expect((await h.call(s.cookie, "GET", "/api/integrations/servientrega")).json().enabled).toBe(

@@ -250,7 +250,12 @@ describe.skipIf(!hasDb)("WhatsApp + bandeja", () => {
     ).json();
     expect(msgs).toHaveLength(1);
     expect(events).toEqual([
-      { type: "message", conversationId: list[0].id, messageId: msgs[0].id },
+      {
+        type: "message",
+        conversationId: list[0].id,
+        messageId: msgs[0].id,
+        inbound: { from: "Ana Cliente", preview: "Hola!", botActive: true },
+      },
     ]);
 
     const detail = (await h.call(owner.cookie, "GET", `/api/conversations/${list[0].id}`)).json();
