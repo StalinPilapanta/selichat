@@ -6,7 +6,7 @@ import { RealtimeBus } from "../realtime.js";
 import { runLeadHousekeeping } from "../services/leads.js";
 import { client, hasDb, testApp } from "../test-helpers.js";
 import { sign } from "../whatsapp/signature.js";
-import { noProductPrompt } from "./engine.js";
+import { noProductPrompt, stripPlaceholders } from "./engine.js";
 import { dueStep, inSendingHours, runFollowUps } from "./followups.js";
 import { splitReply, toModelMessages } from "./format.js";
 import type { AgentScheduler } from "./scheduler.js";
@@ -587,5 +587,19 @@ describe.skipIf(!hasDb)("banco de pruebas del agente", () => {
     const other = await h.owner("ajeno");
     const denied = await h.call(other.cookie, "POST", "/api/agent/chat", { productId });
     expect(denied.statusCode).toBe(404); // RLS: otra tienda no ve el producto
+  });
+});
+
+describe("stripPlaceholders", () => {
+  it("quita variables sin valor que la IA copió del prompt", () => {
+    expect(
+      stripPlaceholders(
+        "Hola, soy {{nombre_asesor}}, {{rol}}. Vi que te interesa el bienestar. ¿Te puedo ayudar?",
+      ),
+    ).toBe("Hola. Vi que te interesa el bienestar. ¿Te puedo ayudar?");
+    expect(stripPlaceholders("Te atiende {{nombre_asesor}} de la tienda.")).toBe(
+      "Te atiende de la tienda.",
+    );
+    expect(stripPlaceholders("  Sin variables  ")).toBe("Sin variables");
   });
 });

@@ -19,6 +19,7 @@ import type { ModelResolver } from "../ai/models.js";
 import { isTenantBlocked } from "../billing/service.js";
 import type { RealtimeBus } from "../realtime.js";
 import { type SendInput, sendToConversation, type WaConfig } from "../whatsapp/service.js";
+import { stripPlaceholders } from "./engine.js";
 import { toModelMessages } from "./format.js";
 
 const { conversations, products, messages, tenantSettings, channelRoutes, agentRuns } = schema;
@@ -233,7 +234,7 @@ Instrucción de la tienda para este recordatorio: ${instruction || "pregunta ama
         { role: "user", content: "(sistema: el cliente no respondió; escribe el recordatorio)" },
       ],
     });
-    const text = result.text.trim();
+    const text = stripPlaceholders(result.text);
     return text ? { kind: "text", body: text } : null;
   } catch (e) {
     deps.log?.error({ err: e, conversationId }, "la IA no pudo redactar el recordatorio");

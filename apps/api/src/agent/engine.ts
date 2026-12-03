@@ -210,7 +210,11 @@ export async function loadAgentPrompt(
         .join("\n")}`
     : "";
   const othersText = others.length ? `\n\n---\n\n${otherProductsPrompt(others)}` : "";
-  return { text: composed.text + feeText + othersText, media: product.media };
+  // Variables sin valor: el modelo tiende a copiarlas tal cual ("Hola, soy {{nombre_asesor}}").
+  const missingText = composed.missing.length
+    ? `\n\n---\n\nDATOS SIN CONFIGURAR: ${composed.missing.map((m) => `{{${m}}}`).join(", ")} no tienen valor. Nunca escribas llaves ni nombres de variables al cliente: omite ese dato con naturalidad (si falta tu nombre o rol, preséntate solo como asesor de ${opts.tenantName}).`
+    : "";
+  return { text: composed.text + feeText + othersText + missingText, media: product.media };
 }
 
 /** Nombre, país y zona horaria de la tienda. */
@@ -775,7 +779,7 @@ ${describeCheckout(t.checkout, rules)}${
     maxOutputTokens: 800,
   });
   return {
-    reply: result.text.trim(),
+    reply: stripPlaceholders(result.text),
     outbox,
     calls,
     state,
@@ -787,4 +791,20 @@ ${describeCheckout(t.checkout, rules)}${
       steps: result.steps.length,
     },
   };
+}
+
+/**
+ * Última red: quita {{variables}} que el modelo haya copiado del prompt y ordena la puntuación
+ * que queda ("Hola, soy {{a}}, {{b}}. Vi…" → "Hola. Vi…").
+ */
+export function stripPlaceholders(text: string): string {
+  if (!text.includes("{{")) return text.trim();
+  return text
+    .replace(/\b(soy|me llamo|mi nombre es)\s+(\{\{[^}]*\}\}[\s,y]*)+/gi, "")
+    .replace(/[ \t]*,?[ \t]*\{\{[^}]*\}\}/g, "")
+    .replace(/,\s*([.!?])/g, "$1")
+    .replace(/,\s*,/g, ",")
+    .replace(/[ \t]+([.,!?])/g, "$1")
+    .replace(/[ \t]{2,}/g, " ")
+    .trim();
 }
