@@ -639,8 +639,8 @@ function ConnectForm({ onDone }: { onDone: () => void }) {
               </button>
             </form>
             <p className="text-sm text-zinc-500">
-              Lo encuentras en WhatsApp Manager (business.facebook.com/wa/manage) → arriba, junto
-              al nombre de la cuenta; o en tu app → WhatsApp → Configuración de la API → «Identificador
+              Lo encuentras en WhatsApp Manager (business.facebook.com/wa/manage) → arriba, junto al
+              nombre de la cuenta; o en tu app → WhatsApp → Configuración de la API → «Identificador
               de la cuenta de WhatsApp Business». Si no funciona, revisa que el usuario del sistema
               tenga esa cuenta asignada con control total y vuelve a generar el token.
             </p>

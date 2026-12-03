@@ -1,5 +1,6 @@
 export * from "./ai-models.js";
 export * from "./ai-providers.js";
+export * from "./billing.js";
 export * from "./branding.js";
 export * from "./catalog.js";
 export * from "./checkout.js";
@@ -12,4 +13,3 @@ export * from "./orders.js";
 export * from "./prompts.js";
 export * from "./roles.js";
 export * from "./whatsapp.js";
-export * from "./billing.js";
