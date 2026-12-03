@@ -504,7 +504,8 @@ ${describeCheckout(t.checkout, rules)}${
               if (switched)
                 return {
                   ok: false,
-                  error: "cambiaste_de_producto: los recursos del nuevo estarán en el próximo turno",
+                  error:
+                    "cambiaste_de_producto: los recursos del nuevo estarán en el próximo turno",
                 };
               const m = media[resource - 1];
               if (!m || !["image", "video", "audio", "document"].includes(m.kind))
