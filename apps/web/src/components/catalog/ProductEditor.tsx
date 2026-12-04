@@ -101,6 +101,7 @@ export function toForm(p: any): ProductForm {
       "freeShipping",
       "homeDeliveryFee",
       "dropiProductId",
+      "dropiExtras",
     ]),
     media: pick(p.media, ["kind", "url", "usage", "caption"]),
     faqs: pick(p.faqs, ["question", "answer"]),
@@ -125,6 +126,114 @@ function toBody(f: ProductForm) {
     dropiProductId: f.dropiProductId || null,
     triggers: f.triggers.map((t) => ({ ...t, value: t.value.trim() })).filter((t) => t.value),
   };
+}
+
+type OfferExtra = NonNullable<Offer["dropiExtras"]>[number];
+
+/**
+ * Oferta compuesta: productos de Dropi que se suben junto a la línea principal
+ * («paquete de 3 + 1 suelto», un obsequio). La línea principal se lleva el resto del total.
+ */
+function OfferExtras({
+  extras,
+  total,
+  currency,
+  onChange,
+}: {
+  extras: OfferExtra[];
+  total: string;
+  currency: string;
+  onChange: (v: OfferExtra[]) => void;
+}) {
+  const sum = extras.reduce((acc, e) => acc + Number(e.price || 0) * (e.quantity || 0), 0);
+  const main = Number(total || 0) - sum;
+  const set = (i: number, patch: Partial<OfferExtra>) =>
+    onChange(extras.map((e, k) => (k === i ? { ...e, ...patch } : e)));
+  return (
+    <details
+      className="rounded-lg border border-zinc-200 p-3 text-sm dark:border-zinc-800"
+      open={extras.length > 0}
+    >
+      <summary className="cursor-pointer font-medium">
+        Productos adicionales en Dropi {extras.length > 0 && `(${extras.length})`}
+      </summary>
+      <p className="mt-2 text-xs text-zinc-500">
+        Para ofertas compuestas («paquete de 3 + 1 suelto») u obsequios que van como otra línea en
+        Dropi. Cada uno se declara a su precio por unidad (no puede ser menor al costo del
+        proveedor) y la línea principal se lleva el resto del total.
+      </p>
+      <div className="mt-2 space-y-2">
+        {extras.map((e, i) => (
+          <div
+            // biome-ignore lint/suspicious/noArrayIndexKey: filas editables sin id estable
+            key={i}
+            className="grid items-end gap-2 sm:grid-cols-[1fr_8rem_6rem_8rem_auto]"
+          >
+            <Field label="ID en Dropi">
+              <input
+                className="input"
+                inputMode="numeric"
+                value={e.dropiProductId}
+                onChange={(ev) => set(i, { dropiProductId: ev.target.value.trim() })}
+              />
+            </Field>
+            <Field label="ID variación">
+              <input
+                className="input"
+                inputMode="numeric"
+                placeholder="—"
+                value={e.dropiVariationId ?? ""}
+                onChange={(ev) => set(i, { dropiVariationId: ev.target.value.trim() || null })}
+              />
+            </Field>
+            <Field label="Cantidad">
+              <input
+                className="input"
+                type="number"
+                min={1}
+                value={e.quantity}
+                onChange={(ev) => set(i, { quantity: Number(ev.target.value) })}
+              />
+            </Field>
+            <Field label={`Precio c/u (${currency})`}>
+              <input
+                className="input"
+                inputMode="decimal"
+                value={e.price}
+                onChange={(ev) => set(i, { price: ev.target.value.replace(",", ".").trim() })}
+              />
+            </Field>
+            <button
+              type="button"
+              className="btn-ghost"
+              onClick={() => onChange(extras.filter((_, k) => k !== i))}
+            >
+              Quitar
+            </button>
+          </div>
+        ))}
+        {extras.length > 0 && (
+          <p className={main > 0 ? "text-xs text-zinc-500" : "text-xs text-red-600"}>
+            Línea principal en Dropi: {main.toFixed(2)} {currency}
+            {main > 0 ? "" : " — debe ser mayor que 0"}
+          </p>
+        )}
+        <button
+          type="button"
+          className="btn-ghost"
+          disabled={extras.length >= 5}
+          onClick={() =>
+            onChange([
+              ...extras,
+              { dropiProductId: "", dropiVariationId: null, quantity: 1, price: "" },
+            ])
+          }
+        >
+          + Producto adicional
+        </button>
+      </div>
+    </details>
+  );
 }
 
 /** Una columna de disparadores (como en Chatea Pro): una fila por valor, con agregar y quitar. */
@@ -628,6 +737,7 @@ export function ProductEditor({
                 freeShipping: false,
                 homeDeliveryFee: null,
                 dropiProductId: null,
+                dropiExtras: [],
               })}
               render={(o, s) => (
                 <div className="grid gap-2 sm:grid-cols-[6rem_8rem_8rem_1fr_9rem]">
@@ -695,6 +805,14 @@ export function ProductEditor({
                       />{" "}
                       Envío gratis
                     </label>
+                  </div>
+                  <div className="sm:col-span-5">
+                    <OfferExtras
+                      extras={o.dropiExtras ?? []}
+                      total={o.totalPrice}
+                      currency={f.currency}
+                      onChange={(dropiExtras) => s({ dropiExtras })}
+                    />
                   </div>
                 </div>
               )}

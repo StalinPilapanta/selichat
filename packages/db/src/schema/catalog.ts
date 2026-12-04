@@ -28,6 +28,15 @@ export interface FollowUpStep {
   /** Plantilla HSM de WhatsApp para cuando la ventana de 24 h está cerrada. */
   template?: { name: string; lang: string } | null;
 }
+/** Producto adicional de Dropi en una oferta compuesta. */
+export interface OfferDropiExtra {
+  dropiProductId: string;
+  dropiVariationId?: string | null;
+  quantity: number;
+  /** Precio por unidad que se declara en Dropi. */
+  price: string;
+}
+
 export interface ProductFollowUps {
   reminders: FollowUpStep[];
   remarketing: FollowUpStep[];
@@ -97,6 +106,12 @@ export const productOffers = pgTable(
     dropiProductId: text("dropi_product_id"),
     /** Recargo de esta oferta si es entrega a domicilio (null = sin recargo). */
     homeDeliveryFee: money("home_delivery_fee"),
+    /**
+     * Productos de Dropi que se suben además de la línea principal (oferta compuesta:
+     * «paquete de 3 + 1 suelto», o un obsequio). Cada uno con su precio declarado por unidad;
+     * la línea principal se lleva el resto del total.
+     */
+    dropiExtras: jsonb("dropi_extras").$type<OfferDropiExtra[]>().notNull().default([]),
     position: integer("position").notNull().default(0),
   },
   (t) => [index("product_offers_product_idx").on(t.productId)],
