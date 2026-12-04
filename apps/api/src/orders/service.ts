@@ -32,6 +32,7 @@ import {
 import { DropiMcpClient, type McpTokens } from "../dropi/mcp.js";
 import { type FullProduct, loadProduct } from "../services/catalog.js";
 import { advanceLead, syncLeadFromOrder } from "../services/leads.js";
+import { attachToLatestConversation, hasOpenOrder, linkOrder, pendingOrderOf } from "./link.js";
 
 const {
   orders,
@@ -898,25 +899,22 @@ export async function createManualOrder(db: Database, tenantId: string, input: M
       })
       .returning();
     if (!order) throw new OrderError("No se pudo crear el pedido.");
-    if (input.conversationId) {
-      // Pedido = lead ganado; con pedido no siguen los recordatorios de venta.
-      await advanceLead(tx, input.conversationId, "ganado", { force: true });
-      await tx
-        .update(conversations)
-        .set({
-          checkoutState: sql`coalesce(${conversations.checkoutState}, '{}'::jsonb) || '{"etapa":"confirmado"}'::jsonb`,
-        })
-        .where(eq(conversations.id, input.conversationId));
-    }
+    // Pedido = lead ganado; con pedido no siguen los recordatorios de venta. Creado fuera del
+    // chat: si ese teléfono ya escribió por WhatsApp, queda en su conversación (avisos, lead).
+    let conversationId: string | null = input.conversationId ?? null;
+    if (conversationId) await linkOrder(tx, conversationId, order);
+    else if (contactId) conversationId = await attachToLatestConversation(tx, contactId, order);
     await tx.insert(orderEvents).values({
       orderId: order.id,
       source: "humano",
       stage: order.stage,
       message: input.conversationId
         ? "Pedido creado por un asesor desde la conversación."
-        : "Pedido ingresado a mano por un asesor.",
+        : conversationId
+          ? "Pedido ingresado a mano por un asesor; vinculado a la conversación de WhatsApp de ese teléfono."
+          : "Pedido ingresado a mano por un asesor.",
     });
-    return order;
+    return { ...order, conversationId };
   });
 }
 
@@ -1273,6 +1271,9 @@ export async function applyDropiWebhook(
   return r;
 }
 
+/** Ventana para pasar a la conversación un pedido rehecho tras cancelar el anterior. */
+const RELINK_MS = 7 * 86400_000;
+
 /** Aplica un estado de Dropi (webhook o consulta). Sin cambios no deja evento. */
 export async function applyDropiStatus(
   db: Database,
@@ -1309,6 +1310,18 @@ export async function applyDropiStatus(
     // El lead sigue al pedido: en agencia, entregado (cerrado), devuelto (perdido).
     if (stage && stage !== order.stage && order.conversationId)
       await syncLeadFromOrder(tx, order.conversationId, stage);
+    // Cancelado en Dropi y rehecho con «Nuevo pedido» antes de enterarnos: el pedido nuevo de
+    // ese contacto pasa a la conversación (avisos y lead).
+    if (
+      stage === "cancelado" &&
+      order.stage !== "cancelado" &&
+      order.conversationId &&
+      order.contactId
+    ) {
+      const pending = await pendingOrderOf(tx, order.contactId, new Date(Date.now() - RELINK_MS));
+      if (pending && !(await hasOpenOrder(tx, order.conversationId, order.id)))
+        await linkOrder(tx, order.conversationId, pending);
+    }
     await tx.insert(orderEvents).values({
       orderId: order.id,
       source: "dropi",
