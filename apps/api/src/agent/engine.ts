@@ -15,6 +15,7 @@ import {
   ORDER_STAGES,
   type OrderStage,
   PLATFORM_PROMPT,
+  renderTemplate,
 } from "@chatea/shared";
 import { generateText, type ModelMessage, stepCountIs, tool } from "ai";
 import { and, asc, eq, ne } from "drizzle-orm";
@@ -215,6 +216,25 @@ export async function loadAgentPrompt(
     ? `\n\n---\n\nDATOS SIN CONFIGURAR: ${composed.missing.map((m) => `{{${m}}}`).join(", ")} no tienen valor. Nunca escribas llaves ni nombres de variables al cliente: omite ese dato con naturalidad (si falta tu nombre o rol, preséntate solo como asesor de ${opts.tenantName}).`
     : "";
   return { text: composed.text + feeText + othersText + missingText, media: product.media };
+}
+
+/**
+ * Textos fijos del embudo (mensaje inicial, pregunta de entrada) con las {{variables}} del
+ * prompt del producto ya reemplazadas; las que no tengan valor se quitan.
+ */
+export async function renderFunnelText(
+  tx: Tx,
+  product: NonNullable<Awaited<ReturnType<typeof loadProduct>>>,
+  tenant: { name: string; country: string },
+  texts: string[],
+): Promise<string[]> {
+  if (!texts.some((t) => t.includes("{{"))) return texts.map((t) => t.trim());
+  const productPrompt = await activePrompt(tx, "product", product.id);
+  const vars = {
+    ...(productPrompt?.variables ?? {}),
+    ...buildBuiltinVariables(catalogForPrompt(product, tenant)),
+  };
+  return texts.map((t) => stripPlaceholders(renderTemplate(t, vars).text));
 }
 
 /** Nombre, país y zona horaria de la tienda. */

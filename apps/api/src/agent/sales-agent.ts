@@ -43,7 +43,13 @@ import {
   showTyping,
   type WaConfig,
 } from "../whatsapp/service.js";
-import { CONFIRMED_LABEL, loadAgentPrompt, runAgentTurn, tenantInfo } from "./engine.js";
+import {
+  CONFIRMED_LABEL,
+  loadAgentPrompt,
+  renderFunnelText,
+  runAgentTurn,
+  tenantInfo,
+} from "./engine.js";
 import { lastLocation, sameReply, splitReply, toModelMessages, withImages } from "./format.js";
 import { prepareTurnMedia } from "./media.js";
 
@@ -397,9 +403,12 @@ async function sendFunnel(
     return claimed ? loadProduct(tx, productId) : null;
   });
   if (!product) return false;
+  const tenant = await tenantInfo(deps.db, tenantId);
+  const [initialMessage = "", entryQuestion = ""] = await withTenant(deps.db, tenantId, (tx) =>
+    renderFunnelText(tx, product, tenant, [product.initialMessage, product.entryQuestion]),
+  );
   const queue: SendInput[] = [];
-  if (product.initialMessage.trim())
-    queue.push({ kind: "text", body: product.initialMessage.trim() });
+  if (initialMessage) queue.push({ kind: "text", body: initialMessage });
   for (const m of product.media.filter((x) => x.usage === "inicial")) {
     if (!["image", "video", "audio", "document"].includes(m.kind)) continue;
     queue.push({
@@ -409,8 +418,7 @@ async function sendFunnel(
       caption: m.caption || undefined,
     });
   }
-  if (product.entryQuestion.trim())
-    queue.push({ kind: "text", body: product.entryQuestion.trim() });
+  if (entryQuestion) queue.push({ kind: "text", body: entryQuestion });
   // Producto sin embudo configurado: que responda la IA directamente.
   if (!queue.length) return false;
   for (const input of queue) {
