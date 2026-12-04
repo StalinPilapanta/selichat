@@ -545,6 +545,8 @@ export function quantityFor(product: FullProduct, text: string | undefined) {
 /**
  * Línea del pedido. Si la oferta tiene su propio ID en Dropi (combo «3 drenajes»), a Dropi
  * se sube 1 unidad de ese ID al precio total; si no, el ID del producto con la cantidad.
+ * Si la oferta es compuesta (productos adicionales de Dropi), esos se suben también, cada uno
+ * a su precio declarado, y la línea principal se lleva el resto del total.
  */
 export function orderLine(
   product: FullProduct,
@@ -558,6 +560,16 @@ export function orderLine(
   const fee = home ? Number(offer?.homeDeliveryFee ?? 0) : 0;
   const total = priced.total + Math.max(fee, 0);
   const comboId = offer?.dropiProductId?.trim();
+  // Oferta compuesta: los adicionales se declaran a su precio y la línea principal se
+  // lleva el resto, para que en Dropi el pedido sume lo mismo que paga el cliente.
+  const extras = (offer?.dropiExtras ?? []).filter((e) => e.dropiProductId?.trim());
+  const extrasTotal = extras.reduce((s, e) => s + Number(e.price) * e.quantity, 0);
+  const mainTotal = total - extrasTotal;
+  const dropiLine = comboId
+    ? { dropiQuantity: 1, dropiPrice: mainTotal.toFixed(2) }
+    : extras.length
+      ? { dropiQuantity: quantity, dropiPrice: (mainTotal / quantity).toFixed(2) }
+      : {};
   return {
     total,
     line: {
@@ -568,7 +580,17 @@ export function orderLine(
       dropiProductId: comboId || product.dropiProductId,
       dropiVariationId: comboId ? null : (variant?.dropiVariationId ?? null),
       variant: variant?.name ?? variantName,
-      ...(comboId ? { dropiQuantity: 1, dropiPrice: total.toFixed(2) } : {}),
+      ...dropiLine,
+      ...(extras.length
+        ? {
+            dropiExtras: extras.map((e) => ({
+              dropiProductId: e.dropiProductId.trim(),
+              dropiVariationId: e.dropiVariationId ?? null,
+              quantity: e.quantity,
+              price: Number(e.price).toFixed(2),
+            })),
+          }
+        : {}),
     },
   };
 }
@@ -673,14 +695,25 @@ export interface ManualOrderInput {
 const chosenCarrier = (input: ManualOrderInput) =>
   input.customer.agencia?.trim() ? "SERVIENTREGA" : input.carrier?.trim().toUpperCase() || null;
 
-/** Productos tal como se suben a Dropi (combos = 1 unidad al precio total). */
-const dropiProducts = (items: OrderItem[]) =>
-  items.map((i) => ({
-    id: Number(i.dropiProductId),
-    price: Number(i.dropiPrice ?? i.unitPrice),
-    quantity: i.dropiQuantity ?? i.quantity,
-    ...(i.dropiVariationId ? { variation_id: Number(i.dropiVariationId) } : {}),
-  }));
+/**
+ * Productos tal como se suben a Dropi (combos = 1 unidad al precio total; ofertas compuestas
+ * = la línea principal más sus productos adicionales).
+ */
+export const dropiProducts = (items: OrderItem[]) =>
+  items.flatMap((i) => [
+    {
+      id: Number(i.dropiProductId),
+      price: Number(i.dropiPrice ?? i.unitPrice),
+      quantity: i.dropiQuantity ?? i.quantity,
+      ...(i.dropiVariationId ? { variation_id: Number(i.dropiVariationId) } : {}),
+    },
+    ...(i.dropiExtras ?? []).map((e) => ({
+      id: Number(e.dropiProductId),
+      price: Number(e.price),
+      quantity: e.quantity,
+      ...(e.dropiVariationId ? { variation_id: Number(e.dropiVariationId) } : {}),
+    })),
+  ]);
 
 export interface ShippingQuote {
   /** false = sin Dropi conectado con la cuenta (MCP): no se puede cotizar. */
@@ -779,8 +812,13 @@ async function priceManual(tx: Tx, input: ManualOrderInput, fallbackCurrency: st
   // Total escrito a mano: se reparte en las líneas para que Dropi reciba el mismo monto.
   if (input.total !== undefined && sum > 0)
     for (const l of lines) {
+      const lineTotal = (Number(l.unitPrice) * l.quantity * total) / sum;
       l.unitPrice = ((Number(l.unitPrice) * total) / sum).toFixed(2);
-      if (l.dropiPrice) l.dropiPrice = ((Number(l.dropiPrice) * total) / sum).toFixed(2);
+      if (l.dropiExtras?.length) {
+        // Los adicionales mantienen su precio declarado; el ajuste va a la línea principal.
+        const extras = l.dropiExtras.reduce((s, e) => s + Number(e.price) * e.quantity, 0);
+        l.dropiPrice = ((lineTotal - extras) / (l.dropiQuantity ?? l.quantity)).toFixed(2);
+      } else if (l.dropiPrice) l.dropiPrice = ((Number(l.dropiPrice) * total) / sum).toFixed(2);
     }
   return { lines, total, currency };
 }
@@ -1050,18 +1088,22 @@ async function doUpload(
 
     // Stock y costo de proveedor: Dropi rechaza vender por debajo del costo.
     if (config.options.checkStock && client.productInfo) {
-      for (const [k, i] of order.items.entries()) {
-        const p = products[k];
-        if (!p) continue;
-        const info = await client.productInfo(p.id, i.name).catch(() => null);
+      // Un ítem puede subir varias líneas (oferta compuesta): nombre de cada línea de Dropi.
+      const names = order.items.flatMap((i) => [
+        i.name,
+        ...(i.dropiExtras ?? []).map((e) => `${i.name} (adicional #${e.dropiProductId})`),
+      ]);
+      for (const [k, p] of products.entries()) {
+        const name = names[k] ?? `#${p.id}`;
+        const info = await client.productInfo(p.id, name).catch(() => null);
         if (!info) continue;
         if (info.stock != null && info.stock < p.quantity)
           return fail(
-            `Sin stock en Dropi: «${info.name || i.name}» tiene ${info.stock} y el pedido lleva ${p.quantity}.`,
+            `Sin stock en Dropi: «${info.name || name}» tiene ${info.stock} y el pedido lleva ${p.quantity}.`,
           );
         if (info.cost != null && p.price < info.cost)
           return fail(
-            `El precio de «${info.name || i.name}» ($${p.price.toFixed(2)} c/u) es menor a su costo de proveedor en Dropi ($${info.cost.toFixed(2)}). Ajusta la oferta.`,
+            `El precio de «${info.name || name}» ($${p.price.toFixed(2)} c/u) es menor a su costo de proveedor en Dropi ($${info.cost.toFixed(2)}). Ajusta la oferta.`,
           );
       }
     }

@@ -1,5 +1,6 @@
+import { productInputSchema } from "@chatea/shared";
 import { describe, expect, it } from "vitest";
-import { orderLine, quantityFor } from "./service.js";
+import { dropiProducts, orderLine, quantityFor } from "./service.js";
 
 type P = Parameters<typeof orderLine>[0];
 const offer = (quantity: number, totalPrice: string, dropiProductId: string | null) =>
@@ -81,5 +82,126 @@ describe("recargo de entrega a domicilio (por oferta)", () => {
     const { line, total } = orderLine(conRecargo, 2, undefined, true);
     expect(total).toBe(35);
     expect(line.dropiPrice).toBe("35.00");
+  });
+});
+
+describe("ofertas compuestas (varios productos de Dropi)", () => {
+  // Drenaje 30 ml: 2x1 con su combo; 4 frascos = paquete de 3 (196169) + 1 suelto (193483).
+  const drenaje30 = {
+    id: "p30",
+    name: "Drenaje 30 ml",
+    price: "27.99",
+    dropiProductId: "193483",
+    variants: [],
+    offers: [
+      offer(2, "27.99", "186883"),
+      {
+        ...offer(4, "37.99", "196169"),
+        dropiExtras: [
+          { dropiProductId: "193483", dropiVariationId: null, quantity: 1, price: "10" },
+        ],
+      },
+    ],
+  } as unknown as P;
+  // Mega Red: 2 frascos del ID del producto + Té Chino como obsequio declarado a $8.
+  const megaRed = {
+    id: "pm",
+    name: "Mega Red",
+    price: "27.99",
+    dropiProductId: "148700",
+    variants: [],
+    offers: [
+      {
+        ...offer(2, "38.00", null),
+        dropiExtras: [{ dropiProductId: "115343", quantity: 1, price: "8.00" }],
+      },
+    ],
+  } as unknown as P;
+
+  it("combo + adicional: el combo se lleva el resto del total", () => {
+    const { line, total } = orderLine(drenaje30, 4);
+    expect(total).toBe(37.99);
+    expect(line).toMatchObject({
+      dropiProductId: "196169",
+      dropiQuantity: 1,
+      dropiPrice: "27.99",
+    });
+    expect(dropiProducts([line])).toEqual([
+      { id: 196169, price: 27.99, quantity: 1 },
+      { id: 193483, price: 10, quantity: 1 },
+    ]);
+  });
+
+  it("sin combo: la cantidad del producto reparte el resto y el obsequio va aparte", () => {
+    const { line, total } = orderLine(megaRed, 2);
+    expect(total).toBe(38);
+    expect(line).toMatchObject({
+      dropiProductId: "148700",
+      dropiQuantity: 2,
+      dropiPrice: "15.00",
+    });
+    const products = dropiProducts([line]);
+    expect(products).toEqual([
+      { id: 148700, price: 15, quantity: 2 },
+      { id: 115343, price: 8, quantity: 1 },
+    ]);
+    // En Dropi el pedido suma lo mismo que paga el cliente.
+    expect(products.reduce((s, p) => s + p.price * p.quantity, 0)).toBe(38);
+  });
+
+  it("a domicilio el recargo va a la línea principal", () => {
+    const conRecargo = {
+      ...megaRed,
+      offers: [{ ...megaRed.offers[0], homeDeliveryFee: "4.00" }],
+    } as unknown as P;
+    const { line, total } = orderLine(conRecargo, 2, undefined, true);
+    expect(total).toBe(42);
+    expect(line.dropiPrice).toBe("17.00");
+    expect(line.dropiExtras).toEqual([
+      { dropiProductId: "115343", dropiVariationId: null, quantity: 1, price: "8.00" },
+    ]);
+  });
+
+  it("una oferta sin adicionales no cambia", () => {
+    const { line } = orderLine(drenaje30, 2);
+    expect(line.dropiExtras).toBeUndefined();
+    expect(dropiProducts([line])).toEqual([{ id: 186883, price: 27.99, quantity: 1 }]);
+  });
+
+  it("el catálogo rechaza adicionales que se comen todo el total", () => {
+    const base = { name: "X", price: "10", currency: "USD" };
+    const ok = productInputSchema.safeParse({
+      ...base,
+      offers: [
+        {
+          quantity: 4,
+          totalPrice: "37.99",
+          dropiExtras: [{ dropiProductId: "193483", quantity: 1, price: "10" }],
+        },
+      ],
+    });
+    expect(ok.success).toBe(true);
+    const bad = productInputSchema.safeParse({
+      ...base,
+      offers: [
+        {
+          quantity: 4,
+          totalPrice: "20",
+          dropiExtras: [{ dropiProductId: "193483", quantity: 2, price: "10" }],
+        },
+      ],
+    });
+    expect(bad.success).toBe(false);
+    const badId = productInputSchema.safeParse({
+      ...base,
+      offers: [
+        {
+          quantity: 1,
+          totalPrice: "20",
+          dropiExtras: [{ dropiProductId: "abc", quantity: 1, price: "1" }],
+        },
+      ],
+    });
+    expect(badId.success).toBe(false);
   });
 });

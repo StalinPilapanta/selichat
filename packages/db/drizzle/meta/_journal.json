@@ -197,6 +197,13 @@
       "when": 1796243307011,
       "tag": "0027_tienda_web",
       "breakpoints": true
+    },
+    {
+      "idx": 28,
+      "version": "7",
+      "when": 1796244307011,
+      "tag": "0028_oferta_compuesta_dropi",
+      "breakpoints": true
     }
   ]
 }

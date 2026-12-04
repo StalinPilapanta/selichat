@@ -42,6 +42,24 @@ const followUpStep = z.object({
 
 export type FollowUpStepInput = z.input<typeof followUpStep>;
 
+/** Producto adicional de Dropi en una oferta compuesta. */
+const offerDropiExtra = z.object({
+  dropiProductId: z.string().trim().regex(/^\d{1,20}$/, "ID de Dropi inválido (solo números)"),
+  dropiVariationId: z
+    .string()
+    .trim()
+    .max(40)
+    .nullable()
+    .optional()
+    .transform((v) => v || null),
+  quantity: z.number().int().min(1).max(100),
+  /** Precio por unidad que se declara en Dropi (puede ser 0 si es un obsequio). */
+  price: z
+    .string()
+    .trim()
+    .regex(/^\d{1,10}(\.\d{1,2})?$/, "Precio inválido (usa punto decimal, ej. 2.00)"),
+});
+
 export const productInputSchema = z.object({
   name: z.string().trim().min(1).max(120),
   description: z.string().max(4000).default(""),
@@ -84,10 +102,27 @@ export const productInputSchema = z.object({
           .nullable()
           .optional()
           .transform((v) => v || null),
+        /**
+         * Oferta compuesta: otros productos de Dropi que se suben en el mismo pedido
+         * («paquete de 3 + 1 suelto», un obsequio). La línea principal se lleva el resto.
+         */
+        dropiExtras: z.array(offerDropiExtra).max(5).default([]),
       }),
     )
     .max(20)
-    .default([]),
+    .default([])
+    .superRefine((offers, ctx) => {
+      offers.forEach((o, i) => {
+        const extras = o.dropiExtras.reduce((s, e) => s + Number(e.price) * e.quantity, 0);
+        if (extras >= Number(o.totalPrice))
+          ctx.addIssue({
+            code: "custom",
+            path: [i, "dropiExtras"],
+            message:
+              "Los productos adicionales suman igual o más que el total de la oferta: la línea principal quedaría sin precio.",
+          });
+      });
+    }),
   variants: z
     .array(
       z.object({
