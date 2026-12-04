@@ -44,7 +44,10 @@ export type FollowUpStepInput = z.input<typeof followUpStep>;
 
 /** Producto adicional de Dropi en una oferta compuesta. */
 const offerDropiExtra = z.object({
-  dropiProductId: z.string().trim().regex(/^\d{1,20}$/, "ID de Dropi inválido (solo números)"),
+  dropiProductId: z
+    .string()
+    .trim()
+    .regex(/^\d{1,20}$/, "ID de Dropi inválido (solo números)"),
   dropiVariationId: z
     .string()
     .trim()
