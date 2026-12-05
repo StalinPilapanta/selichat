@@ -11,6 +11,9 @@
  *   retiro es la excepción: sale una vez por día (payload.dia), en la primera pasada dentro del
  *   horario de envío (por la mañana, al abrir), desde el día siguiente a la llegada a la agencia
  *   y hasta que el cliente lo retire o el pedido cambie de etapa.
+ * - Un pedido creado fuera del chat («Nuevo pedido», tienda web) también avisa: se usa la
+ *   conversación de ese teléfono (y se liga si no tiene otro pedido vivo). Si el cliente nunca
+ *   escribió y el aviso tiene plantilla, se abre una conversación en el número de WhatsApp.
  */
 import { schema, withTenant } from "@chatea/db";
 import {
@@ -22,11 +25,12 @@ import {
   type OrderStage,
   renderNotice,
 } from "@chatea/shared";
-import { and, desc, eq, inArray, isNotNull, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import { inSendingHours } from "../agent/followups.js";
 import { directorio } from "../carriers/agencias-geo.js";
 import type { RealtimeBus } from "../realtime.js";
 import { type SendInput, sendToConversation, type WaConfig } from "../whatsapp/service.js";
+import { conversationForNotice } from "./link.js";
 import { type DropiDeps, loadDropi } from "./service.js";
 
 const {
@@ -166,8 +170,7 @@ async function send(
   day?: string,
 ): Promise<boolean> {
   const ev = ctx.notices.events[kind];
-  const convId = o.conversationId;
-  if (!ev.enabled || !convId) return false;
+  if (!ev.enabled) return false;
   const info = NOTICE_INFO[kind];
   const pre = await withTenant(deps.db, tenantId, async (tx) => {
     const [done] = await tx
@@ -182,6 +185,24 @@ async function send(
       )
       .limit(1);
     if (done) return null;
+    // Pedido creado fuera del chat: se busca la conversación de ese teléfono (o se abre una si
+    // hay plantilla, la única forma de escribir a quien nunca escribió).
+    const [fresh] = await tx
+      .select({ conversationId: orders.conversationId })
+      .from(orders)
+      .where(eq(orders.id, o.id));
+    const convId =
+      fresh?.conversationId ?? (await conversationForNotice(tx, o, Boolean(ev.template)));
+    if (!convId) {
+      await tx.insert(orderEvents).values({
+        orderId: o.id,
+        source: "sistema",
+        stage: o.stage,
+        message: `No se envió el aviso «${info.label}»: el teléfono del pedido no tiene conversación de WhatsApp y no hay plantilla configurada.`,
+        payload: { aviso: kind, enviado: false, ...(day ? { dia: day } : {}) },
+      });
+      return null;
+    }
     const [c] = await tx
       .select({
         lastInboundAt: conversations.lastInboundAt,
@@ -206,9 +227,10 @@ async function send(
           )
           .limit(1)
       : [];
-    return { c, tpl };
+    return { c, tpl, convId };
   });
   if (!pre) return false;
+  const { convId } = pre;
 
   const vars = noticeVars(o, {
     nombre: firstName(o.customer.nombre || pre.c.name || pre.c.profileName || ""),
@@ -329,7 +351,7 @@ export async function runOrderNotices(deps: NotifyDeps, now = new Date()) {
       tx
         .select()
         .from(orders)
-        .where(and(inArray(orders.stage, stages), isNotNull(orders.conversationId)))
+        .where(inArray(orders.stage, stages))
         .orderBy(desc(orders.updatedAt))
         .limit(300),
     );

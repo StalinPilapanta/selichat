@@ -207,6 +207,11 @@ function OrderPanel({
       });
       if (r.result.status === "subido") setNote("Subido a Dropi ✓");
     });
+  const linkChat = () =>
+    run("vincular", async () => {
+      await api(`/api/orders/${id}/conversation`, { method: "POST", body: {} });
+      setNote("Vinculado a la conversación ✓ Desde ahora recibe los avisos por WhatsApp.");
+    });
   const cancel = () => {
     if (!confirm("¿Cancelar este pedido? No se subirá a Dropi.")) return;
     run("cancelar", () => api(`/api/orders/${id}`, { method: "PATCH", body: { cancel: true } }));
@@ -354,13 +359,30 @@ function OrderPanel({
                 </button>
               </div>
             )}
-            {o.conversationId && (
+            {o.conversationId ? (
               <Link
                 href={`/panel/inbox?c=${o.conversationId}`}
                 className="block text-sm text-brand-700 hover:underline dark:text-brand-400"
               >
                 Ver la conversación →
               </Link>
+            ) : (
+              o.stage !== "cancelado" && (
+                <div className="space-y-1 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm dark:border-amber-900 dark:bg-amber-950">
+                  <p>
+                    Sin conversación de WhatsApp: los avisos usan el chat de este teléfono si
+                    existe. Vincúlalo para verlo en la bandeja y mover el lead.
+                  </p>
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    disabled={!!busy}
+                    onClick={linkChat}
+                  >
+                    {busy === "vincular" ? "Vinculando…" : "Vincular a la conversación"}
+                  </button>
+                </div>
+              )
             )}
 
             {editing && local && (

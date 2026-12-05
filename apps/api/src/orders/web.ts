@@ -6,13 +6,12 @@
  */
 import { type Database, schema, type Tx, withTenant } from "@chatea/db";
 import { DROPI_COUNTRIES, nationalPhone } from "@chatea/shared";
-import { and, desc, eq, gt, inArray, isNull, like, or, sql } from "drizzle-orm";
+import { eq, like, or, sql } from "drizzle-orm";
 import { z } from "zod";
-import { advanceLead } from "../services/leads.js";
-import { countryOf, ORDER_OPEN, OrderError } from "./service.js";
+import { attachToLatestConversation, hasOpenOrder, linkOrder, pendingOrderOf } from "./link.js";
+import { countryOf, OrderError } from "./service.js";
 
-const { orders, orderEvents, contacts, conversations, tenantSettings, products, productOffers } =
-  schema;
+const { orders, orderEvents, contacts, tenantSettings, products, productOffers } = schema;
 
 export const webOrderSchema = z.object({
   /** Código del pedido en la tienda (p. ej. NV-1005): evita duplicados si la tienda reintenta. */
@@ -142,65 +141,19 @@ export async function createWebOrder(db: Database, tenantId: string, input: WebO
       message: `Pedido recibido de la tienda web (${input.codigo}).`,
     });
     // Si el cliente ya escribió antes, el pedido queda en su conversación desde ya.
-    const conversationId = await attachToLatestConversation(tx, contact.id, order.id);
+    const conversationId = await attachToLatestConversation(tx, contact.id, order);
     return { order: { ...order, conversationId }, created: true };
   });
 }
 
-/** Conversación más reciente del contacto sin pedido vivo: ahí se liga el pedido. */
-async function attachToLatestConversation(tx: Tx, contactId: string, orderId: string) {
-  const [conv] = await tx
-    .select({ id: conversations.id })
-    .from(conversations)
-    .where(eq(conversations.contactId, contactId))
-    .orderBy(desc(conversations.lastMessageAt))
-    .limit(1);
-  if (!conv || (await hasOpenOrder(tx, conv.id))) return null;
-  await link(tx, conv.id, orderId);
-  return conv.id;
-}
-
-async function hasOpenOrder(tx: Tx, conversationId: string) {
-  const [open] = await tx
-    .select({ id: orders.id })
-    .from(orders)
-    .where(and(eq(orders.conversationId, conversationId), inArray(orders.stage, ORDER_OPEN)))
-    .limit(1);
-  return Boolean(open);
-}
-
-async function link(tx: Tx, conversationId: string, orderId: string) {
-  await tx.update(orders).set({ conversationId }).where(eq(orders.id, orderId));
-  await advanceLead(tx, conversationId, "ganado", { force: true });
-  // Venta cerrada: la IA atiende como posventa y no vuelve a pedir datos.
-  await tx
-    .update(conversations)
-    .set({
-      checkoutState: sql`coalesce(${conversations.checkoutState}, '{}'::jsonb) || '{"etapa":"confirmado"}'::jsonb`,
-    })
-    .where(eq(conversations.id, conversationId));
-}
-
 /**
- * El cliente escribió: si tiene un pedido web reciente aún sin conversación, se liga a esta
- * (dentro de la transacción del webhook de WhatsApp). Devuelve true si ligó alguno.
+ * El cliente escribió: si tiene un pedido reciente aún sin conversación (tienda web o creado a
+ * mano desde «Nuevo pedido»), se liga a esta (dentro de la transacción del webhook de WhatsApp).
+ * Devuelve true si ligó alguno.
  */
-export async function attachWebOrder(tx: Tx, conversationId: string, contactId: string) {
-  const [pending] = await tx
-    .select({ id: orders.id })
-    .from(orders)
-    .where(
-      and(
-        eq(orders.contactId, contactId),
-        isNull(orders.conversationId),
-        eq(orders.source, "web"),
-        inArray(orders.stage, ORDER_OPEN),
-        gt(orders.createdAt, new Date(Date.now() - ATTACH_WINDOW_MS)),
-      ),
-    )
-    .orderBy(desc(orders.createdAt))
-    .limit(1);
+export async function attachPendingOrder(tx: Tx, conversationId: string, contactId: string) {
+  const pending = await pendingOrderOf(tx, contactId, new Date(Date.now() - ATTACH_WINDOW_MS));
   if (!pending || (await hasOpenOrder(tx, conversationId))) return false;
-  await link(tx, conversationId, pending.id);
+  await linkOrder(tx, conversationId, pending);
   return true;
 }

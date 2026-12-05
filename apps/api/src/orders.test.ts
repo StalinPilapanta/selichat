@@ -1198,6 +1198,124 @@ describe.skipIf(!hasDb)("pedidos y Dropi (IA confirma → Dropi → webhook)", (
     expect(dup.statusCode).toBe(409);
   });
 
+  it("cancelado en Dropi y rehecho con «Nuevo pedido»: pasa a la conversación y avisa", async () => {
+    history = [];
+    const s = await store(
+      "rehecho",
+      { autoUpload: true },
+      {
+        name: "Colágeno",
+        price: "30.00",
+        currency: "USD",
+        dropiProductId: "777",
+        offers: [{ quantity: 2, totalPrice: "50.00", label: "2 frascos" }],
+        triggers: [{ kind: "keyword", value: "colageno" }],
+      },
+      `${DROPI_TOKEN}-tienda-rehecho`,
+    );
+    const info = (await h.call(s.cookie, "GET", "/api/integrations/dropi")).json();
+    await h.call(s.cookie, "PUT", "/api/integrations/dropi", {
+      country: "EC",
+      options: {
+        ...info.options,
+        notices: {
+          ...info.options.notices,
+          events: {
+            ...info.options.notices.events,
+            guia: { enabled: true, text: "", template: "" },
+          },
+        },
+      },
+    });
+    const hook = (payload: object) =>
+      app.inject({ method: "POST", url: new URL(info.webhookUrl).pathname, payload });
+
+    // La IA cierra la venta y se sube a Dropi.
+    await inbound(s, "593994443322", "info del colageno");
+    const [first] = (await h.call(s.cookie, "GET", "/api/orders")).json();
+    expect(first).toMatchObject({ stage: "por_confirmar", source: "ia" });
+    const [product] = (await h.call(s.cookie, "GET", "/api/products")).json();
+    const customer = {
+      nombre: "Ana",
+      apellido: "Pérez",
+      telefono: "0994443322",
+      provincia: "Pichincha",
+      ciudad: "Quito",
+      direccion: "Av. Corregida 456",
+    };
+
+    // Se rehace desde «Nuevo pedido» antes de que Selichat sepa que se canceló: queda suelto.
+    const redo = await h.call(s.cookie, "POST", "/api/orders", {
+      customer,
+      items: [{ productId: product.id, quantity: 1 }],
+      upload: true,
+    });
+    expect(redo.statusCode, redo.body).toBe(201);
+    const second = redo.json().order;
+    expect(second.conversationId).toBeNull();
+    // Vincular a mano todavía no se puede: la conversación tiene el pedido anterior vivo.
+    const busy = await h.call(s.cookie, "POST", `/api/orders/${second.id}/conversation`, {});
+    expect(busy.statusCode).toBe(409);
+    expect(busy.json().error).toBe("pedido_abierto");
+
+    // Dropi avisa que el primero se canceló: el nuevo pasa a la conversación; el lead sigue ganado.
+    await hook({ id: Number(first.dropiOrderId), status: "CANCELADO" });
+    let detail = (await h.call(s.cookie, "GET", `/api/orders/${second.id}`)).json();
+    expect(detail.conversationId).toBe(first.conversationId);
+    const [lead] = (await h.call(s.cookie, "GET", "/api/leads")).json();
+    expect(lead).toMatchObject({ stage: "ganado", order: { dropiOrderId: second.dropiOrderId } });
+    // El cliente no recibe aviso de la cancelación; sí la guía del pedido nuevo.
+    await hook({
+      id: Number(second.dropiOrderId),
+      status: "GUIA_GENERADA",
+      shipping_guide: "G-77",
+    });
+    detail = (await h.call(s.cookie, "GET", `/api/orders/${second.id}`)).json();
+    expect(
+      detail.events.filter((e: { message: string }) =>
+        e.message.startsWith("Aviso «Guía generada»"),
+      ),
+    ).toHaveLength(1);
+    const msgs = JSON.stringify(
+      (await h.call(s.cookie, "GET", `/api/conversations/${first.conversationId}/messages`)).json(),
+    );
+    expect(msgs).toContain("ya tiene guía: G-77");
+    expect(msgs).not.toMatch(/cancel/i);
+
+    // Teléfono que ya escribió y sin pedido vivo: «Nuevo pedido» lo liga desde el inicio.
+    await inbound(s, "593993332211", "hola");
+    const third = await h.call(s.cookie, "POST", "/api/orders", {
+      customer: { ...customer, telefono: "0993332211" },
+      items: [{ productId: product.id, quantity: 1 }],
+    });
+    expect(third.statusCode, third.body).toBe(201);
+    expect(third.json().order.conversationId).toBeTruthy();
+
+    // Teléfono sin chat: no hay con quién vincular, y sin plantilla el aviso queda anotado.
+    const lone = await h.call(s.cookie, "POST", "/api/orders", {
+      customer: { ...customer, telefono: "0981110000" },
+      items: [{ productId: product.id, quantity: 1 }],
+      upload: true,
+    });
+    const loneOrder = lone.json().order;
+    const none = await h.call(s.cookie, "POST", `/api/orders/${loneOrder.id}/conversation`, {});
+    expect(none.statusCode).toBe(404);
+    expect(none.json().error).toBe("sin_conversacion");
+    await hook({
+      id: Number(loneOrder.dropiOrderId),
+      status: "GUIA_GENERADA",
+      shipping_guide: "G-88",
+    });
+    detail = (await h.call(s.cookie, "GET", `/api/orders/${loneOrder.id}`)).json();
+    expect(detail.conversationId).toBeNull();
+    expect(JSON.stringify(detail.events)).toContain("no tiene conversación de WhatsApp");
+
+    // Escribe después: el pedido pasa a su conversación y se puede ver en la bandeja.
+    await inbound(s, "593981110000", "hola, ¿y mi pedido?");
+    detail = (await h.call(s.cookie, "GET", `/api/orders/${loneOrder.id}`)).json();
+    expect(detail.conversationId).toBeTruthy();
+  });
+
   it("pedido ingresado a mano: oferta del catálogo, sube a Dropi y aparece en el Inicio", async () => {
     history = [];
     const s = await store(

@@ -26,6 +26,7 @@ import {
 } from "../carriers/servientrega.js";
 import { DropiClient, DropiError } from "../dropi/client.js";
 import { authorizeUrl, exchangeCode, pkce, registerClient } from "../dropi/mcp.js";
+import { linkOrderToConversation } from "../orders/link.js";
 import {
   applyDropiWebhook,
   buyerHistory,
@@ -801,6 +802,35 @@ export async function orderRoutes(
       const order = await loadOrder(req.ctx.tenantId, req.params.id);
       if (!order) return reply.code(404).send({ error: "no_existe" });
       return { result, order };
+    },
+  );
+
+  /**
+   * Vincula un pedido creado fuera del chat a la conversación de WhatsApp: la indicada o, sin
+   * ella, la más reciente del teléfono del pedido. Desde ahí recibe los avisos y mueve el lead.
+   */
+  app.post<{ Params: { id: string } }>(
+    "/api/orders/:id/conversation",
+    { preHandler: anyMember },
+    async (req, reply) => {
+      if (!isUuid(req.params.id)) return reply.code(404).send({ error: "no_existe" });
+      const body = z.object({ conversationId: z.uuid().optional() }).safeParse(req.body ?? {});
+      if (!body.success) return reply.code(400).send({ error: "datos_invalidos" });
+      const r = await withTenant(db, req.ctx.tenantId, async (tx) => {
+        const res = await linkOrderToConversation(tx, req.params.id, body.data.conversationId);
+        if (res.ok)
+          await tx.insert(orderEvents).values({
+            orderId: req.params.id,
+            source: "humano",
+            stage: res.stage,
+            message: "Pedido vinculado a la conversación de WhatsApp por un asesor.",
+            payload: { by: req.ctx.userId, conversationId: res.conversationId },
+          });
+        return res;
+      });
+      if (!r.ok) return reply.code(r.code).send({ error: r.error, message: r.message });
+      opts.onWebOrder?.(req.ctx.tenantId, r.conversationId);
+      return loadOrder(req.ctx.tenantId, req.params.id);
     },
   );
 

@@ -1,7 +1,7 @@
 import { schema, type Tx } from "@chatea/db";
 import { decryptSecret, normalizeRecipient } from "@chatea/shared";
 import { and, desc, eq, inArray, sql } from "drizzle-orm";
-import { attachWebOrder } from "../orders/web.js";
+import { attachPendingOrder } from "../orders/web.js";
 import type { InboxEvent } from "../realtime.js";
 import { reopenOnInbound } from "../services/leads.js";
 import { Graph, type OutgoingPayload } from "./graph.js";
@@ -175,8 +175,8 @@ export async function ingestWebhook(
       .returning({ botPaused: conversations.botPaused });
     // Volvió a escribir: si se había perdido por no responder (o ya salió del tablero), se reabre.
     await reopenOnInbound(tx, conv.id);
-    // Compró en la tienda web y ahora escribe: su pedido pasa a esta conversación.
-    await attachWebOrder(tx, conv.id, contact.id);
+    // Tiene un pedido sin chat (tienda web o «Nuevo pedido») y ahora escribe: pasa a esta conversación.
+    await attachPendingOrder(tx, conv.id, contact.id);
     events.push({
       type: "message",
       conversationId: conv.id,
