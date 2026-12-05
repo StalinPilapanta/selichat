@@ -390,6 +390,7 @@ function OrderPanel({
                 initial={orderFormInitial(o)}
                 orderId={o.id}
                 uploadByDefault
+                chatHref={o.conversationId ? `/panel/inbox?c=${o.conversationId}` : undefined}
                 title="Revisar y subir a Dropi"
                 subtitle={
                   o.uploadError

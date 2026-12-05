@@ -416,6 +416,7 @@ export function OrderFormPanel({
   title = "Nuevo pedido",
   subtitle = "Para ventas por llamada, en el local o por otra red social.",
   uploadByDefault,
+  chatHref,
 }: {
   onClose: () => void;
   onCreated: (orderId: string, result?: { status: string } | null) => void;
@@ -428,6 +429,8 @@ export function OrderFormPanel({
   subtitle?: string;
   /** Marcar «Subir a Dropi al guardar» de entrada (si Dropi está conectado). */
   uploadByDefault?: boolean;
+  /** Enlace a la conversación del pedido (para revisarla antes de subir). */
+  chatHref?: string;
 }) {
   const startAgency = initial?.customer?.agencia
     ? agencyFromRegistro(initial.customer.agencia)
@@ -691,6 +694,14 @@ export function OrderFormPanel({
           <div>
             <h2 className="text-lg font-semibold">{title}</h2>
             <p className="text-sm text-zinc-500">{subtitle}</p>
+            {chatHref && (
+              <Link
+                href={chatHref}
+                className="mt-1 inline-block text-sm text-brand-700 hover:underline dark:text-brand-400"
+              >
+                Ver la conversación →
+              </Link>
+            )}
           </div>
           <button type="button" className="btn-ghost" onClick={onClose} aria-label="Cerrar">
             <X className="size-4" />
