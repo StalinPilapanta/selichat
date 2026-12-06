@@ -28,6 +28,7 @@ import {
 import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import { inSendingHours } from "../agent/followups.js";
 import { directorio } from "../carriers/agencias-geo.js";
+import { agencyBlockFromRegistro } from "../carriers/agency-info.js";
 import type { RealtimeBus } from "../realtime.js";
 import { type SendInput, sendToConversation, type WaConfig } from "../whatsapp/service.js";
 import { conversationForNotice } from "./link.js";
@@ -99,10 +100,19 @@ export function noticeVars(
   const carrier = prettyCarrier(o.carrier || (c.agencia ? "Servientrega" : ""));
   const guia = o.trackingCode ?? "";
   const ciudad = (ag?.ciudad || c.ciudad || "").toString();
+  // La referencia puede traer el enlace del GPS para el mensajero: al cliente no se le repite.
+  const referencia = (c.referencia ?? "").replace(/\s*·?\s*Ubicación GPS: \S+/g, "").trim();
   // Dirección elegida: la agencia de retiro o el domicilio con su referencia.
   const direccion = ag
     ? [`retiro en ${ag.nombre}`, ag.direccion, ciudad].filter(Boolean).join(", ")
-    : [c.direccion, c.referencia, ciudad].filter(Boolean).join(", ");
+    : [c.direccion, referencia, ciudad].filter(Boolean).join(", ");
+  // Ficha de la agencia (nombre, dirección, horarios, teléfono y mapa).
+  const agenciaInfo = agencyBlockFromRegistro(c.agencia);
+  const entrega = agenciaInfo
+    ? `Lo retiras en 👇\n${agenciaInfo}`
+    : direccion
+      ? `🏠 Te lo entregamos en: ${direccion}`
+      : "";
   return {
     nombre: ctx.nombre,
     producto:
@@ -115,6 +125,8 @@ export function noticeVars(
       ctx.trackingUrl && guia ? ctx.trackingUrl.replaceAll("{guia}", encodeURIComponent(guia)) : "",
     transportadora: carrier,
     direccion,
+    entrega,
+    agencia_info: agenciaInfo,
     agencia:
       ag?.nombre ?? (carrier ? `la oficina de ${carrier}` : "la oficina de la transportadora"),
     direccion_agencia: ag?.direccion ?? "",
@@ -190,6 +202,9 @@ async function send(
   if (!ev.enabled) return false;
   // Sin número de guía todavía: se espera (la tarea periódica lo reintenta cuando llegue).
   if (kind === "guia" && !o.trackingCode) return false;
+  // A domicilio la transportadora sale de la cotización o la asigna Dropi: el aviso de pedido
+  // creado la lleva siempre, así que espera a conocerla (la consulta periódica la completa).
+  if (kind === "creado" && !o.carrier && !o.customer.agencia) return false;
   const info = NOTICE_INFO[kind];
   const pre = await withTenant(deps.db, tenantId, async (tx) => {
     const [done] = await tx

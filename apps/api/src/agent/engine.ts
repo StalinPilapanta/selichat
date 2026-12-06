@@ -22,6 +22,7 @@ import { and, asc, eq, ne } from "drizzle-orm";
 import { z } from "zod";
 import type { ResolvedModel } from "../ai/models.js";
 import type { DireccionGps } from "../carriers/agencias-geo.js";
+import { agencyBlockFromRegistro } from "../carriers/agency-info.js";
 import type { Agency, AgencySearch } from "../carriers/servientrega.js";
 import { activePrompt, catalogForPrompt, loadProduct } from "../services/catalog.js";
 import type { SendInput } from "../whatsapp/service.js";
@@ -56,7 +57,7 @@ export function salesFlowPrompt(agencyOnly: boolean, agencies: boolean, agencyFi
 2. Oferta: conecta beneficios con su necesidad y ofrece las opciones del catálogo (recomienda una). Resuelve objeciones con lo que dicen tus instrucciones.
 3. Datos: cuando quiera comprar, pide solo lo que falte (mira "Faltan para confirmar"), máximo dos datos por mensaje: nombre y apellido, ${entrega}, y la cantidad u oferta. Registra cada dato apenas lo dé.
 4. Resumen: con todo registrado, envía un resumen corto: producto, cantidad/oferta, total, nombre, ciudad, ${agencyOnly ? "agencia" : "dirección o agencia"} y pago contra entrega. Pregunta "¿Confirmamos tu pedido?".
-5. Confirmación: cuando acepte, llama confirm_order y cierra: pedido registrado, ${agencyOnly ? "agencia donde retira (nombre, dirección y horario)" : "dónde lo recibe"}, que pagará al recibir y que le enviaremos la guía y le avisaremos cuando llegue. No inventes tiempos de entrega que no estén en tus instrucciones.
+5. Confirmación: cuando acepte, llama confirm_order y cierra: pedido registrado, dónde lo recibe copiando TAL CUAL el texto "entrega" que devuelve confirm_order (con sus saltos de línea y emojis; no lo resumas ni lo reescribas), que pagará al recibir y que le enviaremos la guía y le avisaremos cuando llegue. No inventes tiempos de entrega ni transportadoras que no estén en tus instrucciones o en "entrega".
 6. Después de confirmar (Etapa confirmado): la venta ya está hecha. No vuelvas a ofrecer ni a pedir datos. Responde sus dudas con el "Estado del pedido" del contexto (agencia, guía, estado). Si quiere cambiar un dato y el pedido aún no está en Dropi, corrígelo con update_order_data; si ya está en Dropi, pásalo a un asesor con handoff_to_human.
 Tú gestionas la entrega y la agencia con tus herramientas: nunca respondas "eso lo ve logística" ni derives algo que puedes resolver con los datos que tienes.`;
 }
@@ -284,7 +285,7 @@ const LOCATION_PROMPT = (domicilio: boolean, agencia: boolean) =>
   `- use_location: el cliente compartió su ubicación GPS ([ubicación GPS del cliente] en el chat). Úsala en vez de pedirle que escriba la dirección:${
     agencia
       ? `
-  · para="agencia": te da las agencias Servientrega con retiro más cercanas a ese punto, con su distancia. Ofrécele la primera como la más cercana (nombre, dirección y a cuántos km) y las otras como opción; cuando elija, llama choose_agency con su "registro".`
+  · para="agencia": te da las agencias Servientrega con retiro más cercanas a ese punto, con su distancia. Ofrécele la primera como la más cercana (su "ficha" tal cual y a cuántos km) y las otras como opción (nombre y dirección); cuando elija, llama choose_agency con su "registro".`
       : ""
   }${
     domicilio
@@ -313,9 +314,19 @@ const agenciesForModel = (r: AgencySearch) => ({
     sector: a.sector,
     horario: a.horario,
     sabados: a.finDeSemana,
+    ficha: agencyBlockFromRegistro(a.registro),
     ...(typeof a.distanciaKm === "number" ? { distanciaKm: a.distanciaKm } : {}),
   })),
 });
+
+/** Dónde recibe el pedido, listo para copiar en la confirmación (ficha de agencia o domicilio). */
+export function deliveryText(s: CheckoutState): string {
+  const ficha = agencyBlockFromRegistro(s.agencia);
+  if (ficha) return `Lo retiras en 👇\n${ficha}`;
+  const referencia = (s.referencia ?? "").replace(/\s*·?\s*Ubicación GPS: \S+/g, "").trim();
+  const dir = [s.direccion, referencia, s.ciudad].map((x) => x?.trim()).filter(Boolean);
+  return dir.length ? `🏠 Te lo entregamos en: ${dir.join(", ")}` : "";
+}
 
 /** Referencia del pedido con el enlace del mapa (reemplaza uno anterior). */
 function withMapLink(referencia: string | undefined, link: string) {
@@ -335,7 +346,8 @@ const normCity = (v?: string) =>
 const AGENCY_STEPS = `  · find_agencies con la ciudad y el sector, barrio o una referencia tal como lo dijo el cliente (si lo corrige, usa lo más reciente). Según "estado": unica → confírmale esa agencia; cercanas → ofrécele la primera como la más cercana y las otras como opción; lista → muéstralas numeradas (nombre corto y dirección) y pídele que responda con el número; falta_sector → pídele el sector o barrio, o una referencia (parque, colegio, avenida, centro comercial), y vuelve a buscar; sin_retiro o sin_ciudad → explícale con amabilidad y pide otra zona o ciudad.
   · Si el cliente nombra una zona o agencia ("Huachi Grande", "la del centro"), relaciónala con las mostradas; si no está, búscala con find_agencies.
   · Cuando elija, llama choose_agency con el "registro" exacto de esa agencia: eso deja agencia, ciudad y provincia en el pedido. Nunca escribas la agencia a mano con update_order_data ni inventes agencias; solo se ofrecen las que devuelve la herramienta (todas entregan en oficina).
-  · Al confirmar el pedido, dile la agencia donde retira (nombre, dirección y horario de lunes a viernes y sábados si aplica) y que le avisaremos cuando el paquete llegue.`;
+  · Cada agencia trae su "ficha" (nombre, dirección, horarios, teléfono y mapa, ya con emojis). Cuando des la información de UNA agencia (la única o más cercana, la que eligió, o si pregunta por su dirección, horario, teléfono o ubicación), copia su "ficha" TAL CUAL, con sus saltos de línea; no la resumas ni cambies datos. En listas numeradas de varias agencias usa solo nombre y dirección.
+  · Al confirmar el pedido, la agencia donde retira va en el texto "entrega" de confirm_order, y le avisaremos cuando el paquete llegue.`;
 
 const AGENCY_PROMPT_OPCION = `- Retiro en agencia Servientrega (opcional): cuando el cliente dé su ciudad, ofrécele retirar el pedido en una agencia Servientrega cercana como alternativa a la entrega a domicilio. Si prefiere la agencia:
 ${AGENCY_STEPS}`;
@@ -505,7 +517,7 @@ ${describeCheckout(t.checkout, rules)}${
           return { ok: false, motivo: homeDenied(state.ciudad), faltan: ["agencia"] };
         state = { ...state, etapa: "confirmado" };
         await t.io.saveCheckout(state, CONFIRMED_LABEL);
-        return { ok: true };
+        return { ok: true, entrega: deliveryText(state) };
       },
     }),
     handoff_to_human: tool({
@@ -638,6 +650,7 @@ ${describeCheckout(t.checkout, rules)}${
                       direccion: a.direccion,
                       horario: a.horario,
                       sabados: a.finDeSemana,
+                      ficha: agencyBlockFromRegistro(a.registro),
                       ciudad,
                       provincia,
                       aviso,

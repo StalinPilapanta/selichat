@@ -103,14 +103,14 @@ export const NOTICE_INFO: Record<
     when: "Apenas el pedido se sube a Dropi (por la IA, un asesor o automáticamente)",
     stage: "por_confirmar",
     defaultText:
-      "¡Hola {nombre}! ✅ Tu pedido de {producto} ya fue creado.\n📍 Entrega: {direccion}\n🚚 Transportadora: {transportadora}\n⏱️ Tiempo de entrega: de 2 a 3 días laborables.\n\nTe enviaremos la guía apenas se genere.",
+      "¡Hola {nombre}! ✅ Tu pedido de {producto} ya fue creado.\n🚚 Transportadora: {transportadora}\n⏱️ Tiempo de entrega: de 2 a 3 días laborables.\n\n{entrega}\n\nTe enviaremos la guía apenas se genere 📦",
   },
   guia: {
     label: "Guía generada",
     when: "Cuando Dropi genera la guía (si Dropi la entrega, se adjunta el PDF)",
     stage: "guia_generada",
     defaultText:
-      "¡Hola {nombre}! 📦 Tu pedido de {producto} ya tiene guía: {guia} ({transportadora}).\nPuedes seguirlo aquí: {seguimiento}",
+      "¡Hola {nombre}! 📦 Tu pedido de {producto} ya tiene guía: {guia} ({transportadora}).\n🔎 Síguelo aquí: {seguimiento}\n\n{entrega}",
   },
   transito: {
     label: "En camino",
@@ -123,14 +123,14 @@ export const NOTICE_INFO: Record<
     when: "Apenas llega a la agencia (si es fuera de tu horario de envío, al abrir)",
     stage: "en_oficina",
     defaultText:
-      "¡Hola {nombre}! 😊 Tu pedido de {producto} ya llegó a {agencia}\n📍 {direccion_agencia}\n🕒 {horario}\n\nAcércate con tu cédula y el valor a pagar: {total}. Guía: {guia}",
+      "¡Hola {nombre}! 😊 Tu pedido de {producto} ya llegó a {agencia} y te espera 👇\n\n{agencia_info}\n\n🪪 Acércate con tu cédula para retirarlo.\n💵 Valor a pagar: {total}\n🔖 Guía: {guia}",
   },
   recordatorio: {
     label: "Recordatorio de retiro",
     when: "Cada mañana, al abrir tu horario de envío, desde el día siguiente a la llegada y hasta que lo retire",
     stage: "en_oficina",
     defaultText:
-      "¡Hola {nombre}! Te recordamos que tu pedido de {producto} sigue esperándote en {agencia}\n📍 {direccion_agencia}\n\nRetíralo pronto para que no se devuelva 🙏",
+      "¡Hola {nombre}! ⏰ Te recordamos que tu pedido de {producto} sigue esperándote en {agencia} 👇\n\n{agencia_info}\n\n💵 Valor a pagar: {total}\nRetíralo pronto para que no se devuelva 🙏",
   },
   entregado: {
     label: "Entregado",
@@ -156,6 +156,14 @@ export const NOTICE_VARIABLES: { key: string; label: string }[] = [
   { key: "seguimiento", label: "Enlace de seguimiento" },
   { key: "transportadora", label: "Transportadora" },
   { key: "direccion", label: "Dirección de entrega (domicilio o agencia elegida)" },
+  {
+    key: "entrega",
+    label: "Dónde lo recibe: ficha de la agencia o «Te lo entregamos en…» (varias líneas)",
+  },
+  {
+    key: "agencia_info",
+    label: "Ficha de la agencia: nombre, dirección, horarios, teléfono y mapa (varias líneas)",
+  },
   { key: "agencia", label: "Agencia u oficina" },
   { key: "direccion_agencia", label: "Dirección de la agencia" },
   { key: "horario", label: "Horario de la agencia" },
@@ -330,8 +338,11 @@ export function renderNotice(text: string, vars: Record<string, string>) {
         if (!v) empty = true;
         return v;
       });
-      // Línea que solo tenía una variable sin valor (p. ej. «📍 {direccion_agencia}»).
-      return empty && !/[\p{L}\p{N}]{3,}/u.test(out.replace(/^[^\p{L}\p{N}]+/u, "")) ? null : out;
+      // Línea que solo tenía una variable sin valor (p. ej. «📍 {direccion_agencia}») o una
+      // etiqueta sin su valor (p. ej. «💵 Valor a pagar: {total}» sin cobro).
+      if (!empty) return out;
+      const rest = out.replace(/^[^\p{L}\p{N}]+/u, "");
+      return !/[\p{L}\p{N}]{3,}/u.test(rest) || /:\s*$/.test(out) ? null : out;
     })
     .filter((l): l is string => l !== null)
     .join("\n")

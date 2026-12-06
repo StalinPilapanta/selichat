@@ -46,15 +46,25 @@ describe("avisos logísticos", () => {
       agencia: "la oficina de Servientrega",
       direccion_agencia: "",
       horario: "",
+      agencia_info: "",
       total: "$49.99",
       guia: "1800",
     });
     expect(out).toContain("¡Hola Ana!");
     expect(out).toContain("ya llegó a la oficina de Servientrega");
     expect(out).toContain("Guía: 1800");
-    expect(out).not.toContain("📍");
-    expect(out).not.toContain("🕒");
+    expect(out).toContain("💵 Valor a pagar: $49.99");
+    expect(out).not.toContain("🏢");
     expect(out).not.toMatch(/\{\w+\}/);
+    expect(out).not.toMatch(/\n{3,}/);
+    // Sin cobro: la etiqueta «Valor a pagar:» no queda sola.
+    const sinCobro = renderNotice(NOTICE_INFO.retiro.defaultText, {
+      agencia_info: "",
+      total: "",
+      guia: "1800",
+    });
+    expect(sinCobro).not.toContain("Valor a pagar");
+    expect(sinCobro).toContain("🔖 Guía: 1800");
     // Variables desconocidas se dejan como están (para que el usuario note el error).
     expect(renderNotice("Hola {nombre} {otra}", { nombre: "Ana" })).toBe("Hola Ana {otra}");
   });

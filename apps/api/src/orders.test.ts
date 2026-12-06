@@ -3,8 +3,10 @@ import {
   displayPhone,
   formatPhone,
   missingCheckoutFields,
+  NOTICE_INFO,
   nationalPhone,
   parseQuantity,
+  renderNotice,
   splitName,
   stageFromDropi,
 } from "@chatea/shared";
@@ -23,7 +25,7 @@ import {
 import { findAgencies, resolveAgency } from "./carriers/servientrega.js";
 import { catalogProductFrom, type DropiApi } from "./dropi/client.js";
 import { DropiMcpClient, parseToon, REAUTH_MESSAGE } from "./dropi/mcp.js";
-import { localDay, pickupReminderDue } from "./orders/notify.js";
+import { localDay, noticeVars, pickupReminderDue } from "./orders/notify.js";
 import {
   evaluateGlobalRisk,
   evaluateRisk,
@@ -1587,8 +1589,8 @@ describe.skipIf(!hasDb)("pedidos y Dropi (IA confirma → Dropi → webhook)", (
     const created = await convMessages();
     expect(created).toContain("Mega Red");
     expect(created).toContain("2 a 3 días laborables");
-    expect(created).toContain("Transportadora:");
-    expect(created).toContain("Entrega:");
+    expect(created).toContain("Transportadora: Servientrega");
+    expect(created).toContain("Te lo entregamos en: Av. Amazonas 123");
     expect(created).not.toMatch(/\{(direccion|transportadora|producto)\}/);
 
     // El acceso vence: se renueva solo, se guarda y se sigue usando.
@@ -1715,6 +1717,59 @@ describe.skipIf(!hasDb)("pedidos y Dropi (IA confirma → Dropi → webhook)", (
     expect(
       (await h.call(other.cookie, "DELETE", `/api/contacts/${conv.contact.id}`)).statusCode,
     ).toBe(404);
+  });
+});
+
+describe("avisos con la ficha de la agencia", () => {
+  const ctx = { nombre: "Ana", tienda: "Tienda", trackingUrl: "https://t/?g={guia}" };
+  const order = (customer: Record<string, string>, extra: Record<string, unknown> = {}) =>
+    ({
+      customer,
+      items: [{ name: "Mega Red" }],
+      carrier: null,
+      trackingCode: "1800",
+      rateType: "CON RECAUDO",
+      total: "27.99",
+      dropiStatus: null,
+      ...extra,
+    }) as unknown as Parameters<typeof noticeVars>[0];
+
+  it("retiro en agencia: llegada, creado y guía llevan nombre, dirección, horario, teléfono y mapa", () => {
+    const registro = "AMBATO_CASTILLO---CENTRO---CUENCA 15-06 Y CASTILLO";
+    const v = noticeVars(order({ nombre: "Ana", ciudad: "AMBATO", agencia: registro }), ctx);
+    for (const kind of ["retiro", "creado", "guia", "recordatorio"] as const) {
+      const out = renderNotice(NOTICE_INFO[kind].defaultText, v);
+      expect(out, kind).toContain("🏢 *Servientrega Ambato Castillo*");
+      expect(out, kind).toContain("📍 Cuenca 15-06 y Castillo, Centro · Ambato");
+      expect(out, kind).toContain("🕒 Lunes a viernes: 09:00 a 13:00 y 14:00 a 18:00");
+      expect(out, kind).toContain("📞 03-3732000 ext. 3305");
+      expect(out, kind).toContain("🗺️ Ver en el mapa: https://maps.google.com/?q=");
+      expect(out, kind).not.toMatch(/\{\w+\}/);
+    }
+    expect(renderNotice(NOTICE_INFO.creado.defaultText, v)).toContain(
+      "🚚 Transportadora: Servientrega",
+    );
+    expect(renderNotice(NOTICE_INFO.retiro.defaultText, v)).toContain("💵 Valor a pagar: $27.99");
+  });
+
+  it("a domicilio: dirección y transportadora, sin ficha de agencia", () => {
+    const v = noticeVars(
+      order(
+        {
+          nombre: "Ana",
+          ciudad: "QUITO",
+          direccion: "Av. Amazonas 123",
+          referencia: "casa azul · Ubicación GPS: https://maps.google.com/?q=1,2",
+        },
+        { carrier: "URBANO" },
+      ),
+      ctx,
+    );
+    const out = renderNotice(NOTICE_INFO.creado.defaultText, v);
+    expect(out).toContain("🚚 Transportadora: Urbano");
+    expect(out).toContain("🏠 Te lo entregamos en: Av. Amazonas 123, casa azul, QUITO");
+    expect(out).not.toContain("🏢");
+    expect(out).not.toContain("Ubicación GPS");
   });
 });
 
