@@ -84,6 +84,7 @@ export type RiskRules = z.infer<typeof riskRulesSchema>;
  * último mensaje del cliente, una plantilla aprobada de WhatsApp.
  */
 export const NOTICE_KINDS = [
+  "creado",
   "guia",
   "transito",
   "retiro",
@@ -97,9 +98,16 @@ export const NOTICE_INFO: Record<
   NoticeKind,
   { label: string; when: string; stage: OrderStage; defaultText: string }
 > = {
+  creado: {
+    label: "Pedido creado",
+    when: "Apenas el pedido se sube a Dropi (por la IA, un asesor o automáticamente)",
+    stage: "por_confirmar",
+    defaultText:
+      "¡Hola {nombre}! ✅ Tu pedido de {producto} ya fue creado.\n📍 Entrega: {direccion}\n🚚 Transportadora: {transportadora}\n⏱️ Tiempo de entrega: de 2 a 3 días laborables.\n\nTe enviaremos la guía apenas se genere.",
+  },
   guia: {
     label: "Guía generada",
-    when: "Cuando Dropi genera la guía",
+    when: "Cuando Dropi genera la guía (si Dropi la entrega, se adjunta el PDF)",
     stage: "guia_generada",
     defaultText:
       "¡Hola {nombre}! 📦 Tu pedido de {producto} ya tiene guía: {guia} ({transportadora}).\nPuedes seguirlo aquí: {seguimiento}",
@@ -147,6 +155,7 @@ export const NOTICE_VARIABLES: { key: string; label: string }[] = [
   { key: "guia", label: "Número de guía" },
   { key: "seguimiento", label: "Enlace de seguimiento" },
   { key: "transportadora", label: "Transportadora" },
+  { key: "direccion", label: "Dirección de entrega (domicilio o agencia elegida)" },
   { key: "agencia", label: "Agencia u oficina" },
   { key: "direccion_agencia", label: "Dirección de la agencia" },
   { key: "horario", label: "Horario de la agencia" },
@@ -179,6 +188,12 @@ export const SUGGESTED_TEMPLATES: {
   body: string;
   examples: string[];
 }[] = [
+  {
+    kind: "creado",
+    name: "pedido_creado",
+    body: "Hola {{1}}, tu pedido de {{2}} fue creado con éxito. Llegará en 2 a 3 días laborables y te enviaremos la guía apenas se genere. ¡Gracias por tu compra!",
+    examples: ["Ana", "Mega Red"],
+  },
   {
     kind: "guia",
     name: "pedido_despachado",
@@ -267,6 +282,7 @@ export const orderNoticesSchema = z.preprocess(
   z.object({
     events: z
       .object({
+        creado: noticeEventSchema.default(OFF),
         guia: noticeEventSchema.default(OFF),
         transito: noticeEventSchema.default(OFF),
         retiro: noticeEventSchema.default(OFF),
@@ -275,6 +291,7 @@ export const orderNoticesSchema = z.preprocess(
         novedad: noticeEventSchema.default(OFF),
       })
       .default({
+        creado: OFF,
         guia: OFF,
         transito: OFF,
         retiro: OFF,

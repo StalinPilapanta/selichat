@@ -67,6 +67,12 @@ const STAGE_NOTICE: Partial<Record<OrderStage, NoticeKind>> = {
 
 const firstName = (n: string) => n.trim().split(/\s+/)[0] ?? "";
 
+/** «SERVIENTREGA» → «Servientrega» (Dropi guarda las transportadoras en mayúsculas). */
+const prettyCarrier = (c: string) =>
+  c && c === c.toUpperCase()
+    ? c.toLowerCase().replace(/(^|[\s-])\p{L}/gu, (m) => m.toUpperCase())
+    : c;
+
 /** Agencia registrada (NOMBRE---SECTOR---DIRECCIÓN) con su horario del directorio. */
 function agencyInfo(registro: string | undefined) {
   if (!registro) return null;
@@ -88,22 +94,33 @@ export function noticeVars(
   o: OrderRow,
   ctx: { nombre: string; tienda: string; trackingUrl: string },
 ): Record<string, string> {
-  const ag = agencyInfo(o.customer.agencia);
-  const carrier = o.carrier || (o.customer.agencia ? "Servientrega" : "");
+  const c = o.customer;
+  const ag = agencyInfo(c.agencia);
+  const carrier = prettyCarrier(o.carrier || (c.agencia ? "Servientrega" : ""));
   const guia = o.trackingCode ?? "";
+  const ciudad = (ag?.ciudad || c.ciudad || "").toString();
+  // Dirección elegida: la agencia de retiro o el domicilio con su referencia.
+  const direccion = ag
+    ? [`retiro en ${ag.nombre}`, ag.direccion, ciudad].filter(Boolean).join(", ")
+    : [c.direccion, c.referencia, ciudad].filter(Boolean).join(", ");
   return {
     nombre: ctx.nombre,
-    producto: o.items[0]?.name ?? "tu producto",
+    producto:
+      o.items
+        .map((i) => i.name)
+        .filter(Boolean)
+        .join(" + ") || "tu producto",
     guia,
     seguimiento:
       ctx.trackingUrl && guia ? ctx.trackingUrl.replaceAll("{guia}", encodeURIComponent(guia)) : "",
     transportadora: carrier,
+    direccion,
     agencia:
       ag?.nombre ?? (carrier ? `la oficina de ${carrier}` : "la oficina de la transportadora"),
     direccion_agencia: ag?.direccion ?? "",
     horario: ag?.horario ?? "",
     total: o.rateType === "CON RECAUDO" ? `$${Number(o.total).toFixed(2)}` : "",
-    ciudad: (ag?.ciudad || o.customer.ciudad || "").toString(),
+    ciudad,
     estado: (o.dropiStatus ?? "").toLowerCase(),
     tienda: ctx.tienda,
   };
@@ -171,6 +188,8 @@ async function send(
 ): Promise<boolean> {
   const ev = ctx.notices.events[kind];
   if (!ev.enabled) return false;
+  // Sin número de guía todavía: se espera (la tarea periódica lo reintenta cuando llegue).
+  if (kind === "guia" && !o.trackingCode) return false;
   const info = NOTICE_INFO[kind];
   const pre = await withTenant(deps.db, tenantId, async (tx) => {
     const [done] = await tx
@@ -241,7 +260,19 @@ async function send(
   let input: SendInput | null = null;
   if (windowOpen) {
     const body = renderNotice(ev.text.trim() || info.defaultText, vars);
-    if (body) input = { kind: "text", body };
+    // Guía con archivo de Dropi: se envía el PDF/imagen con el texto como leyenda.
+    if (body && kind === "guia" && o.guideUrl) {
+      const isPdf = !/\.(png|jpe?g|webp)(\?|$)/i.test(o.guideUrl);
+      input = isPdf
+        ? {
+            kind: "media",
+            mediaType: "document",
+            url: o.guideUrl,
+            caption: body,
+            filename: `guia-${vars.guia || "pedido"}.pdf`,
+          }
+        : { kind: "media", mediaType: "image", url: o.guideUrl, caption: body };
+    } else if (body) input = { kind: "text", body };
   } else if (ev.template) {
     // Plantilla sincronizada: tantas variables como pida; si no está, las 4 primeras.
     const n = pre.tpl ? templateVarCount(pre.tpl.components) : 4;
@@ -266,13 +297,20 @@ async function send(
     );
     return false;
   }
-  const toSend = input;
-  const msg = await withTenant(deps.db, tenantId, (tx) =>
-    sendToConversation(tx, deps.wa, convId, toSend, { kind: "sistema" }),
-  );
-  if (msg)
-    deps.bus.publish(tenantId, { type: "message", conversationId: convId, messageId: msg.id });
-  const ok = Boolean(msg) && msg?.status !== "fallido";
+  let toSend = input;
+  const deliver = async (i: SendInput) => {
+    const m = await withTenant(deps.db, tenantId, (tx) =>
+      sendToConversation(tx, deps.wa, convId, i, { kind: "sistema" }),
+    );
+    if (m) deps.bus.publish(tenantId, { type: "message", conversationId: convId, messageId: m.id });
+    return Boolean(m) && m?.status !== "fallido";
+  };
+  let ok = await deliver(toSend);
+  // El archivo de la guía no se pudo enviar (enlace vencido, etc.): al menos el texto.
+  if (!ok && toSend.kind === "media" && toSend.caption) {
+    toSend = { kind: "text", body: toSend.caption };
+    ok = await deliver(toSend);
+  }
   await withTenant(deps.db, tenantId, (tx) =>
     tx.insert(orderEvents).values({
       orderId: o.id,
@@ -323,6 +361,20 @@ export async function notifyStage(
   return o ? send(deps, tenantId, o, kind, ctx) : false;
 }
 
+/** Etapas en las que aún tiene sentido avisar que el pedido se creó. */
+const CREATED_STAGES: OrderStage[] = ["por_confirmar", "confirmado"];
+
+/** Pedido recién subido a Dropi: confirma al cliente producto, dirección, transportadora y plazo. */
+export async function notifyCreated(deps: NotifyDeps, tenantId: string, orderId: string) {
+  const ctx = await tenantCtx(deps, tenantId, new Date());
+  if (!ctx?.inHours) return false; // fuera de horario: lo envía la tarea periódica
+  const [o] = await withTenant(deps.db, tenantId, (tx) =>
+    tx.select().from(orders).where(eq(orders.id, orderId)),
+  );
+  if (!o?.dropiOrderId || !CREATED_STAGES.includes(o.stage as OrderStage)) return false;
+  return send(deps, tenantId, o, "creado", ctx);
+}
+
 /** Cuándo salió (o se intentó) por última vez un aviso del pedido. */
 async function lastNoticeAt(deps: NotifyDeps, tenantId: string, orderId: string, kind: NoticeKind) {
   const [e] = await withTenant(deps.db, tenantId, (tx) =>
@@ -346,7 +398,7 @@ export async function runOrderNotices(deps: NotifyDeps, now = new Date()) {
   for (const { tenantId } of tenants) {
     const ctx = await tenantCtx(deps, tenantId, now);
     if (!ctx?.inHours) continue;
-    const stages = Object.keys(STAGE_NOTICE) as OrderStage[];
+    const stages = [...(Object.keys(STAGE_NOTICE) as OrderStage[]), ...CREATED_STAGES];
     const list = await withTenant(deps.db, tenantId, (tx) =>
       tx
         .select()
@@ -356,6 +408,13 @@ export async function runOrderNotices(deps: NotifyDeps, now = new Date()) {
         .limit(300),
     );
     for (const o of list) {
+      // «Pedido creado» pendiente (subido fuera de horario o cuando falló el envío al momento).
+      if (CREATED_STAGES.includes(o.stage as OrderStage)) {
+        const age = o.uploadedAt ? now.getTime() - o.uploadedAt.getTime() : Infinity;
+        if (o.dropiOrderId && age <= RECENT_MS && (await send(deps, tenantId, o, "creado", ctx)))
+          sent++;
+        continue;
+      }
       const kind = STAGE_NOTICE[o.stage as OrderStage];
       if (!kind) continue;
       const since = await stageSince(deps, tenantId, o);

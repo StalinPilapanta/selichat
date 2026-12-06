@@ -10,7 +10,7 @@ import {
 } from "@chatea/shared";
 import { MockLanguageModelV4 } from "ai/test";
 import type { FastifyInstance } from "fastify";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { runAgentTurn } from "./agent/engine.js";
 import type { AgentScheduler } from "./agent/scheduler.js";
 import {
@@ -442,6 +442,16 @@ describe("pedidos: reglas", () => {
     expect(
       parseDropiWebhook({ objects: { order_id: "9", estado: "EN REPARTO", guia: "G1" } }),
     ).toMatchObject({ dropiOrderId: "9", status: "EN REPARTO", trackingCode: "G1" });
+    // PDF de la guía: solo enlaces https (ni rutas sueltas ni http).
+    expect(
+      parseDropiWebhook({
+        id: 7,
+        status: "GUIA_GENERADA",
+        guia_urlS3: "https://s3.example/guias/1800.pdf",
+      }).guideUrl,
+    ).toBe("https://s3.example/guias/1800.pdf");
+    expect(parseDropiWebhook({ id: 7, guia_urlS3: "guias/1800.pdf" }).guideUrl).toBe("");
+    expect(parseDropiWebhook({ id: 7, sticker: "http://x/1800.pdf" }).guideUrl).toBe("");
   });
 
   it("regla de riesgo solo con historial suficiente", () => {
@@ -760,7 +770,7 @@ describe.skipIf(!hasDb)("pedidos y Dropi (IA confirma → Dropi → webhook)", (
         const st = mcp.status[String(a.id)] ?? "PENDIENTE";
         return reply(
           toon(
-            `order_id: "${a.id}"\nstatus: ${st}\ncustomer:\n  name: Ana\ntotal: 49.99\ntracking_code: "${st === "GUIA_GENERADA" ? "1800" : ""}"`,
+            `order_id: "${a.id}"\nstatus: ${st}\ncustomer:\n  name: Ana\ntotal: 49.99\ntracking_code: "${st === "GUIA_GENERADA" ? "1800" : ""}"${st === "GUIA_GENERADA" ? '\nguia_urlS3: "https://cdn.dropi.test/guias/1800.pdf"' : ""}`,
           ),
         );
       }
@@ -1497,9 +1507,18 @@ describe.skipIf(!hasDb)("pedidos y Dropi (IA confirma → Dropi → webhook)", (
     expect(JSON.stringify(info)).not.toContain(`at-${run}`);
 
     // Guardar opciones sin token mantiene la conexión por cuenta.
+    // Avisos «Pedido creado» y «Guía generada» activos.
+    const on = { enabled: true, text: "", template: "" };
     const keep = await h.call(o.cookie, "PUT", "/api/integrations/dropi", {
       country: "EC",
-      options: { ...info.options, rateType: "CON RECAUDO" },
+      options: {
+        ...info.options,
+        rateType: "CON RECAUDO",
+        notices: {
+          ...info.options.notices,
+          events: { ...info.options.notices.events, creado: on, guia: on },
+        },
+      },
     });
     expect(keep.statusCode, keep.body).toBe(200);
     expect((await h.call(o.cookie, "GET", "/api/integrations/dropi")).json().mode).toBe("mcp");
@@ -1554,6 +1573,24 @@ describe.skipIf(!hasDb)("pedidos y Dropi (IA confirma → Dropi → webhook)", (
     });
     expect(order.shippingCost).toBe("4.25");
 
+    // Subido a Dropi: al cliente le llega «Pedido creado» con producto, dirección,
+    // transportadora y plazo (una sola vez, aunque la tarea periódica pase después).
+    const convMessages = async () =>
+      JSON.stringify(
+        (
+          await h.call(o.cookie, "GET", `/api/conversations/${order.conversationId}/messages`)
+        ).json(),
+      );
+    await vi.waitFor(async () => expect(await convMessages()).toContain("ya fue creado"), {
+      timeout: 5000,
+    });
+    const created = await convMessages();
+    expect(created).toContain("Mega Red");
+    expect(created).toContain("2 a 3 días laborables");
+    expect(created).toContain("Transportadora:");
+    expect(created).toContain("Entrega:");
+    expect(created).not.toMatch(/\{(direccion|transportadora|producto)\}/);
+
     // El acceso vence: se renueva solo, se guarda y se sigue usando.
     mcp.valid.delete(`at-${run}-1`);
     const fpUrl = `/api/conversations/${order.conversationId}/fingerprint`;
@@ -1578,6 +1615,20 @@ describe.skipIf(!hasDb)("pedidos y Dropi (IA confirma → Dropi → webhook)", (
     await dropiSync?.();
     detail = (await h.call(o.cookie, "GET", `/api/orders/${order.id}`)).json();
     expect(dropiEvents()).toBe(1);
+    // Aviso de guía con el PDF de Dropi adjunto (una sola vez), y el de creado no se repite.
+    expect(
+      detail.events.filter((e: { message: string }) =>
+        e.message.startsWith("Aviso «Guía generada»"),
+      ),
+    ).toHaveLength(1);
+    expect(
+      detail.events.filter((e: { message: string }) =>
+        e.message.startsWith("Aviso «Pedido creado»"),
+      ),
+    ).toHaveLength(1);
+    const withGuide = await convMessages();
+    expect(withGuide).toContain("https://cdn.dropi.test/guias/1800.pdf");
+    expect(withGuide).toContain("ya tiene guía: 1800");
 
     // Llega a la agencia: con el aviso activado se le escribe al cliente una sola vez.
     const opts = (await h.call(o.cookie, "GET", "/api/integrations/dropi")).json().options;

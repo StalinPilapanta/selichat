@@ -28,6 +28,7 @@ import {
   DropiError,
   type DropiFingerprint,
   type DropiOrderSummary,
+  guideUrlFrom,
 } from "../dropi/client.js";
 import { DropiMcpClient, type McpTokens } from "../dropi/mcp.js";
 import { type FullProduct, loadProduct } from "../services/catalog.js";
@@ -53,6 +54,8 @@ export interface DropiDeps {
   encryptionKey: string;
   /** fetch hacia Dropi (inyectable en pruebas). */
   fetchImpl?: typeof fetch;
+  /** Se llama cuando un pedido queda subido a Dropi (aviso «Pedido creado» al cliente). */
+  onUploaded?: (tenantId: string, orderId: string) => Promise<unknown>;
 }
 
 /** token = API de integraciones (token pegado); mcp = cuenta Dropi autorizada por OAuth. */
@@ -1215,6 +1218,8 @@ async function doUpload(
           })
           .where(eq(conversations.id, order.conversationId));
     });
+    // Aviso al cliente: no bloquea ni hace fallar la subida.
+    void deps.onUploaded?.(tenantId, orderId).catch(() => null);
     return { status: "subido", dropiOrderId: created.id };
   } catch (e) {
     if (e instanceof DropiError) return fail(e.message);
@@ -1252,6 +1257,7 @@ export function parseDropiWebhook(body: unknown) {
         "shipping_company",
       ]),
     ),
+    guideUrl: guideUrlFrom(src),
   };
 }
 
@@ -1278,7 +1284,13 @@ const RELINK_MS = 7 * 86400_000;
 export async function applyDropiStatus(
   db: Database,
   tenantId: string,
-  ev: { dropiOrderId: string; status: string; trackingCode: string; carrier: string },
+  ev: {
+    dropiOrderId: string;
+    status: string;
+    trackingCode: string;
+    carrier: string;
+    guideUrl?: string;
+  },
   payload?: Record<string, unknown>,
   opts: { onlyChanges?: boolean } = {},
 ) {
@@ -1289,7 +1301,8 @@ export async function applyDropiStatus(
     const changed =
       (ev.status && ev.status !== order.dropiStatus) ||
       (ev.trackingCode && ev.trackingCode !== order.trackingCode) ||
-      (ev.carrier && ev.carrier !== order.carrier);
+      (ev.carrier && ev.carrier !== order.carrier) ||
+      (ev.guideUrl && ev.guideUrl !== order.guideUrl);
     if (opts.onlyChanges && !changed)
       return {
         matched: true as const,
@@ -1305,6 +1318,7 @@ export async function applyDropiStatus(
         ...(stage ? { stage } : {}),
         ...(ev.trackingCode ? { trackingCode: ev.trackingCode } : {}),
         ...(ev.carrier ? { carrier: ev.carrier } : {}),
+        ...(ev.guideUrl ? { guideUrl: ev.guideUrl } : {}),
       })
       .where(eq(orders.id, order.id));
     // El lead sigue al pedido: en agencia, entregado (cerrado), devuelto (perdido).

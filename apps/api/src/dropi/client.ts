@@ -40,6 +40,33 @@ export interface DropiOrderStatus {
   status: string;
   trackingCode: string;
   carrier: string;
+  /** PDF/imagen de la guía, si Dropi la entrega (https). */
+  guideUrl?: string;
+}
+
+/** Campos donde Dropi (o la transportadora) puede traer el archivo de la guía. */
+const GUIDE_URL_KEYS = [
+  "guia_urlS3",
+  "guide_url",
+  "guide_pdf",
+  "guia_url",
+  "url_guia",
+  "pdf_guia",
+  "guia_pdf",
+  "shipping_guide_url",
+  "label_url",
+  "sticker",
+];
+
+/** URL https del archivo de la guía en un pedido de Dropi ("" si no hay). */
+export function guideUrlFrom(o: unknown): string {
+  if (!o || typeof o !== "object") return "";
+  const rec = o as Record<string, unknown>;
+  for (const k of GUIDE_URL_KEYS) {
+    const v = rec[k];
+    if (typeof v === "string" && /^https:\/\/\S+$/i.test(v.trim())) return v.trim();
+  }
+  return "";
 }
 /** Huella digital global de Dropi (solo por MCP). */
 export interface DropiFingerprint {

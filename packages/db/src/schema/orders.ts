@@ -96,6 +96,8 @@ export const orders = pgTable(
     dropiStatus: text("dropi_status"),
     carrier: text("carrier"),
     trackingCode: text("tracking_code"),
+    /** URL del PDF/imagen de la guía cuando Dropi la entrega (se adjunta al aviso de guía). */
+    guideUrl: text("guide_url"),
     uploadError: text("upload_error"),
     uploadAttempts: integer("upload_attempts").notNull().default(0),
     uploadedAt: timestamp("uploaded_at", { withTimezone: true }),

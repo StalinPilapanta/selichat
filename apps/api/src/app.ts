@@ -16,7 +16,7 @@ import { Geocoder } from "./carriers/agencias-geo.js";
 import type { Env } from "./env.js";
 import { createMailer } from "./mailer.js";
 import { runMetaConversions } from "./meta/conversions.js";
-import { notifyStage, runOrderNotices } from "./orders/notify.js";
+import { notifyCreated, notifyStage, runOrderNotices } from "./orders/notify.js";
 import { type OnStage, syncDropiStatuses } from "./orders/service.js";
 import { RealtimeBus } from "./realtime.js";
 import { adminRoutes } from "./routes/admin.js";
@@ -96,7 +96,7 @@ export async function buildApp(env: Env, deps: AppDeps = {}) {
     graphVersion: env.WHATSAPP_GRAPH_VERSION,
     fetchImpl: deps.metaFetch,
   };
-  const dropi = { encryptionKey: env.ENCRYPTION_KEY, fetchImpl: deps.dropiFetch };
+  const dropiBase = { encryptionKey: env.ENCRYPTION_KEY, fetchImpl: deps.dropiFetch };
   // Referencias del cliente → agencia más cercana (OpenStreetMap, 1 petición por segundo).
   const geocoder = env.NODE_ENV === "test" && !deps.geoFetch ? null : new Geocoder(deps.geoFetch);
   const agencies = env.SERVIENTREGA_URL
@@ -108,11 +108,19 @@ export async function buildApp(env: Env, deps: AppDeps = {}) {
       }
     : undefined;
   // Agente logístico: avisos al cliente según el estado del pedido.
-  const notifyDeps = { db, ...dropi, wa, bus, respectHours: env.NODE_ENV !== "test" };
+  const notifyDeps = { db, ...dropiBase, wa, bus, respectHours: env.NODE_ENV !== "test" };
   const onStage: OnStage = (tenantId, orderId, stage) =>
     notifyStage(notifyDeps, tenantId, orderId, stage).catch((err) =>
       app.log.error({ err, orderId }, "falló el aviso del pedido"),
     );
+  // Al subir un pedido a Dropi (IA, asesor o automático): aviso «Pedido creado» al cliente.
+  const dropi = {
+    ...dropiBase,
+    onUploaded: (tenantId: string, orderId: string) =>
+      notifyCreated(notifyDeps, tenantId, orderId).catch((err) =>
+        app.log.error({ err, orderId }, "falló el aviso de pedido creado"),
+      ),
+  };
   const dropiPass = async () => {
     const { updated } = await syncDropiStatuses({ db, ...dropi }, 40, onStage);
     const { sent } = await runOrderNotices(notifyDeps);
@@ -226,7 +234,8 @@ export async function buildApp(env: Env, deps: AppDeps = {}) {
     auth,
     db,
     resolveModel,
-    sim: { dropi, agencies },
+    // El simulador no escribe al cliente: sin aviso de pedido creado.
+    sim: { dropi: dropiBase, agencies },
   });
 
   app.addHook("onClose", async () => {

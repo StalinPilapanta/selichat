@@ -23,6 +23,7 @@ import {
   type DropiOrderSummary,
   type DropiProductInfo,
   type DropiQuote,
+  guideUrlFrom,
 } from "./client.js";
 
 export const DROPI_MCP = {
@@ -662,6 +663,7 @@ export class DropiMcpClient implements DropiApi {
       status: str(o.status),
       trackingCode: str(o.tracking_code),
       carrier: str(o.shipping_company ?? o.carrier),
+      guideUrl: guideUrlFrom(o),
     };
   }
 
