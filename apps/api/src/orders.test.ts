@@ -1575,6 +1575,36 @@ describe.skipIf(!hasDb)("pedidos y Dropi (IA confirma → Dropi → webhook)", (
     });
     expect(order.shippingCost).toBe("4.25");
 
+    // Selector de transportadora (como en Dropi): precios por transportadora, la más barata
+    // recomendada y el resumen con el costo de proveedor para calcular la ganancia.
+    const q = await h.call(o.cookie, "POST", "/api/orders/quote", {
+      customer: {
+        nombre: "Ana",
+        apellido: "Pérez",
+        telefono: "0991112233",
+        provincia: "PICHINCHA",
+        ciudad: "QUITO",
+        direccion: "Av. Amazonas 123",
+      },
+      items: [{ productId: prod.json().id, quantity: 2 }],
+      rateType: "CON RECAUDO",
+    });
+    expect(q.statusCode, q.body).toBe(200);
+    expect(q.json()).toMatchObject({
+      available: true,
+      recommended: "SERVIENTREGA",
+      options: [
+        { carrier: "SERVIENTREGA", cost: 4.25 },
+        { carrier: "LAARCOURIER", cost: null, error: "Sin cobertura" },
+      ],
+      summary: {
+        lines: [{ name: "Mega Red", quantity: 2, total: 49.99 }],
+        total: 49.99,
+        supplierCost: 21,
+        warnings: [],
+      },
+    });
+
     // Subido a Dropi: al cliente le llega «Pedido creado» con producto, dirección,
     // transportadora y plazo (una sola vez, aunque la tarea periódica pase después).
     const convMessages = async () =>

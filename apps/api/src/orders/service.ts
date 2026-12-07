@@ -728,6 +728,19 @@ export interface ShippingQuote {
   options: { carrier: string; cost: number | null; error: string; excluded: boolean }[];
   /** La que se usaría si no eligen otra. */
   recommended: string | null;
+  /** Resumen de la orden (como en Dropi): productos, total y costo de proveedor. */
+  summary: QuoteSummary;
+}
+
+export interface QuoteSummary {
+  lines: { name: string; quantity: number; total: number }[];
+  /** Lo que paga el cliente (el total del pedido). */
+  total: number;
+  currency: string;
+  /** Costo de proveedor en Dropi de todo el pedido (null si Dropi no lo dio). */
+  supplierCost: number | null;
+  /** Avisos antes de subir (sin stock, precio bajo el costo). */
+  warnings: string[];
 }
 
 /** Cotiza el envío de un pedido manual (antes de crearlo o de subirlo). */
@@ -737,7 +750,30 @@ export async function quoteManual(
   input: ManualOrderInput,
 ): Promise<ShippingQuote> {
   const agencia = Boolean(input.customer.agencia?.trim());
-  const empty = { agencia, options: [], recommended: agencia ? "SERVIENTREGA" : null };
+  const priced = await withTenant(deps.db, tenantId, async (tx) => {
+    const [settings] = await tx.select().from(tenantSettings);
+    return priceManual(tx, input, settings?.currency || "USD");
+  });
+  const { lines } = priced;
+  const round = (n: number) => Math.round(n * 100) / 100;
+  const summaryLines = lines.map((l) => ({
+    name: l.variant ? `${l.name} (${l.variant})` : l.name,
+    quantity: l.quantity,
+    total: round(Number(l.unitPrice) * l.quantity),
+  }));
+  // El precio unitario va redondeado (oferta 2 × 24,995 = 49,99): la diferencia de centavos
+  // va a la última línea para que el resumen sume lo que se cobra.
+  const last = summaryLines.at(-1);
+  const diff = round(priced.total - summaryLines.reduce((s, l) => s + l.total, 0));
+  if (last && Math.abs(diff) < 1) last.total = round(last.total + diff);
+  const summary: QuoteSummary = {
+    lines: summaryLines,
+    total: round(priced.total),
+    currency: priced.currency,
+    supplierCost: null,
+    warnings: [],
+  };
+  const empty = { agencia, options: [], recommended: agencia ? "SERVIENTREGA" : null, summary };
   const dropi = await loadDropi(deps, tenantId);
   const quote = dropi?.client.quote?.bind(dropi.client);
   if (!dropi || !quote)
@@ -747,12 +783,32 @@ export async function quoteManual(
       message: "Para cotizar, conecta Dropi con tu cuenta (Integraciones → Dropi).",
     };
   const { client, config } = dropi;
-  const lines = await withTenant(deps.db, tenantId, async (tx) => {
-    const [settings] = await tx.select().from(tenantSettings);
-    return (await priceManual(tx, input, settings?.currency || "USD")).lines;
-  });
   const sinId = lines.find((l) => !l.dropiProductId);
   if (sinId) return { ...empty, available: true, message: `«${sinId.name}» no tiene ID de Dropi.` };
+  // Costo de proveedor y stock de cada línea que se sube a Dropi (en paralelo con la cotización).
+  const products = dropiProducts(lines);
+  const names = lines.flatMap((i) => [
+    i.name,
+    ...(i.dropiExtras ?? []).map((e) => `${i.name} (adicional #${e.dropiProductId})`),
+  ]);
+  const supplier = (async () => {
+    if (!client.productInfo) return;
+    let cost = 0;
+    let known = true;
+    for (const [k, p] of products.entries()) {
+      const info = await client.productInfo(p.id, names[k] ?? `#${p.id}`).catch(() => null);
+      if (info?.cost == null) known = false;
+      else cost += info.cost * p.quantity;
+      const name = info?.name || names[k] || `#${p.id}`;
+      if (info?.stock != null && info.stock < p.quantity)
+        summary.warnings.push(`Sin stock en Dropi: «${name}» tiene ${info.stock}.`);
+      if (info?.cost != null && p.price < info.cost)
+        summary.warnings.push(
+          `«${name}» se vende a $${p.price.toFixed(2)} c/u, bajo su costo de proveedor ($${info.cost.toFixed(2)}).`,
+        );
+    }
+    summary.supplierCost = known ? Math.round(cost * 100) / 100 : null;
+  })();
   const place = await resolvePlace(
     client,
     input.rateType,
@@ -766,18 +822,21 @@ export async function quoteManual(
       available: true,
       message: place.ok ? "Ciudad sin código en Dropi." : place.reason,
     };
-  const q = await quote({
-    cityId: place.cityId,
-    zipCode: place.zipCode || null,
-    daneCode: place.daneCode || undefined,
-    cashOnDelivery: input.rateType === "CON RECAUDO",
-    products: dropiProducts(lines).map((x) => ({
-      id: x.id,
-      quantity: x.quantity,
-      price: x.price,
-      variationId: x.variation_id,
-    })),
-  });
+  const [q] = await Promise.all([
+    quote({
+      cityId: place.cityId,
+      zipCode: place.zipCode || null,
+      daneCode: place.daneCode || undefined,
+      cashOnDelivery: input.rateType === "CON RECAUDO",
+      products: products.map((x) => ({
+        id: x.id,
+        quantity: x.quantity,
+        price: x.price,
+        variationId: x.variation_id,
+      })),
+    }),
+    supplier.catch(() => null),
+  ]);
   const excluded = config.options.excludedCarriers.map((x) => x.toUpperCase());
   const options = q.options
     .map((o) => ({
@@ -791,7 +850,7 @@ export async function quoteManual(
   const recommended = agencia
     ? "SERVIENTREGA"
     : (options.find((o) => o.cost != null && !o.excluded)?.carrier ?? null);
-  return { available: true, agencia, options, recommended };
+  return { available: true, agencia, options, recommended, summary };
 }
 
 /** Líneas con el precio del catálogo (ofertas, variantes) y el total cobrado. */

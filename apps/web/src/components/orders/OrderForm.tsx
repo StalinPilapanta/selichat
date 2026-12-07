@@ -6,6 +6,7 @@ import { useEffect, useState } from "react";
 import { type FingerprintData, FingerprintView } from "@/components/Fingerprint";
 import { ErrorText } from "@/components/ui";
 import { api, errorMessage } from "@/lib/api";
+import { CarrierSelector } from "./CarrierSelector";
 
 type ProductRow = { id: string; name: string; price: string; currency: string; status: string };
 type ProductDetail = ProductRow & {
@@ -191,153 +192,6 @@ function AgencyPicker({
           <li className="p-2 text-sm text-zinc-500">Ninguna agencia coincide.</li>
         )}
       </ul>
-    </div>
-  );
-}
-
-type QuoteResult = {
-  available: boolean;
-  message?: string;
-  agencia: boolean;
-  options: { carrier: string; cost: number | null; error: string; excluded: boolean }[];
-  recommended: string | null;
-};
-
-/**
- * Cotización del envío en Dropi: cada transportadora con su costo (o el motivo si no puede).
- * A domicilio se puede elegir; sin elegir, al subir se usa la más barata. Agencia = Servientrega.
- */
-function ShippingQuote({
-  ready,
-  agencia,
-  carrier,
-  onCarrier,
-  body,
-  stamp,
-}: {
-  ready: boolean;
-  agencia: boolean;
-  carrier: string | null;
-  onCarrier: (c: string | null) => void;
-  body: () => object;
-  stamp: string;
-}) {
-  const [quote, setQuote] = useState<QuoteResult | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  useEffect(() => {
-    void stamp;
-    setQuote(null);
-    setError("");
-  }, [stamp]);
-  async function run() {
-    setBusy(true);
-    setError("");
-    try {
-      setQuote(await api<QuoteResult>("/api/orders/quote", { method: "POST", body: body() }));
-    } catch (e) {
-      setError(errorMessage(e));
-    } finally {
-      setBusy(false);
-    }
-  }
-  const money = (n: number | null) => (n == null ? "—" : `$${n.toFixed(2)}`);
-  return (
-    <div className="space-y-2 rounded-lg border border-zinc-200 p-3 dark:border-zinc-800">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="text-sm">
-          <span className="font-medium">Transportadora: </span>
-          {agencia
-            ? "Servientrega (retiro en agencia)"
-            : carrier
-              ? carrier
-              : "la más barata al subir"}
-          {!agencia && carrier && (
-            <button
-              type="button"
-              className="ml-2 text-xs underline"
-              onClick={() => onCarrier(null)}
-            >
-              usar la más barata
-            </button>
-          )}
-        </div>
-        <button
-          type="button"
-          className="btn-secondary btn-sm"
-          disabled={!ready || busy}
-          title={ready ? undefined : "Completa ciudad, entrega y productos para cotizar"}
-          onClick={run}
-        >
-          {busy ? "Cotizando…" : quote ? "Volver a cotizar" : "Cotizar envío"}
-        </button>
-      </div>
-      {quote && !quote.available && <p className="text-xs text-amber-700">{quote.message}</p>}
-      {quote?.available && quote.message && <p className="text-xs text-red-600">{quote.message}</p>}
-      {quote?.available && quote.options.length > 0 && (
-        <ul className="divide-y divide-zinc-100 text-sm dark:divide-zinc-800">
-          {quote.options.map((o) => {
-            const selectable = !agencia && o.cost != null;
-            const chosen = agencia
-              ? o.carrier.includes("SERVIENTREGA")
-              : (carrier ?? quote.recommended) === o.carrier;
-            return (
-              <li key={o.carrier}>
-                {agencia ? (
-                  <div className="flex items-center gap-2 py-1.5">
-                    <span className="flex-1">
-                      {o.carrier}
-                      {o.carrier === quote.recommended && (
-                        <span className="ml-1 text-xs text-emerald-600">
-                          {agencia ? "" : "· más barata"}
-                        </span>
-                      )}
-                      {o.excluded && (
-                        <span className="ml-1 text-xs text-zinc-400">
-                          · desmarcada en Integraciones
-                        </span>
-                      )}
-                      {o.error && <span className="block text-xs text-red-600">{o.error}</span>}
-                    </span>
-                    <span className="tabular-nums">{money(o.cost)}</span>
-                  </div>
-                ) : (
-                  <label
-                    className={`flex items-center gap-2 py-1.5 ${selectable ? "cursor-pointer" : "opacity-70"}`}
-                  >
-                    <input
-                      type="radio"
-                      name="carrier"
-                      disabled={!selectable}
-                      checked={chosen}
-                      onChange={() => onCarrier(o.carrier)}
-                    />
-                    <span className="flex-1">
-                      {o.carrier}
-                      {o.carrier === quote.recommended && (
-                        <span className="ml-1 text-xs text-emerald-600">
-                          {agencia ? "" : "· más barata"}
-                        </span>
-                      )}
-                      {o.excluded && (
-                        <span className="ml-1 text-xs text-zinc-400">
-                          · desmarcada en Integraciones
-                        </span>
-                      )}
-                      {o.error && <span className="block text-xs text-red-600">{o.error}</span>}
-                    </span>
-                    <span className="tabular-nums">{money(o.cost)}</span>
-                  </label>
-                )}
-              </li>
-            );
-          })}
-        </ul>
-      )}
-      {quote?.available && !quote.message && quote.options.length === 0 && (
-        <p className="text-xs text-zinc-500">Dropi no devolvió transportadoras para este envío.</p>
-      )}
-      <ErrorText>{error}</ErrorText>
     </div>
   );
 }
@@ -685,7 +539,7 @@ export function OrderFormPanel({
       <form
         onSubmit={save}
         noValidate
-        className="relative h-full w-full max-w-md space-y-4 overflow-y-auto bg-white p-5 shadow-xl dark:bg-zinc-950"
+        className="relative h-full w-full max-w-3xl space-y-4 overflow-y-auto bg-white p-5 shadow-xl dark:bg-zinc-950"
       >
         <div className="flex items-start justify-between">
           <div>
@@ -940,7 +794,7 @@ export function OrderFormPanel({
         </section>
 
         <section className="space-y-2">
-          <div className="grid grid-cols-2 gap-2">
+          <div className="grid gap-2">
             <label className="block">
               <span className="label">Total a cobrar</span>
               <input
@@ -967,19 +821,8 @@ export function OrderFormPanel({
                 )}
               </span>
             </label>
-            <label className="block">
-              <span className="label">Cobro</span>
-              <select
-                className="input"
-                value={rateType}
-                onChange={(e) => setRateType(e.target.value)}
-              >
-                <option value="CON RECAUDO">Contra entrega</option>
-                <option value="SIN RECAUDO">Ya pagado</option>
-              </select>
-            </label>
           </div>
-          <ShippingQuote
+          <CarrierSelector
             ready={
               lines.length > 0 &&
               customer.ciudad.trim().length >= 2 &&
@@ -988,6 +831,8 @@ export function OrderFormPanel({
             agencia={delivery === "agencia"}
             carrier={carrier}
             onCarrier={setCarrier}
+            rateType={rateType}
+            onRateType={setRateType}
             body={payload}
             // Cambia lo que se cotiza: la cotización anterior ya no vale.
             stamp={JSON.stringify([

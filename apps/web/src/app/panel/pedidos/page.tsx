@@ -6,7 +6,7 @@ import {
   ORDER_STAGES,
   type OrderStage,
 } from "@chatea/shared";
-import { KanbanSquare, List, Package, Plus, Upload, X } from "lucide-react";
+import { KanbanSquare, List, MessageCircle, Package, Plus, Upload, X } from "lucide-react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useCallback, useEffect, useState } from "react";
@@ -111,32 +111,49 @@ function DaysInAgency({ since }: { since?: string | null }) {
   );
 }
 
+/** Enlace directo a la conversación de WhatsApp del pedido (como en Leads). */
+function ChatLink({ id, className = "" }: { id: string; className?: string }) {
+  return (
+    <Link
+      href={`/panel/inbox?c=${id}`}
+      onClick={(e) => e.stopPropagation()}
+      className={`inline-flex items-center gap-1 whitespace-nowrap text-xs font-medium text-brand-700 hover:underline dark:text-brand-400 ${className}`}
+    >
+      <MessageCircle className="size-3.5" />
+      Ir a la conversación
+    </Link>
+  );
+}
+
 function Card({ o, onOpen }: { o: Order; onOpen: () => void }) {
   return (
-    <button
-      type="button"
-      onClick={onOpen}
-      className="w-full rounded-lg border border-zinc-200 bg-white p-3 text-left text-sm hover:border-brand-400 dark:border-zinc-800 dark:bg-zinc-900"
-    >
-      <div className="flex items-center justify-between gap-2">
-        <span className="truncate font-medium">{fullName(o.customer)}</span>
-        <span className="shrink-0 text-xs">{money(o)}</span>
-      </div>
-      <div className="mt-0.5 truncate text-xs text-zinc-500">
-        {o.items.map((i) => `${i.quantity}× ${i.name}`).join(", ")} · {o.customer.ciudad || "—"}
-        {o.customer.telefono && ` · ${displayPhone(o.customer.telefono, o.contactPhone)}`}
-      </div>
-      <div className="mt-2 flex flex-wrap items-center gap-1">
-        <StageBadge stage={o.stage} />
-        {o.dropiOrderId && <span className="text-[11px] text-zinc-500">#{o.dropiOrderId}</span>}
-        {o.stage === "en_oficina" && <DaysInAgency since={o.stageSince} />}
-      </div>
-      {o.uploadError && (
-        <p className="mt-1 line-clamp-2 text-[11px] text-red-600 dark:text-red-400">
-          {o.uploadError}
-        </p>
+    <div className="overflow-hidden rounded-lg border border-zinc-200 bg-white text-sm hover:border-brand-400 dark:border-zinc-800 dark:bg-zinc-900">
+      <button type="button" onClick={onOpen} className="w-full p-3 text-left">
+        <div className="flex items-center justify-between gap-2">
+          <span className="truncate font-medium">{fullName(o.customer)}</span>
+          <span className="shrink-0 text-xs">{money(o)}</span>
+        </div>
+        <div className="mt-0.5 truncate text-xs text-zinc-500">
+          {o.items.map((i) => `${i.quantity}× ${i.name}`).join(", ")} · {o.customer.ciudad || "—"}
+          {o.customer.telefono && ` · ${displayPhone(o.customer.telefono, o.contactPhone)}`}
+        </div>
+        <div className="mt-2 flex flex-wrap items-center gap-1">
+          <StageBadge stage={o.stage} />
+          {o.dropiOrderId && <span className="text-[11px] text-zinc-500">#{o.dropiOrderId}</span>}
+          {o.stage === "en_oficina" && <DaysInAgency since={o.stageSince} />}
+        </div>
+        {o.uploadError && (
+          <p className="mt-1 line-clamp-2 text-[11px] text-red-600 dark:text-red-400">
+            {o.uploadError}
+          </p>
+        )}
+      </button>
+      {o.conversationId && (
+        <div className="border-t border-zinc-100 px-3 py-1.5 dark:border-zinc-800">
+          <ChatLink id={o.conversationId} />
+        </div>
       )}
-    </button>
+    </div>
   );
 }
 
@@ -674,6 +691,7 @@ function OrdersList({
                         {displayPhone(o.customer.telefono, o.contactPhone)}
                       </div>
                     )}
+                    {o.conversationId && <ChatLink id={o.conversationId} className="mt-0.5" />}
                   </td>
                   <td className="px-3 py-2">{o.customer.ciudad || "—"}</td>
                   <td className="max-w-64 px-3 py-2">
