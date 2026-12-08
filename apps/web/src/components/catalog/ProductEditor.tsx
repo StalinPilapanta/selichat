@@ -778,12 +778,12 @@ export function ProductEditor({
                       onChange={(e) => s({ label: e.target.value })}
                     />
                   </Field>
-                  <Field label="ID en Dropi">
+                  <Field label="ID del combo en Dropi">
                     <input
                       className="input"
                       inputMode="numeric"
-                      placeholder="El del producto"
-                      title="Si este combo es un producto propio en Dropi, pon su ID: se sube como 1 unidad al precio total."
+                      placeholder="Vacío = el del producto"
+                      title="Solo si el combo es OTRO producto en Dropi (un paquete armado por el proveedor): se sube como 1 unidad al precio total. Déjalo vacío para subir la cantidad de la oferta del producto. Los obsequios van en «Productos adicionales»."
                       value={o.dropiProductId ?? ""}
                       onChange={(e) => s({ dropiProductId: e.target.value.trim() || null })}
                     />

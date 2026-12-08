@@ -538,12 +538,17 @@ export function priceLine(product: FullProduct, quantity: number, variantName?: 
  */
 export function quantityFor(product: FullProduct, text: string | undefined) {
   const q = parseQuantity(text);
-  if (product.offers.some((o) => o.quantity === q)) return q;
   const nums = [...(text ?? "").matchAll(/\d+(?:[.,]\d+)?/g)].map((m) =>
     Number(m[0].replace(",", ".")),
   );
-  const byPrice = product.offers.find((o) => nums.includes(Number(o.totalPrice)));
-  return byPrice?.quantity ?? q;
+  // Si nombra el precio de una oferta («1 promo 2x39», «la de 39»), gana esa oferta aunque
+  // el primer número coincida con otra (antes «1 promo 2x39» subía 1 unidad).
+  const byPrice =
+    product.offers.find((o) => o.quantity > 1 && nums.includes(Number(o.totalPrice))) ??
+    product.offers.find((o) => nums.includes(Number(o.totalPrice)));
+  if (byPrice && (byPrice.quantity > 1 || !product.offers.some((o) => o.quantity === q)))
+    return byPrice.quantity;
+  return q;
 }
 
 /**
@@ -563,7 +568,10 @@ export function orderLine(
   const { variant, offer } = priced;
   const fee = home ? Number(offer?.homeDeliveryFee ?? 0) : 0;
   const total = priced.total + Math.max(fee, 0);
-  const comboId = offer?.dropiProductId?.trim();
+  // Si en la oferta pusieron el mismo ID del producto, no es un combo propio: se sube la
+  // cantidad real (antes subía 1 unidad aunque el cliente llevara 2).
+  const offerId = offer?.dropiProductId?.trim();
+  const comboId = offerId && offerId !== product.dropiProductId?.trim() ? offerId : undefined;
   // Oferta compuesta: los adicionales se declaran a su precio y la línea principal se
   // lleva el resto, para que en Dropi el pedido sume lo mismo que paga el cliente.
   const extras = (offer?.dropiExtras ?? []).filter((e) => e.dropiProductId?.trim());

@@ -149,6 +149,36 @@ describe("ofertas compuestas (varios productos de Dropi)", () => {
     expect(products.reduce((s, p) => s + p.price * p.quantity, 0)).toBe(38);
   });
 
+  it("si la oferta repite el ID del producto, sube la cantidad real y no 1 unidad", () => {
+    const mismoId = {
+      ...megaRed,
+      offers: [
+        offer(1, "27.99", null),
+        {
+          ...offer(2, "39.00", "148700"),
+          dropiExtras: [{ dropiProductId: "115343", quantity: 1, price: "8.00" }],
+        },
+      ],
+    } as unknown as P;
+    const { line, total } = orderLine(mismoId, 2);
+    expect(total).toBe(39);
+    expect(dropiProducts([line])).toEqual([
+      { id: 148700, price: 15.5, quantity: 2 },
+      { id: 115343, price: 8, quantity: 1 },
+    ]);
+  });
+
+  it("«1 promo 2x39» toma la oferta de 2 por su precio", () => {
+    const conUnidad = {
+      ...megaRed,
+      offers: [offer(1, "27.99", null), offer(2, "39.00", null)],
+    } as unknown as P;
+    expect(quantityFor(conUnidad, "1 promo 2x39")).toBe(2);
+    expect(quantityFor(conUnidad, "la de 39 con obsequio")).toBe(2);
+    expect(quantityFor(conUnidad, "1")).toBe(1);
+    expect(quantityFor(conUnidad, "2")).toBe(2);
+  });
+
   it("a domicilio el recargo va a la línea principal", () => {
     const conRecargo = {
       ...megaRed,
