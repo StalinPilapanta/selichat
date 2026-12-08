@@ -146,6 +146,16 @@ export const dropiRoutes = pgTable("dropi_routes", {
     .references(() => organization.id, { onDelete: "cascade" }),
 });
 
+/**
+ * Tiendas con el aviso de ventas por Telegram activo. Sin RLS (como dropi_routes): la tarea
+ * periódica las recorre sin abrir tienda por tienda. La configuración va cifrada en integrations.
+ */
+export const telegramTenants = pgTable("telegram_tenants", {
+  tenantId: text("tenant_id")
+    .primaryKey()
+    .references(() => organization.id, { onDelete: "cascade" }),
+});
+
 /** URL secreta por tienda para recibir pedidos de su tienda web (sin sesión, como Dropi). */
 export const webOrderRoutes = pgTable("web_order_routes", {
   secret: text("secret").primaryKey(),

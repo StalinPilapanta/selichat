@@ -32,11 +32,13 @@ import { orderRoutes } from "./routes/orders.js";
 import { productRoutes } from "./routes/products.js";
 import { promptRoutes } from "./routes/prompts.js";
 import { spyRoutes } from "./routes/spy.js";
+import { telegramRoutes } from "./routes/telegram.js";
 import { tenantRoutes } from "./routes/tenant.js";
 import { uploadRoutes } from "./routes/uploads.js";
 import { whatsappRoutes } from "./routes/whatsapp.js";
 import { runLeadHousekeeping } from "./services/leads.js";
 import { runCatalogSnapshots } from "./spy/service.js";
+import { runTelegramSales } from "./telegram/sales.js";
 
 export interface AppDeps extends ImportDeps {
   resolveModel?: ModelResolver;
@@ -56,6 +58,10 @@ export interface AppDeps extends ImportDeps {
   onScheduler?: (s: AgentScheduler) => void;
   /** Para pruebas: corre la consulta de estados de Dropi (conexiones MCP) a demanda. */
   onDropiSync?: (run: () => Promise<{ updated: number; reminders: number }>) => void;
+  /** fetch hacia la API de bots de Telegram (inyectable en pruebas). */
+  telegramFetch?: typeof fetch;
+  /** Para pruebas: corre la pasada de avisos de venta por Telegram a demanda. */
+  onTelegramPass?: (run: () => Promise<{ sent: number; failed: number }>) => void;
 }
 
 export async function buildApp(env: Env, deps: AppDeps = {}) {
@@ -219,6 +225,30 @@ export async function buildApp(env: Env, deps: AppDeps = {}) {
   spyTimer?.unref();
   const spyFirst = env.NODE_ENV !== "test" ? setTimeout(snapshotNow, 60_000) : null;
   spyFirst?.unref();
+  // Avisos de venta por Telegram (Integraciones → Telegram): cada 20 s, una pasada a la vez.
+  const telegramDeps = {
+    db,
+    encryptionKey: env.ENCRYPTION_KEY,
+    webUrl: env.WEB_URL,
+    fetchImpl: deps.telegramFetch,
+  };
+  let telegramBusy = false;
+  const telegramTimer =
+    env.NODE_ENV !== "test"
+      ? setInterval(async () => {
+          if (telegramBusy) return;
+          telegramBusy = true;
+          try {
+            await runTelegramSales(telegramDeps);
+          } catch (err) {
+            app.log.error({ err }, "falló el aviso de ventas por Telegram");
+          } finally {
+            telegramBusy = false;
+          }
+        }, 20_000)
+      : null;
+  telegramTimer?.unref();
+  deps.onTelegramPass?.(() => runTelegramSales(telegramDeps));
   await app.register(whatsappRoutes, {
     auth,
     db,
@@ -245,6 +275,12 @@ export async function buildApp(env: Env, deps: AppDeps = {}) {
   await app.register(inboxRoutes, { auth, db, bus, wa, uploadDir: env.UPLOAD_DIR });
   await app.register(leadRoutes, { auth, db, bus });
   await app.register(dashboardRoutes, { auth, db, encryptionKey: env.ENCRYPTION_KEY });
+  await app.register(telegramRoutes, {
+    auth,
+    db,
+    encryptionKey: env.ENCRYPTION_KEY,
+    fetchImpl: deps.telegramFetch,
+  });
   await app.register(spyRoutes, {
     auth,
     db,
@@ -271,6 +307,7 @@ export async function buildApp(env: Env, deps: AppDeps = {}) {
     if (dropiSyncTimer) clearInterval(dropiSyncTimer);
     if (spyTimer) clearInterval(spyTimer);
     if (spyFirst) clearTimeout(spyFirst);
+    if (telegramTimer) clearInterval(telegramTimer);
     await client.end();
   });
   return app;

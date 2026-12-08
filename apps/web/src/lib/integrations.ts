@@ -6,6 +6,7 @@ import {
   MessageCircle,
   MessageSquareText,
   Mic,
+  Send,
   Sparkles,
   Store,
   Truck,
@@ -51,6 +52,13 @@ export const INTEGRATIONS: IntegrationInfo[] = [
     description:
       "Avisa a Meta qué chats de tus anuncios terminaron en venta, para que tus campañas aprendan.",
     href: "/panel/integraciones/meta",
+  },
+  {
+    key: "telegram",
+    icon: Send,
+    name: "Telegram",
+    description: "Te avisa por Telegram cada venta nueva: cliente, producto, total y ciudad.",
+    href: "/panel/integraciones/telegram",
   },
   {
     key: "sms",

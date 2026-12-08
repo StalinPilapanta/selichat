@@ -1,0 +1,273 @@
+/**
+ * Avisos de venta por Telegram (Integraciones → Telegram), tienda por tienda.
+ *
+ * Cada pasada recorre las tiendas con el aviso activo y manda una ficha «🔔 NUEVA VENTA» por
+ * cada pedido creado después de activarlo (IA, tienda web o asesor). El historial del pedido
+ * guarda el resultado (fuente «telegram»): un pedido avisado no se vuelve a enviar y uno que
+ * falla se reintenta hasta MAX_ATTEMPTS veces. El token del bot se guarda cifrado.
+ */
+import { type Database, schema, withTenant } from "@chatea/db";
+import { agencyLabel, decryptSecret, encryptSecret } from "@chatea/shared";
+import { and, desc, eq, gte, ne, sql } from "drizzle-orm";
+
+const { orders, orderEvents, integrations, tenantSettings, organization, telegramTenants } = schema;
+
+/** Marca o desmarca la tienda para la tarea periódica (tabla sin RLS). */
+export async function setTelegramActive(db: Database, tenantId: string, active: boolean) {
+  if (active) await db.insert(telegramTenants).values({ tenantId }).onConflictDoNothing();
+  else await db.delete(telegramTenants).where(eq(telegramTenants.tenantId, tenantId));
+}
+
+export interface TelegramConfig {
+  botToken: string;
+  /** Chats que reciben el aviso (usuarios o grupos). */
+  chatIds: string[];
+  enabled: boolean;
+  /** Desde cuándo se avisa: los pedidos anteriores no se envían. */
+  activatedAt: string | null;
+  /** @usuario del bot (para mostrarlo en el panel). */
+  botName?: string;
+}
+
+export interface TelegramDeps {
+  db: Database;
+  encryptionKey: string;
+  /** Dirección del panel para el enlace «Ver pedido». */
+  webUrl: string;
+  fetchImpl?: typeof fetch;
+}
+
+export const KIND = "telegram";
+/** Intentos fallidos por pedido antes de dejarlo (el error queda en el historial). */
+export const MAX_ATTEMPTS = 3;
+/** Pedidos más viejos que esto no se avisan (aunque estén después de activar). */
+const MAX_AGE_MS = 24 * 3600_000;
+
+export class TelegramError extends Error {
+  constructor(
+    message: string,
+    readonly status = 0,
+  ) {
+    super(message);
+  }
+}
+
+export const readTelegram = (enc: string, key: string): TelegramConfig => {
+  const raw = JSON.parse(decryptSecret(enc, key)) as Partial<TelegramConfig>;
+  return {
+    botToken: raw.botToken ?? "",
+    chatIds: Array.isArray(raw.chatIds) ? raw.chatIds.map(String) : [],
+    enabled: raw.enabled === true,
+    activatedAt: raw.activatedAt ?? null,
+    botName: raw.botName,
+  };
+};
+export const writeTelegram = (cfg: TelegramConfig, key: string) =>
+  encryptSecret(JSON.stringify(cfg), key);
+
+/** Llamada a la API de bots de Telegram. */
+export async function telegramCall<T = unknown>(
+  token: string,
+  method: string,
+  body: Record<string, unknown> = {},
+  fetchImpl: typeof fetch = fetch,
+): Promise<T> {
+  let res: Response;
+  try {
+    res = await fetchImpl(`https://api.telegram.org/bot${token}/${method}`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(10_000),
+    });
+  } catch {
+    throw new TelegramError("No se pudo conectar con Telegram.");
+  }
+  const data = (await res.json().catch(() => null)) as {
+    ok?: boolean;
+    result?: T;
+    description?: string;
+  } | null;
+  if (!data?.ok)
+    throw new TelegramError(
+      res.status === 401 || res.status === 404
+        ? "El token del bot no es válido (revísalo en @BotFather)."
+        : res.status === 403
+          ? "El bot no puede escribir en ese chat: abre el bot y pulsa «Iniciar» (o agrégalo al grupo)."
+          : res.status === 400 && /chat not found/i.test(data?.description ?? "")
+            ? "Ese chat no existe para el bot: escríbele /start al bot desde ese chat."
+            : `Telegram respondió: ${data?.description ?? `HTTP ${res.status}`}`,
+      res.status,
+    );
+  return data.result as T;
+}
+
+const esc = (s: unknown) =>
+  String(s ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+
+type OrderRow = typeof orders.$inferSelect;
+
+const SOURCE_LABEL: Record<string, string> = {
+  ia: "🤖 Cerrada por la IA",
+  web: "🌐 Tienda web",
+  humano: "🧑‍💼 Creada por un asesor",
+};
+
+/** Ficha de la venta (HTML de Telegram), al estilo del aviso de Chatea Pro. */
+export function saleMessage(o: OrderRow, ctx: { tienda: string; webUrl: string }) {
+  const c = o.customer;
+  const nombre = [c.nombre, c.apellido].filter(Boolean).join(" ") || "Sin nombre";
+  const productos = o.items
+    .map((i) => `${i.quantity}× ${i.name}${i.variant ? ` (${i.variant})` : ""}`)
+    .join(", ");
+  const total = `$${Number(o.total).toFixed(2)}`;
+  const cobro = o.rateType === "CON RECAUDO" ? "contra entrega" : "ya pagado";
+  const domicilio = [c.direccion, (c.referencia ?? "").replace(/\s*·?\s*Ubicación GPS: \S+/g, "")]
+    .map((x) => x?.trim())
+    .filter(Boolean)
+    .join(" · ");
+  const entrega = c.agencia
+    ? `🏢 Retiro en ${agencyLabel(c.agencia)}`
+    : domicilio
+      ? `🏠 ${domicilio}`
+      : "";
+  const link = `${ctx.webUrl.replace(/\/$/, "")}/panel/pedidos?pedido=${o.id}`;
+  return [
+    `🔔 <b>NUEVA VENTA</b>${ctx.tienda ? ` · ${esc(ctx.tienda)}` : ""}`,
+    "",
+    `👤 <b>${esc(nombre)}</b>`,
+    c.telefono ? `📲 ${esc(c.telefono)}` : "",
+    `🛍️ ${esc(productos || "—")}`,
+    `💵 <b>${total}</b> · ${cobro}`,
+    `📍 ${esc([c.ciudad, c.provincia].filter(Boolean).join(", ") || "—")}`,
+    esc(entrega),
+    SOURCE_LABEL[o.source] ?? "",
+    "",
+    `<a href="${esc(link)}">Ver pedido en Selichat</a>`,
+  ]
+    .filter((l, i, all) => l !== "" || (i > 0 && all[i - 1] !== ""))
+    .join("\n")
+    .trim();
+}
+
+/** Envía un texto a todos los chats configurados. Falla si no llegó a ninguno. */
+export async function sendToChats(
+  cfg: Pick<TelegramConfig, "botToken" | "chatIds">,
+  text: string,
+  fetchImpl: typeof fetch = fetch,
+) {
+  const errors: string[] = [];
+  let ok = 0;
+  for (const chatId of cfg.chatIds) {
+    try {
+      await telegramCall(
+        cfg.botToken,
+        "sendMessage",
+        { chat_id: chatId, text, parse_mode: "HTML", disable_web_page_preview: true },
+        fetchImpl,
+      );
+      ok++;
+    } catch (e) {
+      errors.push(`${chatId}: ${(e as Error).message}`);
+    }
+  }
+  if (!ok) throw new TelegramError(errors.join(" · ") || "No hay chats configurados.");
+  return { ok, errors };
+}
+
+export async function loadTelegram(
+  deps: Pick<TelegramDeps, "db" | "encryptionKey">,
+  tenantId: string,
+) {
+  const [row] = await withTenant(deps.db, tenantId, (tx) =>
+    tx.select().from(integrations).where(eq(integrations.kind, KIND)).limit(1),
+  );
+  return row ? readTelegram(row.configEnc, deps.encryptionKey) : null;
+}
+
+export async function storeName(db: Database, tenantId: string) {
+  const [s] = await withTenant(db, tenantId, (tx) =>
+    tx.select({ brand: tenantSettings.brandName }).from(tenantSettings).limit(1),
+  );
+  if (s?.brand?.trim()) return s.brand.trim();
+  const [org] = await db
+    .select({ name: organization.name })
+    .from(organization)
+    .where(eq(organization.id, tenantId));
+  return org?.name ?? "";
+}
+
+/** Avisa las ventas nuevas de una tienda. */
+export async function notifyTenantSales(deps: TelegramDeps, tenantId: string, now = new Date()) {
+  const cfg = await loadTelegram(deps, tenantId).catch(() => null);
+  if (!cfg?.enabled || !cfg.botToken || !cfg.chatIds.length || !cfg.activatedAt)
+    return { sent: 0, failed: 0 };
+  const since = new Date(Math.max(Date.parse(cfg.activatedAt), now.getTime() - MAX_AGE_MS));
+  const rows = await withTenant(deps.db, tenantId, (tx) =>
+    tx
+      .select()
+      .from(orders)
+      .where(
+        and(
+          gte(orders.createdAt, since),
+          ne(orders.stage, "cancelado"),
+          sql`not exists (select 1 from ${orderEvents} e where e.order_id = ${orders.id}
+                and e.source = 'telegram' and e.payload->>'enviado' = 'true')`,
+          sql`(select count(*) from ${orderEvents} e where e.order_id = ${orders.id}
+                and e.source = 'telegram') < ${MAX_ATTEMPTS}`,
+        ),
+      )
+      .orderBy(desc(orders.createdAt))
+      .limit(50),
+  );
+  if (!rows.length) return { sent: 0, failed: 0 };
+  const tienda = await storeName(deps.db, tenantId);
+  let sent = 0;
+  let failed = 0;
+  // Del más viejo al más nuevo: llegan a Telegram en el orden en que se vendieron.
+  for (const o of rows.reverse()) {
+    let message = "Aviso de venta enviado por Telegram.";
+    let enviado = true;
+    try {
+      const r = await sendToChats(
+        cfg,
+        saleMessage(o, { tienda, webUrl: deps.webUrl }),
+        deps.fetchImpl,
+      );
+      if (r.errors.length) message += ` No llegó a: ${r.errors.join(" · ")}`;
+      sent++;
+    } catch (e) {
+      enviado = false;
+      failed++;
+      message = `Falló el aviso de venta por Telegram: ${(e as Error).message}`;
+    }
+    await withTenant(deps.db, tenantId, (tx) =>
+      tx.insert(orderEvents).values({
+        orderId: o.id,
+        source: "telegram",
+        stage: o.stage,
+        message: message.slice(0, 500),
+        payload: { aviso: "telegram", enviado },
+      }),
+    );
+    // Token inválido: fallaría igual con todos los pedidos de la tienda.
+    if (!enviado && /token del bot no es válido/.test(message)) break;
+  }
+  return { sent, failed };
+}
+
+/** Pasada por las tiendas con el aviso activo. */
+export async function runTelegramSales(deps: TelegramDeps, now = new Date()) {
+  const tenants = await deps.db.select({ id: telegramTenants.tenantId }).from(telegramTenants);
+  let sent = 0;
+  let failed = 0;
+  for (const { id } of tenants) {
+    const r = await notifyTenantSales(deps, id, now).catch(() => ({ sent: 0, failed: 1 }));
+    sent += r.sent;
+    failed += r.failed;
+  }
+  return { sent, failed };
+}
