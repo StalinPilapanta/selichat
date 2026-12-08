@@ -5,6 +5,7 @@ import {
   missingCheckoutFields,
   NOTICE_INFO,
   nationalPhone,
+  nextStage,
   parseQuantity,
   renderNotice,
   splitName,
@@ -47,6 +48,17 @@ describe("pedidos: reglas", () => {
     expect(stageFromDropi("DEVOLUCION EN TRANSITO")).toBe("devolucion");
     expect(stageFromDropi("CANCELADO")).toBe("cancelado");
     expect(stageFromDropi("ALGO RARO")).toBeNull();
+    expect(stageFromDropi("PREPARADO PARA TRANSPORTADORA")).toBe("guia_generada");
+  });
+
+  it("no retrocede de etapa y con guía ya no queda en «confirmado»", () => {
+    expect(nextStage("guia_generada", "confirmado")).toBe("guia_generada");
+    expect(nextStage("en_transito", "guia_generada")).toBe("en_transito");
+    expect(nextStage("confirmado", "confirmado", "1800330231")).toBe("guia_generada");
+    expect(nextStage("en_oficina", "entregado")).toBe("entregado");
+    expect(nextStage("en_transito", "novedad")).toBe("novedad");
+    expect(nextStage("novedad", "en_transito")).toBe("en_transito");
+    expect(nextStage("confirmado", null)).toBeNull();
   });
 
   it("cantidad, nombre y teléfono como los pide Dropi", () => {

@@ -47,10 +47,40 @@ export function stageFromDropi(raw: string | null | undefined): OrderStage | nul
   if (/OFICINA|RETIRO EN|RECLAME EN|DISPONIBLE PARA RETIRO/.test(s)) return "en_oficina";
   if (/REPARTO|TRANSITO|DESPACHAD|EN CAMINO|RECOGID|EN RUTA|EN DISTRIBUCION|ADMITID|BODEGA/.test(s))
     return "en_transito";
-  if (/GUIA/.test(s)) return "guia_generada";
+  // «PREPARADO PARA TRANSPORTADORA» ya tiene guía: es la etapa de la guía, no «confirmado».
+  if (/GUIA|PARA TRANSPORTADORA|LISTO PARA DESPACHO/.test(s)) return "guia_generada";
   if (/PENDIENTE CONFIRMACION|POR CONFIRMAR|BORRADOR/.test(s)) return "por_confirmar";
   if (/PENDIENTE|CONFIRMAD|PREPARAD|EN PREPARACION|EN PROCESO/.test(s)) return "confirmado";
   return null;
+}
+
+/** Orden del camino normal del pedido en Dropi (para no retroceder de etapa). */
+const FLOW: OrderStage[] = [
+  "por_confirmar",
+  "confirmado",
+  "guia_generada",
+  "en_transito",
+  "en_oficina",
+];
+
+/**
+ * Etapa que queda tras un estado de Dropi. Dropi a veces reporta un estado «anterior» después
+ * de otro (GUIA_GENERADA → PREPARADO…): dentro del camino normal no se retrocede. Con número
+ * de guía, el pedido ya no está solo «confirmado».
+ */
+export function nextStage(
+  current: OrderStage,
+  incoming: OrderStage | null,
+  trackingCode?: string,
+): OrderStage | null {
+  let next = incoming;
+  if (next && trackingCode && (next === "por_confirmar" || next === "confirmado"))
+    next = "guia_generada";
+  if (!next) return null;
+  const a = FLOW.indexOf(current);
+  const b = FLOW.indexOf(next);
+  if (a >= 0 && b >= 0 && b < a) return current;
+  return next;
 }
 
 /** Países de Dropi y la URL base de su API de integraciones. */
