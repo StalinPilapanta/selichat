@@ -106,6 +106,8 @@ export interface DropiCatalogProduct {
   images: string[];
   categories: string[];
   variations: { id: string; name: string; price: number | null }[];
+  /** Proveedor en Dropi ("" si no viene). */
+  supplierId: string;
 }
 
 /** Lo que Selichat usa de Dropi; lo implementan el cliente por token y el cliente MCP. */
@@ -145,6 +147,8 @@ export interface DropiApi {
   fingerprint?(phone: string): Promise<DropiFingerprint>;
   /** Productos del catálogo de Dropi por nombre o por ID (para importar). */
   searchProducts?(query: string): Promise<DropiCatalogProduct[]>;
+  /** Una página del catálogo completo con stock (MCP), para el espía de productos. */
+  catalogPage?(start: number, size: number): Promise<DropiCatalogProduct[]>;
 }
 
 export interface DropiOrderPayload {
@@ -236,6 +240,7 @@ export function catalogProductFrom(p: Json): DropiCatalogProduct {
       name: variationName(v),
       price: n(v.suggested_price ?? v.sale_price),
     })),
+    supplierId: p.supplier_id == null ? "" : String(p.supplier_id),
   };
 }
 const num = (v: unknown) => {

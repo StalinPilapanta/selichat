@@ -31,10 +31,12 @@ import { metaRoutes } from "./routes/meta.js";
 import { orderRoutes } from "./routes/orders.js";
 import { productRoutes } from "./routes/products.js";
 import { promptRoutes } from "./routes/prompts.js";
+import { spyRoutes } from "./routes/spy.js";
 import { tenantRoutes } from "./routes/tenant.js";
 import { uploadRoutes } from "./routes/uploads.js";
 import { whatsappRoutes } from "./routes/whatsapp.js";
 import { runLeadHousekeeping } from "./services/leads.js";
+import { runCatalogSnapshots } from "./spy/service.js";
 
 export interface AppDeps extends ImportDeps {
   resolveModel?: ModelResolver;
@@ -198,6 +200,25 @@ export async function buildApp(env: Env, deps: AppDeps = {}) {
         }, env.DROPI_SYNC_INTERVAL_MS)
       : null;
   dropiSyncTimer?.unref();
+  // Espía de productos: foto diaria del stock del catálogo de Dropi (revisa cada hora si ya
+  // se tomó la de hoy; la primera pasada empieza al minuto de arrancar).
+  let spyBusy = false;
+  const snapshotNow = () => {
+    if (spyBusy || env.NODE_ENV === "test") return;
+    spyBusy = true;
+    runCatalogSnapshots({ db, ...dropiBase })
+      .then((r) => {
+        if (r.length) app.log.info({ snapshots: r }, "foto del catálogo de Dropi guardada");
+      })
+      .catch((err) => app.log.error({ err }, "falló la foto del catálogo de Dropi"))
+      .finally(() => {
+        spyBusy = false;
+      });
+  };
+  const spyTimer = env.NODE_ENV !== "test" ? setInterval(snapshotNow, 3600_000) : null;
+  spyTimer?.unref();
+  const spyFirst = env.NODE_ENV !== "test" ? setTimeout(snapshotNow, 60_000) : null;
+  spyFirst?.unref();
   await app.register(whatsappRoutes, {
     auth,
     db,
@@ -224,6 +245,12 @@ export async function buildApp(env: Env, deps: AppDeps = {}) {
   await app.register(inboxRoutes, { auth, db, bus, wa, uploadDir: env.UPLOAD_DIR });
   await app.register(leadRoutes, { auth, db, bus });
   await app.register(dashboardRoutes, { auth, db, encryptionKey: env.ENCRYPTION_KEY });
+  await app.register(spyRoutes, {
+    auth,
+    db,
+    encryptionKey: env.ENCRYPTION_KEY,
+    snapshotNow,
+  });
   await app.register(uploadRoutes, {
     auth,
     db,
@@ -242,6 +269,8 @@ export async function buildApp(env: Env, deps: AppDeps = {}) {
     scheduler.stop();
     if (followUpsTimer) clearInterval(followUpsTimer);
     if (dropiSyncTimer) clearInterval(dropiSyncTimer);
+    if (spyTimer) clearInterval(spyTimer);
+    if (spyFirst) clearTimeout(spyFirst);
     await client.end();
   });
   return app;

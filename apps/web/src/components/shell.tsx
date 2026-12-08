@@ -24,6 +24,7 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   Plug,
+  Radar,
   Search,
   Settings,
   ShieldCheck,
@@ -66,6 +67,7 @@ export const NAV: NavGroup[] = [
     title: "Agente IA",
     items: [
       { href: "/panel/catalogo", label: "Catálogo", icon: ShoppingBag },
+      { href: "/panel/espia", label: "Espía de productos", icon: Radar },
       { href: "/panel/prompts", label: "Prompts de la tienda", icon: Bot },
       { href: "/panel/probar-agente", label: "Probar agente", icon: FlaskConical },
     ],

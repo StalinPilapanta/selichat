@@ -655,6 +655,14 @@ export class DropiMcpClient implements DropiApi {
       : found;
   }
 
+  /** Página del catálogo (sin filtro) con stock; vacía cuando ya no hay más productos. */
+  async catalogPage(start: number, size: number): Promise<DropiCatalogProduct[]> {
+    const list = items(
+      await this.call("list_products", { get_stock: true, page_size: size, start_data: start }),
+    );
+    return list.map(catalogProductFrom).filter((p) => p.id && p.name);
+  }
+
   async getOrder(id: string): Promise<DropiOrderStatus | null> {
     const d = await this.call("get_order", { id });
     const o = isObj(d.order) ? d.order : d;

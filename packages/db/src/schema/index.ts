@@ -3,6 +3,7 @@ export * from "./billing.js";
 export * from "./catalog.js";
 export * from "./messaging.js";
 export * from "./orders.js";
+export * from "./spy.js";
 export * from "./tenant.js";
 
 /**
