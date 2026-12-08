@@ -37,7 +37,10 @@ export function salesFromSeries(series: { day: string; stock: number }[]) {
   let sold = 0;
   let daysSelling = 0;
   for (let k = 1; k < series.length; k++) {
-    const s = soldBetween(series[k - 1].stock, series[k].stock);
+    const prev = series[k - 1];
+    const cur = series[k];
+    if (!prev || !cur) continue;
+    const s = soldBetween(prev.stock, cur.stock);
     sold += s;
     if (s > 0) daysSelling++;
   }
