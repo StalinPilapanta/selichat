@@ -153,7 +153,7 @@ export const NOTICE_INFO: Record<
     when: "Apenas llega a la agencia (si es fuera de tu horario de envío, al abrir)",
     stage: "en_oficina",
     defaultText:
-      "¡Hola {nombre}! 😊 Tu pedido de {producto} ya llegó a {agencia} y te espera 👇\n\n{agencia_info}\n\n🪪 Acércate con tu cédula para retirarlo.\n💵 Valor a pagar: {total}\n🔖 Guía: {guia}",
+      "¡Hola {nombre}! 😊 Tu pedido de {producto} ya llegó a {agencia} y te espera 👇\n\n{agencia_info}\n\n🔖 Para retirarlo solo necesitas tu número de guía: {guia}\n💵 Valor a pagar: {total}",
   },
   recordatorio: {
     label: "Recordatorio de retiro",
@@ -254,7 +254,7 @@ export const SUGGESTED_TEMPLATES: {
   {
     kind: "retiro",
     name: "pedido_en_agencia",
-    body: "Hola {{1}}, tu pedido de {{2}} con guía {{3}} ya llegó a {{4}}. Acércate con tu cédula y el valor a pagar para retirarlo.",
+    body: "Hola {{1}}, tu pedido de {{2}} con guía {{3}} ya llegó a {{4}}. Para retirarlo solo necesitas tu número de guía y el valor a pagar.",
     examples: ["Ana", "Mega Red", "1800456789", "Servientrega Ambato Centro"],
   },
   {

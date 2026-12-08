@@ -1703,7 +1703,8 @@ describe.skipIf(!hasDb)("pedidos y Dropi (IA confirma → Dropi → webhook)", (
     ).json();
     const sent = JSON.stringify(msgs);
     expect(sent).toContain("ya llegó a");
-    expect(sent).toContain("Guía: 1800");
+    expect(sent).toContain("número de guía: 1800");
+    expect(sent).not.toMatch(/c[eé]dula/i);
     // En la lista de pedidos se ve desde cuándo está en la agencia.
     const [listed] = (await h.call(o.cookie, "GET", "/api/orders?stage=en_oficina")).json();
     expect(listed.stageSince).toBeTruthy();

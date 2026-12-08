@@ -52,7 +52,8 @@ describe("avisos logísticos", () => {
     });
     expect(out).toContain("¡Hola Ana!");
     expect(out).toContain("ya llegó a la oficina de Servientrega");
-    expect(out).toContain("Guía: 1800");
+    expect(out).toContain("solo necesitas tu número de guía: 1800");
+    expect(out).not.toMatch(/c[eé]dula/i);
     expect(out).toContain("💵 Valor a pagar: $49.99");
     expect(out).not.toContain("🏢");
     expect(out).not.toMatch(/\{\w+\}/);
@@ -64,7 +65,7 @@ describe("avisos logísticos", () => {
       guia: "1800",
     });
     expect(sinCobro).not.toContain("Valor a pagar");
-    expect(sinCobro).toContain("🔖 Guía: 1800");
+    expect(sinCobro).toContain("🔖 Para retirarlo solo necesitas tu número de guía: 1800");
     // Variables desconocidas se dejan como están (para que el usuario note el error).
     expect(renderNotice("Hola {nombre} {otra}", { nombre: "Ana" })).toBe("Hola Ana {otra}");
   });
