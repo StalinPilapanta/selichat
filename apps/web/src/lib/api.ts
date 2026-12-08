@@ -53,6 +53,7 @@ const MESSAGES: Record<string, string> = {
   tipo_no_permitido: "Tipo de archivo no permitido (usa JPG, PNG, WEBP, MP4, MP3, OGG o PDF).",
   archivo_muy_grande: "El archivo es muy grande.",
   no_existe: "No existe o fue eliminado.",
+  dropi_no_conectado: "Conecta Dropi en Integraciones para usar esta sección.",
   whatsapp_token_invalido: "Meta rechazó el token de acceso.",
   whatsapp_app_secret_no_coincide: "El App Secret no es el de la app del token.",
   whatsapp_meta_error: "Meta devolvió un error:",
