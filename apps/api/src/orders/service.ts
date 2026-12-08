@@ -13,6 +13,7 @@ import {
   encryptSecret,
   LOCAL_STAGES,
   nationalPhone,
+  nextStage,
   normPlace,
   type OrderStage,
   parseQuantity,
@@ -1356,7 +1357,11 @@ export async function applyDropiStatus(
   return withTenant(db, tenantId, async (tx) => {
     const [order] = await tx.select().from(orders).where(eq(orders.dropiOrderId, ev.dropiOrderId));
     if (!order) return { matched: false as const };
-    const stage = stageFromDropi(ev.status);
+    const stage = nextStage(
+      order.stage as OrderStage,
+      stageFromDropi(ev.status),
+      ev.trackingCode || order.trackingCode || undefined,
+    );
     const changed =
       (ev.status && ev.status !== order.dropiStatus) ||
       (ev.trackingCode && ev.trackingCode !== order.trackingCode) ||
