@@ -434,67 +434,74 @@ export function Composer({
             No hay plantillas aprobadas. Créalas o sincronízalas en Integraciones → WhatsApp.
           </p>
         ) : (
-          <div className="flex flex-wrap items-end gap-2">
-            <select
-              className="input max-w-xs"
-              aria-label="Plantilla"
-              value={tplId}
-              onChange={(e) => {
-                setTplId(e.target.value);
-                // Se llenan con los datos del pedido; se pueden editar antes de enviar.
-                setParams(tplFields.map((f) => f.value));
-              }}
-            >
-              <option value="">Elegir plantilla…</option>
-              {templates.map((t) => (
-                <option key={t.id} value={t.id}>
-                  {t.name} ({t.language})
-                </option>
-              ))}
-            </select>
-            {Array.from({ length: nVars }, (_, k) => k + 1).map((n) => {
-              const label = tplFields[n - 1]?.label ?? `Variable ${n}`;
-              return (
-                <label key={`p-${n}`} className="block max-w-[14rem] flex-1">
-                  <span className="mb-0.5 block text-[11px] text-zinc-500">
-                    {`{{${n}}}`} · {label}
-                  </span>
-                  <input
-                    className="input"
-                    placeholder={label}
-                    aria-label={label}
-                    value={params[n - 1] ?? ""}
-                    onChange={(e) => {
-                      const p = [...params];
-                      p[n - 1] = e.target.value;
-                      setParams(p);
-                    }}
-                  />
-                </label>
-              );
-            })}
-            <button
-              type="button"
-              className="btn"
-              disabled={
-                busy || !tpl || params.slice(0, nVars).filter((p) => p?.trim()).length < nVars
-              }
-              onClick={async () => {
-                if (
-                  await send({
-                    kind: "template",
-                    templateId: tplId,
-                    params: params.slice(0, nVars),
-                  })
-                ) {
-                  setTplId("");
-                  setParams([]);
+          <div className="space-y-2">
+            <div className="flex flex-wrap items-end gap-2">
+              <select
+                className="input min-w-0 max-w-sm flex-1"
+                aria-label="Plantilla"
+                value={tplId}
+                onChange={(e) => {
+                  setTplId(e.target.value);
+                  // Se llenan con los datos del pedido; se pueden editar antes de enviar.
+                  setParams(tplFields.map((f) => f.value));
+                }}
+              >
+                <option value="">Elegir plantilla…</option>
+                {templates.map((t) => (
+                  <option key={t.id} value={t.id}>
+                    {t.name} ({t.language})
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                className="btn"
+                disabled={
+                  busy || !tpl || params.slice(0, nVars).filter((p) => p?.trim()).length < nVars
                 }
-              }}
-            >
-              <SendHorizontal />
-              Enviar plantilla
-            </button>
+                onClick={async () => {
+                  if (
+                    await send({
+                      kind: "template",
+                      templateId: tplId,
+                      params: params.slice(0, nVars),
+                    })
+                  ) {
+                    setTplId("");
+                    setParams([]);
+                  }
+                }}
+              >
+                <SendHorizontal />
+                Enviar plantilla
+              </button>
+            </div>
+            {nVars > 0 && (
+              // Una casilla por variable, con su nombre y el dato del pedido (editable).
+              <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-3">
+                {Array.from({ length: nVars }, (_, k) => k + 1).map((n) => {
+                  const label = tplFields[n - 1]?.label ?? `Variable ${n}`;
+                  return (
+                    <label key={`p-${n}`} className="block min-w-0">
+                      <span className="mb-0.5 block text-[11px] text-zinc-500">
+                        {`{{${n}}}`} · {label}
+                      </span>
+                      <input
+                        className="input"
+                        placeholder={label}
+                        aria-label={label}
+                        value={params[n - 1] ?? ""}
+                        onChange={(e) => {
+                          const p = [...params];
+                          p[n - 1] = e.target.value;
+                          setParams(p);
+                        }}
+                      />
+                    </label>
+                  );
+                })}
+              </div>
+            )}
           </div>
         )}
         {tpl && (
