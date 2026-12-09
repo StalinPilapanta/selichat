@@ -9,9 +9,11 @@ import {
 } from "@chatea/shared";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
+import { StockPanel } from "@/components/catalog/StockPanel";
 import { type PromptDraft, PromptEditor } from "@/components/PromptEditor";
 import { ErrorText } from "@/components/ui";
 import { api, errorMessage, uploadFile } from "@/lib/api";
+import { useStoreMode } from "@/lib/store-mode";
 
 type Offer = NonNullable<ProductInput["offers"]>[number];
 type Media = NonNullable<ProductInput["media"]>[number];
@@ -579,6 +581,7 @@ export function ProductEditor({
   }
 
   const tabs = productId ? TABS : TABS.filter((t) => t !== "Prompt");
+  const { own } = useStoreMode();
   const count: Partial<Record<Tab, number>> = {
     Ofertas: f.offers.length,
     Multimedia: f.media.length,
@@ -675,13 +678,16 @@ export function ProductEditor({
                     <option value="inactivo">Inactivo</option>
                   </select>
                 </Field>
-                <Field label="ID del producto en Dropi">
-                  <input
-                    className="input"
-                    value={f.dropiProductId}
-                    onChange={(e) => set({ dropiProductId: e.target.value })}
-                  />
-                </Field>
+                {/* Inventario propio: no se sube a Dropi (el ID se conserva si ya tenía). */}
+                {!own && (
+                  <Field label="ID del producto en Dropi">
+                    <input
+                      className="input"
+                      value={f.dropiProductId}
+                      onChange={(e) => set({ dropiProductId: e.target.value })}
+                    />
+                  </Field>
+                )}
                 <Field label="Imagen principal (URL)">
                   <input
                     className="input"
@@ -691,6 +697,14 @@ export function ProductEditor({
                   />
                 </Field>
               </div>
+              {own &&
+                (productId ? (
+                  <StockPanel productId={productId} />
+                ) : (
+                  <p className="rounded-xl bg-zinc-50 px-3 py-2 text-sm text-zinc-500 dark:bg-zinc-900">
+                    Guarda el producto para cargar su stock.
+                  </p>
+                ))}
               <Field label="Descripción">
                 <textarea
                   className="input"

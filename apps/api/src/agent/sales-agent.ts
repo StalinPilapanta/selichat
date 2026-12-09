@@ -12,7 +12,7 @@
  * El LLM corre FUERA de transacciones: cada lectura/escritura usa su propio withTenant corto.
  */
 import { type Database, schema, type Tx, withTenant } from "@chatea/db";
-import { type CheckoutState, windowOpen } from "@chatea/shared";
+import { type CheckoutState, storeBlock, windowOpen } from "@chatea/shared";
 import { and, desc, eq, gte, sql } from "drizzle-orm";
 import {
   AiNotConfiguredError,
@@ -31,12 +31,14 @@ import {
   createOrderFromConversation,
   type DropiDeps,
   loadDropi,
+  quantityFor,
   resolvePlace,
   uploadOrder,
 } from "../orders/service.js";
 import type { RealtimeBus } from "../realtime.js";
 import { loadProduct } from "../services/catalog.js";
 import { advanceLead } from "../services/leads.js";
+import { expireHolds, loadStore } from "../services/store.js";
 import {
   type SendInput,
   sendToConversation,
@@ -239,12 +241,40 @@ async function salesTurn(
     );
     if (!prompt) return { status: "omitido", reason: "producto_no_existe" };
 
-    const dropi = deps.dropi ? await loadDropi({ db, ...deps.dropi }, tenantId) : null;
+    // Inventario propio: vencen los apartados viejos y se lee el stock del producto.
+    const store = await withTenant(db, tenantId, async (tx) => {
+      const st = await loadStore(tx);
+      if (st.mode !== "propio") return null;
+      await expireHolds(tx, st);
+      const [p] = conv.productId
+        ? await tx
+            .select({ stock: products.stock })
+            .from(products)
+            .where(eq(products.id, conv.productId))
+        : [];
+      return { ...st, stock: p?.stock ?? null };
+    });
+    const local = store
+      ? {
+          delivery: store.delivery,
+          ficha: storeBlock(store.location),
+          currency: store.currency,
+          stock: store.stock,
+        }
+      : null;
+    const dropi = deps.dropi && !local ? await loadDropi({ db, ...deps.dropi }, tenantId) : null;
     const delivery = deps.agencies?.url
       ? await agencySettings(db, tenantId, deps.agencies.encryptionKey)
       : { mode: "off" as const, homeCities: [] as string[] };
-    const mode = delivery.mode;
-    const agencies = mode !== "off" ? deps.agencies : null;
+    const mode = local ? ("off" as const) : delivery.mode;
+    // Con inventario propio las agencias se usan si la tienda envía a agencia.
+    const agencies = local
+      ? local.delivery.agencia
+        ? deps.agencies
+        : null
+      : mode !== "off"
+        ? deps.agencies
+        : null;
     const geocoder = deps.geocoder ?? deps.agencies?.geocoder ?? null;
 
     const started = Date.now();
@@ -271,6 +301,7 @@ async function salesTurn(
         resolved,
         prompt,
         order: order ?? null,
+        local,
         agencyOnly: mode === "solo",
         agencyFirst: mode === "primero" ? { homeCities: delivery.homeCities } : null,
         location: lastLocation(history),
@@ -286,8 +317,24 @@ async function salesTurn(
         io: {
           saveCheckout: async (state, label) => {
             await saveCheckout(db, tenantId, conversationId, state, label);
-            if (label === CONFIRMED_LABEL) await onConfirmed(deps, tenantId, conversationId);
+            if (label === CONFIRMED_LABEL)
+              await onConfirmed(deps, tenantId, conversationId, Boolean(local));
           },
+          ...(local && conv.productId
+            ? {
+                checkStock: (state: CheckoutState) =>
+                  withTenant(db, tenantId, async (tx) => {
+                    const product = await loadProduct(tx, conv.productId as string);
+                    const [p] = await tx
+                      .select({ stock: products.stock })
+                      .from(products)
+                      .where(eq(products.id, conv.productId as string));
+                    const pide = product ? quantityFor(product, state.cantidad) : 1;
+                    const disponible = p?.stock ?? Number.POSITIVE_INFINITY;
+                    return { ok: pide <= disponible, pide, disponible };
+                  }),
+              }
+            : {}),
           handoff: (reason) => handoff(deps, tenantId, conversationId, reason),
           ...(dropi
             ? {
@@ -480,7 +527,25 @@ async function saveCheckout(
 }
 
 /** El cliente confirmó con la IA: se crea el pedido y, si la tienda lo pide, se sube a Dropi. */
-async function onConfirmed(deps: AgentDeps, tenantId: string, conversationId: string) {
+async function onConfirmed(
+  deps: AgentDeps,
+  tenantId: string,
+  conversationId: string,
+  /** Inventario propio: el pedido se aparta y nunca se sube a Dropi. */
+  ownStock = false,
+) {
+  if (ownStock) {
+    try {
+      await createOrderFromConversation(deps.db, tenantId, conversationId, { source: "ia" });
+      deps.bus.publish(tenantId, { type: "conversation", conversationId });
+    } catch (err) {
+      deps.log?.error(
+        { conversationId, err: (err as Error).message },
+        "no se pudo crear el pedido",
+      );
+    }
+    return;
+  }
   if (!deps.dropi) return;
   const dropiDeps: DropiDeps = { db: deps.db, ...deps.dropi };
   try {

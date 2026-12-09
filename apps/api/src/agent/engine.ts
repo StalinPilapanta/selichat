@@ -8,9 +8,14 @@ import { type Database, schema, type Tx, withTenant } from "@chatea/db";
 import {
   buildBuiltinVariables,
   type CheckoutState,
+  chargeText,
   checkoutUpdateSchema,
+  chosenDelivery,
   composePrompt,
   describeCheckout,
+  enabledDeliveries,
+  LOCAL_DELIVERY_LABEL,
+  type LocalDeliveryConfig,
   missingCheckoutFields,
   ORDER_STAGES,
   type OrderStage,
@@ -60,6 +65,68 @@ export function salesFlowPrompt(agencyOnly: boolean, agencies: boolean, agencyFi
 5. Confirmación: cuando acepte, llama confirm_order y cierra: pedido registrado, dónde lo recibe copiando TAL CUAL el texto "entrega" que devuelve confirm_order (con sus saltos de línea y emojis; no lo resumas ni lo reescribas), que pagará al recibir y que le enviaremos la guía y le avisaremos cuando llegue. No inventes tiempos de entrega ni transportadoras que no estén en tus instrucciones o en "entrega".
 6. Después de confirmar (Etapa confirmado): la venta ya está hecha. No vuelvas a ofrecer ni a pedir datos. Responde sus dudas con el "Estado del pedido" del contexto (agencia, guía, estado). Si quiere cambiar un dato y el pedido aún no está en Dropi, corrígelo con update_order_data; si ya está en Dropi, pásalo a un asesor con handoff_to_human.
 Tú gestionas la entrega y la agencia con tus herramientas: nunca respondas "eso lo ve logística" ni derives algo que puedes resolver con los datos que tienes.`;
+}
+
+/** Inventario propio: datos que usa el bot (formas de entrega, ficha del local y stock). */
+export interface LocalTurn {
+  delivery: LocalDeliveryConfig;
+  /** Ficha del local con emojis (storeBlock). */
+  ficha: string;
+  currency: string;
+  /** Unidades disponibles del producto de la conversación (null = no se controla). */
+  stock: number | null;
+}
+
+/**
+ * Flujo de venta de una tienda con inventario propio: mismos pasos de venta, pero la entrega
+ * es retiro en el local, envío a domicilio o a una agencia Servientrega (las que active la
+ * tienda), y el pedido se aparta en vez de subirse a Dropi.
+ */
+export function localSalesFlowPrompt(l: LocalTurn, agencies: boolean) {
+  const opts = enabledDeliveries(l.delivery).filter((k) => k !== "agencia" || agencies);
+  const cargo = chargeText(l.delivery, l.currency);
+  const formas = opts
+    .map((k) =>
+      k === "local"
+        ? `   · local (${LOCAL_DELIVERY_LABEL.local}): no pidas ciudad ni dirección. Al confirmar le das la ficha del local${l.delivery.horasApartado ? ` y le dices que se lo guardamos ${l.delivery.horasApartado} horas` : ""}.`
+        : k === "domicilio"
+          ? `   · domicilio (${LOCAL_DELIVERY_LABEL.domicilio}): pide ciudad y dirección con una referencia (o que comparta su ubicación de WhatsApp). Avísale: "${cargo}"`
+          : `   · agencia (${LOCAL_DELIVERY_LABEL.agencia}): busca con él la agencia Servientrega más cercana (pasos abajo). Avísale: "${cargo}"`,
+    )
+    .join("\n");
+  const pregunta =
+    opts.length > 1
+      ? `Pregúntale cómo prefiere recibirlo (${opts.map((k) => LOCAL_DELIVERY_LABEL[k].toLowerCase()).join(", o ")}) y registra su elección con update_order_data en "entrega" (${opts.join(" | ")}).`
+      : `La única forma de entrega es ${LOCAL_DELIVERY_LABEL[opts[0] ?? "local"].toLowerCase()}: no preguntes otra.`;
+  return `Flujo de la venta (síguelo en orden; la "Etapa" del contexto dice dónde vas). La tienda vende su propio inventario (no es envío contra entrega por transportadora):
+1. Descubrimiento: saluda, entiende para quién es y qué necesita. Una pregunta a la vez.
+2. Oferta: conecta beneficios con su necesidad y ofrece las opciones del catálogo (recomienda una). Resuelve objeciones con lo que dicen tus instrucciones.
+3. Datos: cuando quiera comprar, pide solo lo que falte (mira "Faltan para confirmar"), máximo dos datos por mensaje: nombre y apellido, la cantidad u oferta y la forma de entrega. Registra cada dato apenas lo dé. ${pregunta}
+${formas}
+4. Stock: mira "Stock disponible" en el contexto. Si no alcanza para lo que pide, no confirmes: dile cuántas unidades quedan (o que está agotado) y ofrécele lo que hay.
+5. Resumen: con todo registrado, envía un resumen corto: producto, cantidad/oferta, total, nombre y la forma de entrega (local, dirección o agencia). Pregunta "¿Confirmamos tu pedido?".
+6. Confirmación: cuando acepte, llama confirm_order y cierra copiando TAL CUAL el texto "entrega" que devuelve confirm_order (con sus saltos de línea y emojis; no lo resumas ni lo reescribas). El pago se hace al retirar en el local o como lo coordine un asesor; no prometas pago contra entrega por transportadora ni tiempos que no estén en tus instrucciones.
+7. Después de confirmar (Etapa confirmado): la venta ya está hecha. No vuelvas a ofrecer ni a pedir datos. Responde sus dudas con el "Estado del pedido" del contexto. Si quiere cambiar un dato, corrígelo con update_order_data; si ya se envió o se entregó, pásalo a un asesor con handoff_to_human.
+${l.ficha ? `Ficha del local (cuando pregunte dónde queda, el horario o el teléfono, cópiala TAL CUAL con sus saltos de línea):\n${l.ficha}` : ""}`;
+}
+
+/** Inventario propio: dónde recibe el pedido, listo para copiar en la confirmación. */
+export function localDeliveryText(s: CheckoutState, l: LocalTurn): string {
+  const entrega = chosenDelivery(s, l.delivery);
+  const cargo = `🚚 ${chargeText(l.delivery, l.currency)}`;
+  if (entrega === "agencia") {
+    const ficha = agencyBlockFromRegistro(s.agencia);
+    return [`Te lo enviamos a la agencia Servientrega 👇`, ficha, cargo].filter(Boolean).join("\n");
+  }
+  if (entrega === "domicilio") {
+    const referencia = (s.referencia ?? "").replace(/\s*·?\s*Ubicación GPS: \S+/g, "").trim();
+    const dir = [s.direccion, referencia, s.ciudad].map((x) => x?.trim()).filter(Boolean);
+    return [`🏠 Te lo enviamos a: ${dir.join(", ")}`, cargo].join("\n");
+  }
+  const horas = l.delivery.horasApartado;
+  return [`Te lo guardamos${horas ? ` por ${horas} horas` : ""}. Lo retiras en 👇`, l.ficha]
+    .filter(Boolean)
+    .join("\n");
 }
 
 export const CONFIRMED_LABEL = "pedido_confirmado";
@@ -276,6 +343,8 @@ export interface TurnIO {
   agenciesNear?(lat: number, lon: number): Promise<AgencySearch>;
   /** Dirección aproximada de un punto GPS (calle, barrio, ciudad). */
   reverseGeocode?(lat: number, lon: number): Promise<DireccionGps | null>;
+  /** Inventario propio: ¿alcanza el stock para lo que pide? (unidades según la oferta). */
+  checkStock?(state: CheckoutState): Promise<{ ok: boolean; pide: number; disponible: number }>;
 }
 
 /** Tiempo máximo para la dirección aproximada de una ubicación GPS. */
@@ -384,6 +453,8 @@ export interface TurnInput {
   agencyFirst?: { homeCities: string[] } | null;
   /** Última ubicación GPS que compartió el cliente (activa use_location). */
   location?: GpsLocation | null;
+  /** Inventario propio (null = dropshipping con Dropi, el flujo de siempre). */
+  local?: LocalTurn | null;
   prompt: AgentPrompt;
   /** ¿La conversación ya tiene producto? (si no, se ofrece select_product) */
   hasProduct: boolean;
@@ -415,13 +486,23 @@ export async function runAgentTurn(t: TurnInput): Promise<TurnResult> {
   // Caché de prompt: la parte fija (instrucciones + catálogo + recursos) va primero y es
   // idéntica en cada turno, así el proveedor la reutiliza (Anthropic con cacheControl;
   // OpenAI, xAI y Gemini cachean prefijos automáticamente). Lo que cambia va después.
-  const checkCity = t.io.checkCity?.bind(t.io);
-  const findAgencies = t.io.findAgencies?.bind(t.io);
-  const chooseAgency = t.io.chooseAgency?.bind(t.io);
-  const rules = { agencyOnly: Boolean(t.agencyOnly && findAgencies) };
+  const local = t.local ?? null;
+  // Inventario propio: sin cobertura de Dropi; agencias solo si la tienda envía a agencia.
+  const checkCity = local ? undefined : t.io.checkCity?.bind(t.io);
+  const findAgencies = local && !local.delivery.agencia ? undefined : t.io.findAgencies?.bind(t.io);
+  const chooseAgency = findAgencies ? t.io.chooseAgency?.bind(t.io) : undefined;
+  const rules = local
+    ? {
+        local: {
+          local: local.delivery.local,
+          domicilio: local.delivery.domicilio,
+          agencia: local.delivery.agencia && Boolean(findAgencies),
+        },
+      }
+    : { agencyOnly: Boolean(t.agencyOnly && findAgencies) };
   const loc = t.location ?? null;
   const agenciesNear = findAgencies ? t.io.agenciesNear?.bind(t.io) : undefined;
-  const first = findAgencies && !rules.agencyOnly ? (t.agencyFirst ?? null) : null;
+  const first = findAgencies && !local && !rules.agencyOnly ? (t.agencyFirst ?? null) : null;
   /** Modo «agencia primero»: ¿se acepta domicilio en esa ciudad? */
   const homeOk = (ciudad?: string) => {
     if (!first) return true;
@@ -430,20 +511,27 @@ export async function runAgentTurn(t: TurnInput): Promise<TurnResult> {
   };
   const homeDenied = (ciudad?: string) =>
     `En ${ciudad || "esa ciudad"} la tienda no entrega a domicilio: solo retiro en agencia Servientrega. Explícaselo con amabilidad y ofrécele la agencia más cercana.`;
-  const locDomicilio = Boolean(loc && !rules.agencyOnly && (!first || first.homeCities.length));
+  const locDomicilio = Boolean(
+    loc &&
+      (local ? local.delivery.domicilio : !rules.agencyOnly && (!first || first.homeCities.length)),
+  );
   const locAgencia = Boolean(loc && agenciesNear && chooseAgency);
   const agencyPrompt =
     findAgencies &&
-    (rules.agencyOnly
-      ? AGENCY_PROMPT_SOLO
-      : first
-        ? AGENCY_PROMPT_PRIMERO(first.homeCities)
-        : AGENCY_PROMPT_OPCION);
+    (local
+      ? `- Envío a agencia Servientrega:\n${AGENCY_STEPS}`
+      : rules.agencyOnly
+        ? AGENCY_PROMPT_SOLO
+        : first
+          ? AGENCY_PROMPT_PRIMERO(first.homeCities)
+          : AGENCY_PROMPT_OPCION);
   const stableSystem = [
     t.prompt.text,
     [
       TOOLS_PROMPT,
-      salesFlowPrompt(rules.agencyOnly, Boolean(findAgencies), Boolean(first)),
+      local
+        ? localSalesFlowPrompt(local, Boolean(findAgencies))
+        : salesFlowPrompt(Boolean(rules.agencyOnly), Boolean(findAgencies), Boolean(first)),
       checkCity && CITY_PROMPT,
       agencyPrompt,
     ]
@@ -458,6 +546,10 @@ export async function runAgentTurn(t: TurnInput): Promise<TurnResult> {
 - Nombre de WhatsApp del cliente: ${t.context.customerName}
 - Teléfono del cliente: ${t.context.phone}
 ${describeCheckout(t.checkout, rules)}${
+  local && local.stock !== null
+    ? `\nStock disponible del producto: ${local.stock > 0 ? `${local.stock} unidades` : "AGOTADO"}`
+    : ""
+}${
   t.order
     ? `\nEstado del pedido: ${ORDER_STAGES[t.order.stage as OrderStage] ?? t.order.stage}${t.order.dropiOrderId ? ` · Dropi #${t.order.dropiOrderId}` : ""}${t.order.trackingCode ? ` · guía ${t.order.trackingCode}` : ""}${t.order.carrier ? ` · ${t.order.carrier}` : ""} · total ${t.order.total} ${t.order.currency}`
     : ""
@@ -481,7 +573,12 @@ ${describeCheckout(t.checkout, rules)}${
   const tools = {
     update_order_data: tool({
       description: "Registra o corrige datos del pedido que el cliente acaba de dar.",
-      inputSchema: checkoutUpdateSchema.omit({ etapa: true }),
+      // «entrega» (local | domicilio | agencia) solo existe con inventario propio.
+      inputSchema: (local
+        ? checkoutUpdateSchema.omit({ etapa: true })
+        : checkoutUpdateSchema.omit({ etapa: true, entrega: true })) as ReturnType<
+        typeof checkoutUpdateSchema.omit<{ etapa: true }>
+      >,
       execute: async (input) => {
         calls.push({ name: "update_order_data", input });
         const clean: Partial<CheckoutState> = Object.fromEntries(
@@ -515,9 +612,24 @@ ${describeCheckout(t.checkout, rules)}${
         if (faltan.length) return { ok: false, faltan };
         if (first && !state.agencia?.trim() && !homeOk(state.ciudad))
           return { ok: false, motivo: homeDenied(state.ciudad), faltan: ["agencia"] };
+        if (local && t.io.checkStock) {
+          const st = await t.io.checkStock(state).catch(() => null);
+          if (st && !st.ok)
+            return {
+              ok: false,
+              motivo:
+                st.disponible > 0
+                  ? `Solo quedan ${st.disponible} unidades y pidió ${st.pide}. Díselo y ofrécele lo disponible.`
+                  : "El producto está agotado. Díselo con amabilidad; no confirmes el pedido.",
+            };
+        }
+        if (local) {
+          const entrega = chosenDelivery(state, rules.local ?? local.delivery);
+          if (entrega) state = { ...state, entrega };
+        }
         state = { ...state, etapa: "confirmado" };
         await t.io.saveCheckout(state, CONFIRMED_LABEL);
-        return { ok: true, entrega: deliveryText(state) };
+        return { ok: true, entrega: local ? localDeliveryText(state, local) : deliveryText(state) };
       },
     }),
     handoff_to_human: tool({
@@ -639,6 +751,7 @@ ${describeCheckout(t.checkout, rules)}${
                     state = {
                       ...state,
                       agencia: a.registro,
+                      ...(local ? { entrega: "agencia" as const } : {}),
                       ciudad,
                       provincia,
                       etapa: state.etapa === "confirmado" ? "confirmado" : "datos",
@@ -731,6 +844,7 @@ ${describeCheckout(t.checkout, rules)}${
                 ciudad,
                 provincia,
                 direccion,
+                ...(local ? { entrega: "domicilio" as const } : {}),
                 referencia: withMapLink(state.referencia, mapsLink(loc)),
                 etapa: state.etapa === "confirmado" ? "confirmado" : "datos",
               };

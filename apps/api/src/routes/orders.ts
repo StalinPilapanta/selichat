@@ -6,6 +6,7 @@ import {
   decryptSecret,
   dropiOptionsSchema,
   encryptSecret,
+  LOCAL_DELIVERIES,
   LOCAL_STAGES,
   maskSecret,
   NOTICE_TEMPLATE_PARAMS,
@@ -13,6 +14,7 @@ import {
   nationalPhone,
   ORDER_STAGE_KEYS,
   type OrderStage,
+  OWN_STOCK_STAGES,
 } from "@chatea/shared";
 import { and, desc, eq, gte, inArray, lt, sql } from "drizzle-orm";
 import type { FastifyInstance } from "fastify";
@@ -52,6 +54,7 @@ import {
 import { createWebOrder, webOrderSchema } from "../orders/web.js";
 import { requireTenant } from "../plugins/tenant.js";
 import { advanceLead } from "../services/leads.js";
+import { expireHolds, loadStore, releaseForOrder } from "../services/store.js";
 import { storeName } from "../telegram/sales.js";
 
 const {
@@ -102,19 +105,21 @@ const orderPatch = z.object({
   cancel: z.boolean().optional(),
 });
 
-const manualOrder = z.object({
+const manualOrderBase = z.object({
   customer: z.object({
     nombre: z.string().trim().min(1, "Falta el nombre").max(120),
     apellido: z.string().trim().min(1, "Falta el apellido").max(120),
     telefono: z.string().trim().min(7, "Falta el teléfono").max(30),
     provincia: z.string().trim().max(80).default(""),
-    ciudad: z.string().trim().min(2, "Falta la ciudad").max(80),
-    direccion: z.string().trim().min(3, "Falta la dirección").max(300),
+    ciudad: z.string().trim().max(80).default(""),
+    direccion: z.string().trim().max(300).default(""),
     referencia: z.string().trim().max(300).default(""),
     email: z.string().trim().max(120).optional(),
     /** Retiro en agencia Servientrega: NOMBRE---SECTOR---DIRECCIÓN (la dirección es la de la agencia). */
     agencia: z.string().trim().max(400).optional(),
   }),
+  /** Inventario propio: retiro en el local, envío a domicilio o a agencia (sin Dropi). */
+  entrega: z.enum(LOCAL_DELIVERIES).optional(),
   items: z
     .array(
       z.object({
@@ -135,6 +140,22 @@ const manualOrder = z.object({
   /** Transportadora elegida para domicilio (vacío = la más barata al subir). */
   carrier: z.string().trim().max(60).nullable().optional(),
 });
+/** Ciudad y dirección son obligatorias salvo que el cliente retire en el local. */
+const needsAddress = (
+  o: { entrega?: string; customer: { ciudad: string; direccion: string } },
+  ctx: z.RefinementCtx,
+) => {
+  if (o.entrega === "local") return;
+  if (o.customer.ciudad.length < 2)
+    ctx.addIssue({ code: "custom", path: ["customer", "ciudad"], message: "Falta la ciudad" });
+  if (o.customer.direccion.length < 3)
+    ctx.addIssue({
+      code: "custom",
+      path: ["customer", "direccion"],
+      message: "Falta la dirección",
+    });
+};
+const manualOrder = manualOrderBase.superRefine(needsAddress);
 
 export async function orderRoutes(
   app: FastifyInstance,
@@ -523,8 +544,11 @@ export async function orderRoutes(
       };
       const from = dateOf(req.query.desde);
       const to = dateOf(req.query.hasta);
-      return withTenant(db, req.ctx.tenantId, (tx) =>
-        tx
+      return withTenant(db, req.ctx.tenantId, async (tx) => {
+        // Inventario propio: los apartados vencidos se cancelan y liberan su stock.
+        const store = await loadStore(tx);
+        if (store.mode === "propio") await expireHolds(tx, store);
+        return tx
           .select(selectOrder)
           .from(orders)
           .leftJoin(contacts, eq(contacts.id, orders.contactId))
@@ -536,14 +560,17 @@ export async function orderRoutes(
             ),
           )
           .orderBy(desc(orders.createdAt))
-          .limit(from ? ORDERS_RANGE_LIMIT : ORDERS_LIMIT),
-      );
+          .limit(from ? ORDERS_RANGE_LIMIT : ORDERS_LIMIT);
+      });
     },
   );
 
   /** Cotiza el envío con los datos del formulario (antes de crear o de subir el pedido). */
   app.post("/api/orders/quote", { preHandler: anyMember }, async (req, reply) => {
-    const body = manualOrder.omit({ upload: true }).safeParse(req.body);
+    const body = manualOrderBase
+      .omit({ upload: true })
+      .superRefine(needsAddress)
+      .safeParse(req.body);
     if (!body.success)
       return reply.code(400).send({
         error: "datos_invalidos",
@@ -574,9 +601,11 @@ export async function orderRoutes(
     const { upload, ...input } = body.data;
     try {
       const order = await createManualOrder(db, req.ctx.tenantId, input);
-      const result = upload
-        ? await uploadOrder(deps, req.ctx.tenantId, order.id, { actor: "humano" })
-        : null;
+      // Inventario propio: el pedido queda apartado; nunca se sube a Dropi.
+      const result =
+        upload && LOCAL_STAGES.includes(order.stage as OrderStage)
+          ? await uploadOrder(deps, req.ctx.tenantId, order.id, { actor: "humano" })
+          : null;
       return reply.code(201).send({ result, order: await loadOrder(req.ctx.tenantId, order.id) });
     } catch (e) {
       if (e instanceof OrderError)
@@ -591,7 +620,10 @@ export async function orderRoutes(
     { preHandler: anyMember },
     async (req, reply) => {
       if (!isUuid(req.params.id)) return reply.code(404).send({ error: "no_existe" });
-      const body = manualOrder.omit({ conversationId: true }).safeParse(req.body);
+      const body = manualOrderBase
+        .omit({ conversationId: true })
+        .superRefine(needsAddress)
+        .safeParse(req.body);
       if (!body.success)
         return reply.code(400).send({
           error: "datos_invalidos",
@@ -740,7 +772,9 @@ export async function orderRoutes(
       const res = await withTenant(db, req.ctx.tenantId, async (tx) => {
         const [o] = await tx.select().from(orders).where(eq(orders.id, req.params.id));
         if (!o) return { code: 404, error: "no_existe" } as const;
-        const local = LOCAL_STAGES.includes(o.stage as OrderStage);
+        // Inventario propio (apartado, por entregar, por enviar): se edita y cancela aquí.
+        const own = !o.dropiOrderId && OWN_STOCK_STAGES.includes(o.stage as OrderStage);
+        const local = own || LOCAL_STAGES.includes(o.stage as OrderStage);
         if (!local && (p.customer || p.rateType || p.cancel))
           return {
             code: 409,
@@ -756,6 +790,7 @@ export async function orderRoutes(
             ...(p.cancel ? { stage: "cancelado" } : {}),
           })
           .where(eq(orders.id, o.id));
+        if (p.cancel && own) await releaseForOrder(tx, o.id, req.ctx.userId);
         // Cancelado y sin otro pedido vivo: el lead queda perdido.
         if (p.cancel && o.conversationId) {
           const [other] = await tx

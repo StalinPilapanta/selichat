@@ -37,11 +37,13 @@ import {
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { InventoryModeSwitch } from "@/components/settings/InventoryModeSwitch";
 import { Logo } from "@/components/ui";
 import { api } from "@/lib/api";
 import { useBranding } from "@/lib/branding";
 import { INTEGRATIONS } from "@/lib/integrations";
 import { type MessageAlerts, useAlertPrefs, useBrowserNotices } from "@/lib/order-alerts";
+import { useStoreMode } from "@/lib/store-mode";
 
 export type NavItem = {
   href: string;
@@ -185,12 +187,15 @@ function NavLinks({
 }) {
   const pathname = usePathname();
   const [open, setOpen] = useState<Record<string, boolean>>({});
+  // Inventario propio: el espía de productos (de Dropi) no aplica.
+  const { own } = useStoreMode();
   return (
     <nav className={compact ? "space-y-3" : "space-y-5"}>
       {NAV.map((g) => {
         const anyActive = g.items.some((i) => !i.soon && isActive(pathname, i.href));
+        const visible = own ? g.items.filter((i) => i.href !== "/panel/espia") : g.items;
         // Contraído: de las integraciones solo «Todas» (el resto está en su página).
-        const items = compact && g.collapsible ? g.items.slice(0, 1) : g.items;
+        const items = compact && g.collapsible ? visible.slice(0, 1) : visible;
         const expanded = compact || !g.collapsible || open[g.title] || anyActive;
         return (
           <div key={g.title}>
@@ -901,6 +906,8 @@ export function AppShell({
           <div className="space-y-2 px-3 pb-3">
             {shopChip}
             {storeSwitcher}
+            {/* Celular: el switch del tipo de tienda va en el menú (arriba no cabe). */}
+            {mode === "drawer" && <InventoryModeSwitch />}
           </div>
         )}
         {mode === "drawer" && (
@@ -999,6 +1006,7 @@ export function AppShell({
             <InlineSearch autoFocusKey />
           </div>
           <div className="ml-auto flex shrink-0 items-center gap-1">
+            <InventoryModeSwitch className="mr-2" />
             <BellMenu nav={nav} />
             <ThemeToggle />
             <UserMenu user={user} onSignOut={onSignOut} topbar />

@@ -34,6 +34,7 @@ export async function productRoutes(app: FastifyInstance, opts: { auth: Auth; db
           currency: products.currency,
           imageUrl: products.imageUrl,
           dropiProductId: products.dropiProductId,
+          stock: products.stock,
           updatedAt: products.updatedAt,
           // Nombres calificados a mano: dentro de la subconsulta drizzle no prefija las columnas.
           triggers: sql<number>`(select count(*)::int from product_triggers pt where pt.product_id = "products"."id")`,

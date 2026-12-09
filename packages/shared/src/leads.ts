@@ -41,6 +41,7 @@ export const LOST_REASONS = {
   no_interesa: "Ya no le interesa",
   cancelo: "Canceló el pedido",
   devuelto: "Pedido devuelto",
+  no_retiro: "No retiró el pedido",
   otro: "Otro",
 } as const;
 export type LostReason = keyof typeof LOST_REASONS;

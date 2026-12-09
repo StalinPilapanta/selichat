@@ -7,14 +7,21 @@
  *   evalúa criterios (pide los datos que faltan, no repite preguntas, precio correcto…).
  */
 import { type Database, withTenant } from "@chatea/db";
-import type { CheckoutState } from "@chatea/shared";
+import { type CheckoutState, storeBlock } from "@chatea/shared";
 import { generateText, type ModelMessage, Output } from "ai";
 import { z } from "zod";
 import type { ModelResolver } from "../ai/models.js";
 import { agencySettings, findAgencies, resolveAgency } from "../carriers/servientrega.js";
 import { type DropiDeps, loadDropi, resolvePlace } from "../orders/service.js";
 import { loadProduct } from "../services/catalog.js";
-import { type AgentPrompt, loadAgentPrompt, runAgentTurn, tenantInfo } from "./engine.js";
+import { loadStore } from "../services/store.js";
+import {
+  type AgentPrompt,
+  type LocalTurn,
+  loadAgentPrompt,
+  runAgentTurn,
+  tenantInfo,
+} from "./engine.js";
 import { splitReply } from "./format.js";
 import type { AgencyDeps } from "./sales-agent.js";
 
@@ -56,18 +63,37 @@ async function context(deps: SimDeps, tenantId: string, productId: string) {
   });
   if (!loaded) throw new SimError("producto_no_existe");
   const resolved = await deps.resolveModel(tenantId, "ventas");
+  // Inventario propio: mismo flujo que el bot real (formas de entrega, ficha y stock).
+  const store = await withTenant(deps.db, tenantId, loadStore);
+  const local: LocalTurn | null =
+    store.mode === "propio"
+      ? {
+          delivery: store.delivery,
+          ficha: storeBlock(store.location),
+          currency: store.currency,
+          stock: loaded.product.stock ?? null,
+        }
+      : null;
   // Mismas herramientas que en WhatsApp: cobertura de Dropi y agencias (solo lectura).
-  const dropi = deps.dropi ? await loadDropi({ db: deps.db, ...deps.dropi }, tenantId) : null;
+  const dropi =
+    deps.dropi && !local ? await loadDropi({ db: deps.db, ...deps.dropi }, tenantId) : null;
   const delivery = deps.agencies?.url
     ? await agencySettings(deps.db, tenantId, deps.agencies.encryptionKey)
     : { mode: "off" as const, homeCities: [] as string[] };
-  const mode = delivery.mode;
-  const agencies = mode !== "off" ? deps.agencies : null;
+  const mode = local ? ("off" as const) : delivery.mode;
+  const agencies = local
+    ? local.delivery.agencia
+      ? deps.agencies
+      : null
+    : mode !== "off"
+      ? deps.agencies
+      : null;
   return {
     tenant,
     resolved,
     dropi,
     agencies,
+    local,
     agencyOnly: mode === "solo",
     agencyFirst: mode === "primero" ? { homeCities: delivery.homeCities } : null,
     db: deps.db,
@@ -105,6 +131,7 @@ async function agentReply(
   const turn = await runAgentTurn({
     resolved: c.resolved,
     prompt,
+    local: c.local,
     agencyOnly: c.agencyOnly,
     agencyFirst: c.agencyFirst,
     hasProduct: true,

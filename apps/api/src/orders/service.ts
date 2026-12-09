@@ -5,6 +5,7 @@
 import { type Database, schema, type Tx, withTenant } from "@chatea/db";
 import {
   type CheckoutState,
+  chosenDelivery,
   DROPI_COUNTRIES,
   type DropiCountry,
   type DropiOptions,
@@ -12,10 +13,12 @@ import {
   dropiOptionsSchema,
   encryptSecret,
   LOCAL_STAGES,
+  type LocalDelivery,
   nationalPhone,
   nextStage,
   normPlace,
   type OrderStage,
+  OWN_STOCK_STAGES,
   parseQuantity,
   splitName,
   stageFromDropi,
@@ -34,6 +37,7 @@ import {
 import { DropiMcpClient, type McpTokens } from "../dropi/mcp.js";
 import { type FullProduct, loadProduct } from "../services/catalog.js";
 import { advanceLead, syncLeadFromOrder } from "../services/leads.js";
+import { loadStore, reserveForOrder, stageForDelivery } from "../services/store.js";
 import { attachToLatestConversation, hasOpenOrder, linkOrder, pendingOrderOf } from "./link.js";
 
 const {
@@ -516,6 +520,8 @@ export const ORDER_OPEN: OrderStage[] = [
   "en_transito",
   "en_oficina",
   "novedad",
+  // Inventario propio: apartado en el local, por entregar a domicilio o por enviar a agencia.
+  ...OWN_STOCK_STAGES,
 ];
 
 /**
@@ -632,9 +638,20 @@ export async function createOrderFromConversation(
     const product = await loadProduct(tx, row.conv.productId);
     if (!product) throw new OrderError("El producto ya no existe.");
     const [settings] = await tx.select().from(tenantSettings);
+    // Inventario propio: no va a Dropi; nace apartado, por entregar o por enviar.
+    const own = settings?.inventoryMode === "propio";
+    const store = own ? await loadStore(tx) : null;
+    const entrega = store ? chosenDelivery(st, store.delivery) : undefined;
 
     const quantity = quantityFor(product, st.cantidad);
-    const { total, line } = orderLine(product, quantity, st.variante, !st.agencia?.trim());
+    const built = orderLine(product, quantity, st.variante, own ? false : !st.agencia?.trim());
+    const { line } = built;
+    // Envío con costo fijo de la tienda (domicilio o agencia).
+    const shipping =
+      store && entrega && entrega !== "local" && store.delivery.costoEnvio
+        ? Number(store.delivery.costoEnvio)
+        : 0;
+    const total = built.total + shipping;
     const customer: OrderCustomer = {
       ...splitName(st.nombre ?? row.contact.name ?? row.contact.profileName ?? ""),
       telefono: (st.telefono ?? "").replace(/\D/g, "") || row.contact.phone,
@@ -656,8 +673,16 @@ export async function createOrderFromConversation(
         customer,
         items,
         total: total.toFixed(2),
+        ...(own
+          ? {
+              stage: stageForDelivery(entrega),
+              shippingCost: shipping ? shipping.toFixed(2) : null,
+            }
+          : {}),
         currency: product.currency || settings?.currency || "USD",
         notes: [
+          own && entrega === "local" && "RETIRO EN EL LOCAL",
+          own && entrega === "domicilio" && "ENVÍO A DOMICILIO",
           st.agencia && `RETIRO EN AGENCIA: ${st.agencia.split("---")[0]}`,
           st.cantidad && `Oferta: ${st.cantidad}`,
           st.notas,
@@ -667,6 +692,7 @@ export async function createOrderFromConversation(
       })
       .returning();
     if (!order) throw new OrderError("No se pudo crear el pedido.");
+    if (own) await reserveForOrder(tx, order);
     // Pedido = lead ganado (aunque estuviera perdido: el cliente volvió y compró).
     await advanceLead(tx, conversationId, "ganado", { force: true });
     // Con pedido la venta está cerrada: no más recordatorios de venta para esta conversación.
@@ -702,6 +728,8 @@ export interface ManualOrderInput {
   conversationId?: string;
   /** Transportadora elegida a mano para domicilio (vacío = la más barata al subir). */
   carrier?: string | null;
+  /** Inventario propio: cómo recibe el cliente (sin Dropi). */
+  entrega?: LocalDelivery;
 }
 
 /** Transportadora que se guarda en el pedido: agencia = Servientrega; domicilio = la elegida. */
@@ -920,6 +948,16 @@ export async function createManualOrder(db: Database, tenantId: string, input: M
     const national = nationalPhone(input.customer.telefono, country);
     if (national.length < 6) throw new OrderError("El teléfono no parece válido.");
     const { lines, total, currency } = await priceManual(tx, input, settings?.currency || "USD");
+    // Inventario propio: nace apartado / por entregar / por enviar y aparta el stock.
+    const own = settings?.inventoryMode === "propio";
+    const entrega: LocalDelivery | undefined = own
+      ? (input.entrega ??
+        (input.customer.agencia?.trim()
+          ? "agencia"
+          : input.customer.direccion?.trim()
+            ? "domicilio"
+            : "local"))
+      : undefined;
 
     let contactId: string | null = null;
     if (input.conversationId) {
@@ -967,9 +1005,11 @@ export async function createManualOrder(db: Database, tenantId: string, input: M
         rateType: input.rateType,
         notes: manualNotes(input),
         carrier: chosenCarrier(input),
+        ...(own ? { stage: stageForDelivery(entrega) } : {}),
       })
       .returning();
     if (!order) throw new OrderError("No se pudo crear el pedido.");
+    if (own) await reserveForOrder(tx, order);
     // Pedido = lead ganado; con pedido no siguen los recordatorios de venta. Creado fuera del
     // chat: si ese teléfono ya escribió por WhatsApp, queda en su conversación (avisos, lead).
     let conversationId: string | null = input.conversationId ?? null;

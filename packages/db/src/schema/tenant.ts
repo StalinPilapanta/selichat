@@ -15,6 +15,24 @@ import { tenantId, timestamps } from "./columns.js";
  * (ver drizzle/0001_rls.sql). La app solo puede leer/escribir filas del tenant
  * fijado con `withTenant()`.
  */
+/** Ficha del local físico (inventario propio); valida @chatea/shared storeLocationSchema. */
+export interface StoreLocation {
+  nombre: string;
+  direccion: string;
+  referencia: string;
+  horario: string;
+  telefono: string;
+  mapaUrl: string;
+}
+/** Formas de entrega con inventario propio; valida @chatea/shared localDeliverySchema. */
+export interface LocalDeliveryConfig {
+  local: boolean;
+  domicilio: boolean;
+  agencia: boolean;
+  horasApartado: number;
+  mensajeCargo: string;
+  costoEnvio: string;
+}
 /** País, moneda, zona horaria y horario de envío de mensajes del tenant. */
 export const tenantSettings = pgTable("tenant_settings", {
   tenantId: tenantId().primaryKey(),
@@ -32,6 +50,12 @@ export const tenantSettings = pgTable("tenant_settings", {
   brandName: text("brand_name"),
   brandColor: text("brand_color"),
   logoUrl: text("logo_url"),
+  /** dropshipping (Dropi) | propio (inventario propio, ver @chatea/shared store). */
+  inventoryMode: text("inventory_mode").notNull().default("dropshipping"),
+  /** Inventario propio: ficha del local físico. */
+  storeLocation: jsonb("store_location").$type<StoreLocation>(),
+  /** Inventario propio: formas de entrega, plazo del apartado y cargo de envío. */
+  localDelivery: jsonb("local_delivery").$type<LocalDeliveryConfig>(),
   /** Ventas reportadas a Meta (Conversions API para WhatsApp); null = apagado. */
   metaConversions: jsonb("meta_conversions").$type<Record<string, unknown>>(),
   ...timestamps,

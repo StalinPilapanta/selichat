@@ -1,11 +1,13 @@
 "use client";
 /** Formulario de pedido compartido por Pedidos y la ficha de la conversación. */
+import { enabledDeliveries } from "@chatea/shared";
 import { Plus, Trash2, X } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { type FingerprintData, FingerprintView } from "@/components/Fingerprint";
 import { ErrorText } from "@/components/ui";
 import { api, errorMessage } from "@/lib/api";
+import { useStoreMode } from "@/lib/store-mode";
 import { CarrierSelector } from "./CarrierSelector";
 
 type ProductRow = { id: string; name: string; price: string; currency: string; status: string };
@@ -261,6 +263,8 @@ function agencyFromRegistro(registro: string): AgencyOpt {
  * para armarlo desde una conversación con lo que juntó el chat y para corregir uno que aún
  * no está en Dropi antes de subirlo.
  */
+type Delivery = "local" | "domicilio" | "agencia";
+
 export function OrderFormPanel({
   onClose,
   onCreated,
@@ -302,9 +306,18 @@ export function OrderFormPanel({
   const [error, setError] = useState("");
   const [places, setPlaces] = useState<Places | null>(null);
   const [placesError, setPlacesError] = useState("");
-  const [delivery, setDelivery] = useState<"domicilio" | "agencia">(
-    startAgency ? "agencia" : "domicilio",
-  );
+  const [delivery, setDelivery] = useState<Delivery>(startAgency ? "agencia" : "domicilio");
+  /** Inventario propio: retiro en el local / domicilio / agencia; nunca se sube a Dropi. */
+  const store = useStoreMode();
+  const own = store.own;
+  // Pedido nuevo en inventario propio: arranca con la primera forma de entrega activa.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: solo al saber el tipo de tienda
+  useEffect(() => {
+    if (!own || initial) return;
+    const first = enabledDeliveries(store.delivery)[0];
+    if (first) setDelivery(first);
+    setUpload(false);
+  }, [own]);
   const [agency, setAgency] = useState<AgencyOpt | null>(startAgency);
   /** Dirección de la agencia, editable (p. ej. «retira su hermano Juan»). */
   const [agencyText, setAgencyText] = useState(startAgency?.registro ?? "");
@@ -339,7 +352,7 @@ export function OrderFormPanel({
     if (!initial)
       api<{ mode: string }>("/api/agencies")
         .then((r) => {
-          if (r.mode === "solo" || r.mode === "primero") setDelivery("agencia");
+          if ((r.mode === "solo" || r.mode === "primero") && !own) setDelivery("agencia");
         })
         .catch(() => {});
     api<ProductRow[]>("/api/products")
@@ -353,7 +366,7 @@ export function OrderFormPanel({
       .catch((e) => setError(errorMessage(e)));
     // Solo dueños/admin leen la integración; si responde, se sugiere subir al guardar.
     api<{ connected?: boolean }>("/api/integrations/dropi")
-      .then((d) => setUpload(Boolean(d.connected) && uploadByDefault !== false))
+      .then((d) => setUpload(Boolean(d.connected) && uploadByDefault !== false && !own))
       .catch(() => {});
   }, []);
 
@@ -395,7 +408,7 @@ export function OrderFormPanel({
       ...(delivery === "agencia" ? { direccion: "" } : {}),
     }));
   };
-  const switchDelivery = (d: "domicilio" | "agencia") => {
+  const switchDelivery = (d: Delivery) => {
     if (d === delivery) return;
     setDelivery(d);
     setAgency(null);
@@ -436,9 +449,11 @@ export function OrderFormPanel({
         ? "El teléfono está incompleto (mínimo 9 dígitos)."
         : "Ingresa el teléfono o WhatsApp.",
     },
-    hasPlaces &&
+    delivery !== "local" &&
+      hasPlaces &&
       !customer.provincia && { key: "provincia", label: "provincia", msg: "Elige la provincia." },
-    !customer.ciudad.trim() && { key: "ciudad", label: "ciudad", msg: "Elige la ciudad." },
+    delivery !== "local" &&
+      !customer.ciudad.trim() && { key: "ciudad", label: "ciudad", msg: "Elige la ciudad." },
     delivery === "domicilio" &&
       customer.direccion.trim().length < 3 && {
         key: "direccion",
@@ -495,7 +510,8 @@ export function OrderFormPanel({
     total: totalNum,
     rateType,
     notes,
-    carrier: delivery === "domicilio" ? carrier : null,
+    carrier: delivery === "domicilio" && !own ? carrier : null,
+    ...(own ? { entrega: delivery } : {}),
   });
 
   async function save(e: React.FormEvent<HTMLFormElement>) {
@@ -576,7 +592,7 @@ export function OrderFormPanel({
             {hint("telefono")}
           </label>
           <PhoneFingerprint phone={customer.telefono} />
-          {!places ? (
+          {delivery === "local" ? null : !places ? (
             <p className="text-xs text-zinc-500">Cargando provincias y ciudades de Dropi…</p>
           ) : hasPlaces ? (
             <div className="grid grid-cols-2 gap-2">
@@ -636,12 +652,27 @@ export function OrderFormPanel({
 
           <fieldset>
             <legend className="label">Entrega</legend>
-            <div className="grid grid-cols-2 gap-1 rounded-lg border border-zinc-200 p-1 dark:border-zinc-800">
-              {(
-                [
-                  ["domicilio", "A domicilio"],
-                  ["agencia", "Retiro en agencia Servientrega"],
-                ] as const
+            <div
+              className={`grid gap-1 rounded-lg border border-zinc-200 p-1 dark:border-zinc-800 ${
+                own ? "grid-cols-3" : "grid-cols-2"
+              }`}
+            >
+              {(own
+                ? enabledDeliveries(store.delivery).map(
+                    (k) =>
+                      [
+                        k,
+                        k === "local"
+                          ? "Retira en el local"
+                          : k === "domicilio"
+                            ? "A domicilio"
+                            : "Agencia Servientrega",
+                      ] as const,
+                  )
+                : ([
+                    ["domicilio", "A domicilio"],
+                    ["agencia", "Retiro en agencia Servientrega"],
+                  ] as const)
               ).map(([k, label]) => (
                 <button
                   key={k}
@@ -660,7 +691,12 @@ export function OrderFormPanel({
             </div>
           </fieldset>
 
-          {delivery === "domicilio" ? (
+          {delivery === "local" ? (
+            <p className="rounded-lg bg-violet-50 px-3 py-2 text-sm text-violet-900 dark:bg-violet-950 dark:text-violet-200">
+              El pedido queda apartado para que el cliente lo retire en tu local
+              {store.location.nombre ? ` (${store.location.nombre})` : ""}.
+            </p>
+          ) : delivery === "domicilio" ? (
             <>
               <label className="block">
                 <span className="label">Dirección</span>
@@ -822,37 +858,45 @@ export function OrderFormPanel({
               </span>
             </label>
           </div>
-          <CarrierSelector
-            ready={
-              lines.length > 0 &&
-              customer.ciudad.trim().length >= 2 &&
-              (delivery === "domicilio" || Boolean(agency))
-            }
-            agencia={delivery === "agencia"}
-            carrier={carrier}
-            onCarrier={setCarrier}
-            rateType={rateType}
-            onRateType={setRateType}
-            body={payload}
-            // Cambia lo que se cotiza: la cotización anterior ya no vale.
-            stamp={JSON.stringify([
-              customer.ciudad,
-              customer.provincia,
-              delivery,
-              agency?.registro,
-              lines,
-              rateType,
-              totalNum,
-            ])}
-          />
+          {!own && (
+            <CarrierSelector
+              ready={
+                lines.length > 0 &&
+                customer.ciudad.trim().length >= 2 &&
+                (delivery === "domicilio" || Boolean(agency))
+              }
+              agencia={delivery === "agencia"}
+              carrier={carrier}
+              onCarrier={setCarrier}
+              rateType={rateType}
+              onRateType={setRateType}
+              body={payload}
+              // Cambia lo que se cotiza: la cotización anterior ya no vale.
+              stamp={JSON.stringify([
+                customer.ciudad,
+                customer.provincia,
+                delivery,
+                agency?.registro,
+                lines,
+                rateType,
+                totalNum,
+              ])}
+            />
+          )}
           <label className="block">
             <span className="label">Notas</span>
             <input className="input" value={notes} onChange={(e) => setNotes(e.target.value)} />
           </label>
-          <label className="flex items-center gap-2 text-sm">
-            <input type="checkbox" checked={upload} onChange={(e) => setUpload(e.target.checked)} />
-            Subir a Dropi al guardar
-          </label>
+          {!own && (
+            <label className="flex items-center gap-2 text-sm">
+              <input
+                type="checkbox"
+                checked={upload}
+                onChange={(e) => setUpload(e.target.checked)}
+              />
+              Subir a Dropi al guardar
+            </label>
+          )}
         </section>
 
         {tried && missing.length > 0 && (

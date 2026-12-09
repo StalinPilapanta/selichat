@@ -32,6 +32,7 @@ import { orderRoutes } from "./routes/orders.js";
 import { productRoutes } from "./routes/products.js";
 import { promptRoutes } from "./routes/prompts.js";
 import { spyRoutes } from "./routes/spy.js";
+import { storeRoutes } from "./routes/store.js";
 import { telegramRoutes } from "./routes/telegram.js";
 import { tenantRoutes } from "./routes/tenant.js";
 import { uploadRoutes } from "./routes/uploads.js";
@@ -272,6 +273,7 @@ export async function buildApp(env: Env, deps: AppDeps = {}) {
       if (conversationId) bus.publish(tenantId, { type: "conversation", conversationId });
     },
   });
+  await app.register(storeRoutes, { auth, db, wa, bus });
   await app.register(inboxRoutes, { auth, db, bus, wa, uploadDir: env.UPLOAD_DIR });
   await app.register(leadRoutes, { auth, db, bus });
   await app.register(dashboardRoutes, { auth, db, encryptionKey: env.ENCRYPTION_KEY });

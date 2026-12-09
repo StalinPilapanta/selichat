@@ -234,6 +234,7 @@ function AdCard({ r }: { r: AdReferralData }) {
           className="max-h-56 w-full rounded-lg bg-black object-contain"
         />
       ) : image ? (
+        // biome-ignore lint/performance/noImgElement: imagen del anuncio servida por Meta
         <img
           src={image}
           alt={r.headline ?? "Imagen del anuncio"}

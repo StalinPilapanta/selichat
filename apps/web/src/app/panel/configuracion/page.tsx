@@ -16,10 +16,12 @@ import {
   Trash2,
 } from "lucide-react";
 import { useEffect, useState } from "react";
+import { StoreSettings } from "@/components/settings/StoreSettings";
 import { ErrorText, PageHeader } from "@/components/ui";
 import { api, errorMessage, uploadFile } from "@/lib/api";
 import { authClient, useActiveOrganization } from "@/lib/auth-client";
 import { useBranding } from "@/lib/branding";
+import { useCanManageStore } from "@/lib/store-mode";
 
 type Settings = {
   country: string;
@@ -75,6 +77,7 @@ function timezoneOptions(current: string) {
 }
 
 export default function Page() {
+  const canManage = useCanManageStore();
   const [s, setS] = useState<Settings | null>(null);
   const [error, setError] = useState("");
   const [saved, setSaved] = useState(false);
@@ -105,8 +108,9 @@ export default function Page() {
       <PageHeader
         icon={SettingsIcon}
         title="Configuración"
-        description="País, moneda y horario en que los agentes pueden escribir a tus clientes."
+        description="Tipo de tienda, país, moneda y horario en que los agentes pueden escribir a tus clientes."
       />
+      <StoreSettings canEdit={canManage} />
       <form onSubmit={save} className="card grid gap-4 sm:grid-cols-2">
         <div className="flex items-start gap-3 sm:col-span-2">
           <span className="grid size-10 shrink-0 place-items-center rounded-2xl bg-brand-50 text-brand-700 dark:bg-brand-950 dark:text-brand-300">

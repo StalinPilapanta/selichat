@@ -3,6 +3,12 @@ import { z } from "zod";
 /** Etapas canónicas del pedido (columnas del tablero de Pedidos). */
 export const ORDER_STAGES = {
   pendiente_subida: "Por subir a Dropi",
+  /** Inventario propio: el cliente retira en el local. */
+  apartado: "Apartado (retiro en local)",
+  /** Inventario propio: se envía a domicilio. */
+  por_entregar: "Por entregar a domicilio",
+  /** Inventario propio: se envía a una agencia Servientrega. */
+  por_enviar: "Por enviar a agencia",
   revision: "Revisar (riesgo)",
   error_subida: "Error al subir",
   por_confirmar: "Pendiente confirmación",
@@ -20,6 +26,11 @@ export const ORDER_STAGE_KEYS = Object.keys(ORDER_STAGES) as OrderStage[];
 
 /** Etapas en las que el pedido todavía no está en Dropi (se puede editar y subir). */
 export const LOCAL_STAGES: OrderStage[] = ["pendiente_subida", "revision", "error_subida"];
+/**
+ * Inventario propio: pedidos que esperan que el cliente retire o que la tienda los envíe.
+ * Nunca se suben a Dropi; un asesor los marca como vendidos (entregado) o los cancela.
+ */
+export const OWN_STOCK_STAGES: OrderStage[] = ["apartado", "por_entregar", "por_enviar"];
 
 const normStatus = (s: string) =>
   s

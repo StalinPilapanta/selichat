@@ -5,6 +5,7 @@ import {
   LOCAL_STAGES,
   ORDER_STAGES,
   type OrderStage,
+  OWN_STOCK_STAGES,
 } from "@chatea/shared";
 import { KanbanSquare, List, MessageCircle, Package, Plus, Upload, X } from "lucide-react";
 import Link from "next/link";
@@ -13,6 +14,7 @@ import { Suspense, useCallback, useEffect, useState } from "react";
 import { OrderFormPanel, orderFormInitial } from "@/components/orders/OrderForm";
 import { ErrorText, PageHeader } from "@/components/ui";
 import { api, errorMessage } from "@/lib/api";
+import { useStoreMode } from "@/lib/store-mode";
 
 type Customer = {
   nombre: string;
@@ -70,7 +72,21 @@ const COLUMNS: { title: string; stages: OrderStage[] }[] = [
   { title: "Devuelto / cancelado", stages: ["devolucion", "cancelado"] },
 ];
 
+/** Inventario propio: pedidos apartados o por despachar (no van a Dropi). */
+const OWN_COLUMN = {
+  title: "Apartados / por despachar",
+  stages: ["apartado", "por_entregar", "por_enviar"] as OrderStage[],
+};
+/** Con inventario propio (o si hay pedidos así) se suma la columna de apartados al inicio. */
+const columnsFor = (own: boolean, orders: { stage: OrderStage }[]) =>
+  own || orders.some((o) => OWN_COLUMN.stages.includes(o.stage))
+    ? [OWN_COLUMN, ...COLUMNS]
+    : COLUMNS;
+
 const STAGE_STYLE: Partial<Record<OrderStage, string>> = {
+  apartado: "bg-violet-100 text-violet-800 dark:bg-violet-950 dark:text-violet-200",
+  por_entregar: "bg-violet-100 text-violet-800 dark:bg-violet-950 dark:text-violet-200",
+  por_enviar: "bg-violet-100 text-violet-800 dark:bg-violet-950 dark:text-violet-200",
   error_subida: "bg-red-100 text-red-800 dark:bg-red-950 dark:text-red-200",
   revision: "bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-200",
   novedad: "bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-200",
@@ -200,6 +216,14 @@ function OrderPanel({
   }, [load]);
 
   const local = o ? LOCAL_STAGES.includes(o.stage) && !o.dropiOrderId : false;
+  const store = useStoreMode();
+  // Inventario propio: apartado / por entregar / por enviar, o enviado sin Dropi.
+  const ownOpen = o ? !o.dropiOrderId && OWN_STOCK_STAGES.includes(o.stage) : false;
+  const ownShipped = o
+    ? !o.dropiOrderId && o.stage === "en_transito" && (store.own || o.carrier !== null)
+    : false;
+  const [tracking, setTracking] = useState("");
+  const [carrierName, setCarrierName] = useState("");
 
   async function run(label: string, fn: () => Promise<unknown>) {
     setBusy(label);
@@ -231,6 +255,34 @@ function OrderPanel({
     });
   const cancel = () => {
     if (!confirm("¿Cancelar este pedido? No se subirá a Dropi.")) return;
+    run("cancelar", () => api(`/api/orders/${id}`, { method: "PATCH", body: { cancel: true } }));
+  };
+  /** Inventario propio: marcar enviado (con guía) o vendido; avisa al cliente si se puede. */
+  const ownAction = (action: "enviado" | "vendido") =>
+    run(action, async () => {
+      const r = await api<{ notified: boolean }>(`/api/orders/${id}/own-stock`, {
+        method: "POST",
+        body: {
+          action,
+          ...(action === "enviado"
+            ? {
+                trackingCode: tracking.trim() || undefined,
+                carrier: carrierName.trim() || undefined,
+              }
+            : {}),
+        },
+      });
+      setNote(
+        `${action === "vendido" ? "Marcado como vendido ✓" : "Marcado como enviado ✓"}${
+          r.notified
+            ? " Le avisamos al cliente por WhatsApp."
+            : " (No se avisó al cliente: la ventana de 24 h de WhatsApp está cerrada o no hay chat.)"
+        }`,
+      );
+    });
+  const noShow = () => {
+    if (!confirm("¿El cliente no vino? Se cancela el pedido y el stock vuelve a estar disponible."))
+      return;
     run("cancelar", () => api(`/api/orders/${id}`, { method: "PATCH", body: { cancel: true } }));
   };
 
@@ -298,7 +350,11 @@ function OrderPanel({
                 </div>
               ))}
               <div className="mt-1 flex justify-between border-t border-zinc-200 pt-1 font-medium dark:border-zinc-800">
-                <span>Total ({o.rateType === "CON RECAUDO" ? "contra entrega" : "pagado"})</span>
+                <span>
+                  {ownOpen || ownShipped || (store.own && !o.dropiOrderId && !local)
+                    ? "Total"
+                    : `Total (${o.rateType === "CON RECAUDO" ? "contra entrega" : "pagado"})`}
+                </span>
                 <span>{money(o)}</span>
               </div>
               {o.notes && <p className="mt-1 text-xs text-zinc-500">{o.notes}</p>}
@@ -336,7 +392,7 @@ function OrderPanel({
                   </div>
                 ))}
               </dl>
-              {!local && (
+              {!local && o.dropiOrderId && (
                 <p className="text-xs text-zinc-500">
                   Ya está en Dropi: los cambios de dirección o cancelación se hacen en Dropi.
                 </p>
@@ -374,6 +430,65 @@ function OrderPanel({
                 >
                   Cancelar pedido
                 </button>
+              </div>
+            )}
+            {(ownOpen || ownShipped) && (
+              <div className="space-y-3 rounded-lg border border-violet-200 bg-violet-50 p-3 text-sm dark:border-violet-900 dark:bg-violet-950">
+                <p className="font-medium">
+                  {o.stage === "apartado"
+                    ? "Apartado: el cliente lo retira en tu local."
+                    : o.stage === "por_entregar"
+                      ? "Por entregar a domicilio."
+                      : o.stage === "por_enviar"
+                        ? "Por enviar a la agencia Servientrega."
+                        : "Enviado: márcalo vendido cuando el cliente lo reciba."}
+                </p>
+                {(o.stage === "por_entregar" || o.stage === "por_enviar") && (
+                  <div className="grid gap-2 sm:grid-cols-2">
+                    <input
+                      className="input"
+                      placeholder="Número de guía (opcional)"
+                      value={tracking}
+                      onChange={(e) => setTracking(e.target.value)}
+                    />
+                    <input
+                      className="input"
+                      placeholder={
+                        o.stage === "por_enviar" ? "SERVIENTREGA" : "Transportadora o motorizado"
+                      }
+                      value={carrierName}
+                      onChange={(e) => setCarrierName(e.target.value)}
+                    />
+                    <button
+                      type="button"
+                      className="btn-secondary sm:col-span-2"
+                      disabled={!!busy}
+                      onClick={() => ownAction("enviado")}
+                    >
+                      {busy === "enviado" ? "Guardando…" : "Marcar enviado"}
+                    </button>
+                  </div>
+                )}
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    className="btn"
+                    disabled={!!busy}
+                    onClick={() => ownAction("vendido")}
+                  >
+                    {busy === "vendido" ? "Guardando…" : "Vendido"}
+                  </button>
+                  {ownOpen && (
+                    <button
+                      type="button"
+                      className="btn-ghost text-red-600"
+                      disabled={!!busy}
+                      onClick={noShow}
+                    >
+                      {o.stage === "apartado" ? "No vino" : "Cancelar pedido"}
+                    </button>
+                  )}
+                </div>
               </div>
             )}
             {o.conversationId ? (
@@ -493,7 +608,10 @@ function OrdersList({
   match,
   version,
   onOpen,
+  columns,
 }: {
+  /** Columnas del tablero (con inventario propio suma la de apartados). */
+  columns: { title: string; stages: OrderStage[] }[];
   /** Buscador y etapa que vienen de la página (los mismos del tablero). */
   match: (o: Order) => boolean;
   /** Cambia en cada «Actualizar» o cambio de un pedido: vuelve a pedir la lista. */
@@ -537,7 +655,7 @@ function OrdersList({
   );
   const tabs = [
     { title: "Todos", stages: null as OrderStage[] | null },
-    ...COLUMNS.map((c) => ({ title: c.title, stages: c.stages as OrderStage[] | null })),
+    ...columns.map((c) => ({ title: c.title, stages: c.stages as OrderStage[] | null })),
   ];
   const current = tabs.find((t) => t.title === tab) ?? tabs[0];
   const rows = current?.stages
@@ -828,13 +946,19 @@ function OrdersPage() {
         .includes(needle));
   const shown = orders.filter(matches);
   const pending = orders.filter((o) => LOCAL_STAGES.includes(o.stage)).length;
+  const { own } = useStoreMode();
+  const columns = columnsFor(own, orders);
 
   return (
     <>
       <PageHeader
         icon={Package}
         title="Pedidos"
-        description="Ventas cerradas por la IA o por tu equipo, su subida a Dropi y su estado logístico."
+        description={
+          own
+            ? "Ventas cerradas por la IA o por tu equipo: apartados en tu local, envíos y ventas."
+            : "Ventas cerradas por la IA o por tu equipo, su subida a Dropi y su estado logístico."
+        }
         actions={
           <button type="button" className="btn" onClick={() => setCreating(true)}>
             <Plus className="size-4" /> Nuevo pedido
@@ -896,11 +1020,11 @@ function OrdersPage() {
         </p>
       )}
       {orders.length > 0 && view === "lista" && (
-        <OrdersList match={matches} version={version} onOpen={setOpen} />
+        <OrdersList match={matches} version={version} onOpen={setOpen} columns={columns} />
       )}
       {orders.length > 0 && view === "tablero" && (
         <div className="flex gap-3 overflow-x-auto pb-4">
-          {COLUMNS.map((col) => {
+          {columns.map((col) => {
             const list = shown.filter((o) => col.stages.includes(o.stage));
             return (
               <section key={col.title} className="w-64 shrink-0">

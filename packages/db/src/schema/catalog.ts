@@ -56,6 +56,11 @@ export const products = pgTable(
     variantType: text("variant_type").notNull().default("SIMPLE"), // SIMPLE | VARIABLE
     imageUrl: text("image_url"),
     dropiProductId: text("dropi_product_id"),
+    /**
+     * Inventario propio: unidades disponibles para vender (ya descontados los apartados).
+     * null = la tienda no controla el stock de este producto.
+     */
+    stock: integer("stock"),
     /** Embudo inicial: lo primero que recibe el cliente al llegar por anuncio/palabra clave. */
     initialMessage: text("initial_message").notNull().default(""),
     entryQuestion: text("entry_question").notNull().default(""),
@@ -222,4 +227,27 @@ export const prompts = pgTable(
       .nullsNotDistinct(),
     index("prompts_lookup_idx").on(t.tenantId, t.scope, t.productId),
   ],
+);
+
+/**
+ * Movimientos del stock propio: entradas de mercadería, apartados de pedidos, liberaciones
+ * (pedido cancelado o vencido) y ajustes manuales. `delta` es lo que cambió el disponible.
+ */
+export const stockMovements = pgTable(
+  "stock_movements",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    tenantId: tenantId(),
+    productId: productId(),
+    delta: integer("delta").notNull(),
+    /** entrada | apartado | liberado | ajuste | venta_local */
+    reason: text("reason").notNull(),
+    /** Stock disponible después del movimiento. */
+    balance: integer("balance").notNull(),
+    orderId: uuid("order_id"),
+    userId: text("user_id"),
+    note: text("note").notNull().default(""),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("stock_movements_product_idx").on(t.productId, t.createdAt)],
 );

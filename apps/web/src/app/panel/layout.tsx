@@ -33,6 +33,7 @@ import {
 } from "@/lib/auth-client";
 import { BrandingProvider } from "@/lib/branding";
 import { PanelNotifier } from "@/lib/order-alerts";
+import { StoreModeProvider } from "@/lib/store-mode";
 
 export default function PanelLayout({ children }: { children: React.ReactNode }) {
   const router = useRouter();
@@ -87,24 +88,26 @@ export default function PanelLayout({ children }: { children: React.ReactNode })
 
   return (
     <BrandingProvider tenantId={active.id}>
-      <AppShell
-        user={{
-          name: session.user.name,
-          email: session.user.email,
-          role: active.members?.find((m) => m.userId === session.user.id)?.role ?? null,
-        }}
-        storeName={active.name}
-        storeSwitcher={switcher}
-        fullBleed={pathname.startsWith("/panel/inbox")}
-        width={widthFor(pathname)}
-        onSignOut={async () => {
-          await authClient.signOut();
-          router.replace("/entrar");
-        }}
-      >
-        <PanelNotifier tenantId={active.id} />
-        <BillingGate tenantId={active.id}>{children}</BillingGate>
-      </AppShell>
+      <StoreModeProvider tenantId={active.id}>
+        <AppShell
+          user={{
+            name: session.user.name,
+            email: session.user.email,
+            role: active.members?.find((m) => m.userId === session.user.id)?.role ?? null,
+          }}
+          storeName={active.name}
+          storeSwitcher={switcher}
+          fullBleed={pathname.startsWith("/panel/inbox")}
+          width={widthFor(pathname)}
+          onSignOut={async () => {
+            await authClient.signOut();
+            router.replace("/entrar");
+          }}
+        >
+          <PanelNotifier tenantId={active.id} />
+          <BillingGate tenantId={active.id}>{children}</BillingGate>
+        </AppShell>
+      </StoreModeProvider>
     </BrandingProvider>
   );
 }

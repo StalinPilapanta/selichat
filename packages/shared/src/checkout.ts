@@ -1,4 +1,10 @@
 import { z } from "zod";
+import {
+  enabledDeliveries,
+  LOCAL_DELIVERIES,
+  LOCAL_DELIVERY_LABEL,
+  type LocalDelivery,
+} from "./store.js";
 
 /**
  * Datos del pedido que el agente de ventas va completando en la conversación.
@@ -12,6 +18,7 @@ export const CHECKOUT_FIELDS = {
   direccion: "Dirección de entrega",
   referencia: "Referencia de la dirección",
   agencia: "Retiro en agencia",
+  entrega: "Forma de entrega",
   cantidad: "Cantidad / oferta elegida",
   variante: "Variante",
   notas: "Notas del pedido",
@@ -30,6 +37,8 @@ export const checkoutUpdateSchema = z.object({
   referencia: z.string().max(300).optional(),
   /** Oficina de la transportadora donde retira el cliente (en vez de entrega a domicilio). */
   agencia: z.string().max(300).optional(),
+  /** Inventario propio: retiro en el local, envío a domicilio o a agencia Servientrega. */
+  entrega: z.enum(LOCAL_DELIVERIES).optional(),
   cantidad: z.string().max(120).optional(),
   variante: z.string().max(120).optional(),
   notas: z.string().max(500).optional(),
@@ -43,12 +52,35 @@ export const CHECKOUT_REQUIRED: CheckoutField[] = ["nombre", "ciudad", "direccio
 export interface CheckoutRules {
   /** La tienda solo envía a agencia (retiro en oficina): la agencia es obligatoria. */
   agencyOnly?: boolean;
+  /**
+   * Inventario propio: formas de entrega activas de la tienda. Reemplaza las reglas de
+   * Dropi (no se pide ciudad ni dirección si retira en el local).
+   */
+  local?: Record<LocalDelivery, boolean>;
+}
+
+/** Forma de entrega elegida (o la única activa). */
+export function chosenDelivery(
+  s: CheckoutState,
+  local: Record<LocalDelivery, boolean>,
+): LocalDelivery | undefined {
+  const opts = enabledDeliveries(local);
+  if (s.entrega && opts.includes(s.entrega)) return s.entrega;
+  return opts.length === 1 ? opts[0] : undefined;
 }
 
 export function missingCheckoutFields(
   s: CheckoutState,
   rules: CheckoutRules = {},
 ): CheckoutField[] {
+  if (rules.local) {
+    const entrega = chosenDelivery(s, rules.local);
+    const req: CheckoutField[] = ["nombre", "cantidad"];
+    if (!entrega) req.push("entrega");
+    else if (entrega === "domicilio") req.push("ciudad", "direccion");
+    else if (entrega === "agencia") req.push("agencia");
+    return req.filter((k) => !s[k]?.trim());
+  }
   if (rules.agencyOnly)
     return CHECKOUT_REQUIRED.map((k) => (k === "direccion" ? "agencia" : k)).filter(
       (k) => !s[k]?.trim(),
@@ -72,7 +104,16 @@ export function agencyLabel(v: string | undefined): string {
 export function describeCheckout(s: CheckoutState, rules: CheckoutRules = {}): string {
   const lines = (Object.keys(CHECKOUT_FIELDS) as CheckoutField[])
     .filter((k) => s[k]?.trim())
-    .map((k) => `- ${CHECKOUT_FIELDS[k]}: ${k === "agencia" ? agencyLabel(s[k]) : s[k]}`);
+    .map(
+      (k) =>
+        `- ${CHECKOUT_FIELDS[k]}: ${
+          k === "agencia"
+            ? agencyLabel(s[k])
+            : k === "entrega" && s.entrega
+              ? LOCAL_DELIVERY_LABEL[s.entrega]
+              : s[k]
+        }`,
+    );
   const missing = missingCheckoutFields(s, rules).map((k) => CHECKOUT_FIELDS[k]);
   return [
     `Etapa: ${s.etapa ?? "descubrimiento"}`,
