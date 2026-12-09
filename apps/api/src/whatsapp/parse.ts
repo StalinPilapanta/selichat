@@ -129,6 +129,10 @@ export function parseMessage(m: J, profileName: string | null): InboundMessage {
         headline: s(ref.headline) || undefined,
         body: s(ref.body) || undefined,
         ctwaClid: s(ref.ctwa_clid) || undefined,
+        mediaType: s(ref.media_type) || undefined,
+        imageUrl: s(ref.image_url) || undefined,
+        videoUrl: s(ref.video_url) || undefined,
+        thumbnailUrl: s(ref.thumbnail_url) || undefined,
       }
     : null;
 

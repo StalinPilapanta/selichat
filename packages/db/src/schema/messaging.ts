@@ -63,6 +63,12 @@ export interface AdReferral {
   headline?: string;
   body?: string;
   ctwaClid?: string;
+  /** image | video: lo que mostraba el anuncio. */
+  mediaType?: string;
+  /** Enlaces de Meta a la imagen o video del anuncio (pueden vencer con el tiempo). */
+  imageUrl?: string;
+  videoUrl?: string;
+  thumbnailUrl?: string;
 }
 
 export const contacts = pgTable(

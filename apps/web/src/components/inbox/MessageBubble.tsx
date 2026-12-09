@@ -5,6 +5,7 @@ import {
   Check,
   CheckCheck,
   Clock,
+  ExternalLink,
   FileText,
   LayoutTemplate,
   MapPin,
@@ -139,7 +140,7 @@ export function MessageBubble({
         : m.author === "sistema"
           ? "Aviso automático"
           : null;
-  const ref = m.data?.referral as { headline?: string; sourceId?: string } | undefined;
+  const ref = m.data?.referral as AdReferralData | undefined;
   const failed = m.status === "fallido";
   const tone = out
     ? failed
@@ -152,15 +153,7 @@ export function MessageBubble({
       <div
         className={`max-w-[85%] rounded-2xl border px-3 pt-2 pb-1.5 text-[14px] leading-snug shadow-sm sm:max-w-[68%] ${tone} ${tail}`}
       >
-        {ref && (
-          <div className="mb-2 flex items-start gap-1.5 rounded-xl bg-violet-50 px-2 py-1.5 text-xs text-violet-900 dark:bg-violet-950 dark:text-violet-200">
-            <Megaphone className="mt-px size-3.5 shrink-0" />
-            <span>
-              Desde un anuncio{ref.headline ? `: ${ref.headline}` : ""}
-              {ref.sourceId ? ` (#${ref.sourceId})` : ""}
-            </span>
-          </div>
-        )}
+        {ref && <AdCard r={ref} />}
         {author && first && (
           <div
             className={`mb-0.5 flex items-center gap-1 text-[11px] font-semibold ${
@@ -187,9 +180,85 @@ export function MessageBubble({
   );
 }
 
+/** Datos del anuncio de clic a WhatsApp por el que llegó el cliente (referral de Meta). */
+type AdReferralData = {
+  sourceType?: string;
+  sourceId?: string;
+  sourceUrl?: string;
+  headline?: string;
+  body?: string;
+  mediaType?: string;
+  imageUrl?: string;
+  videoUrl?: string;
+  thumbnailUrl?: string;
+};
+
+/** Facebook o Instagram según el enlace del anuncio; si no se sabe, «Meta». */
+function adSource(r: AdReferralData) {
+  const url = (r.sourceUrl ?? "").toLowerCase();
+  const red = /instagram\.com|instagr\.am/.test(url)
+    ? "Instagram"
+    : /facebook\.com|fb\.me|fb\.com|fb\.watch/.test(url)
+      ? "Facebook"
+      : "Meta";
+  const tipo = r.sourceType === "post" ? "Publicación" : "Anuncio";
+  return `${tipo} de ${red}`;
+}
+
+const safeUrl = (u?: string) => (u && /^https:\/\//i.test(u) ? u : undefined);
+
+/** Tarjeta del anuncio: fuente, titular, texto, video o imagen y botón para abrirlo. */
+function AdCard({ r }: { r: AdReferralData }) {
+  const link = safeUrl(r.sourceUrl);
+  const video = safeUrl(r.videoUrl);
+  const image = safeUrl(r.imageUrl) ?? safeUrl(r.thumbnailUrl);
+  return (
+    <div className="mb-2 space-y-1.5 rounded-xl bg-violet-50 p-2 text-xs text-violet-900 dark:bg-violet-950 dark:text-violet-200">
+      <div className="flex items-center gap-1.5 font-semibold">
+        <Megaphone className="size-3.5 shrink-0" />
+        <span>Desde un anuncio</span>
+        <span className="font-normal opacity-75">
+          · {adSource(r)}
+          {r.sourceId ? ` · #${r.sourceId}` : ""}
+        </span>
+      </div>
+      {r.headline && <p className="font-medium">{r.headline}</p>}
+      {r.body && <p className="line-clamp-3 whitespace-pre-wrap opacity-80">{r.body}</p>}
+      {video ? (
+        // biome-ignore lint/a11y/useMediaCaption: video del anuncio de Meta, sin subtítulos
+        <video
+          src={video}
+          poster={safeUrl(r.thumbnailUrl)}
+          controls
+          preload="none"
+          className="max-h-56 w-full rounded-lg bg-black object-contain"
+        />
+      ) : image ? (
+        <img
+          src={image}
+          alt={r.headline ?? "Imagen del anuncio"}
+          className="max-h-56 rounded-lg object-contain"
+          loading="lazy"
+        />
+      ) : null}
+      {link && (
+        <a
+          href={link}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="inline-flex items-center gap-1 rounded-full bg-violet-600 px-2.5 py-1 font-medium text-white hover:bg-violet-700"
+        >
+          <ExternalLink className="size-3.5" />
+          Ver anuncio
+        </a>
+      )}
+    </div>
+  );
+}
+
 /**
- * Fecha y hora siempre, aunque sea de hoy: «9/12 -- 20:56» (con el año si no es el actual:
- * «28/12/25 -- 09:05»). Hora de 24 h.
+ * Fecha y hora siempre, aunque sea de hoy: «8/12 - 14:06» (con el año si no es el actual:
+ * «28/12/25 - 09:05»). Hora de 24 h.
  */
 export function fechaHora(iso: string | null | undefined) {
   if (!iso) return "";
@@ -198,7 +267,7 @@ export function fechaHora(iso: string | null | undefined) {
   const otroAnio = d.getFullYear() !== new Date().getFullYear();
   const fecha = `${d.getDate()}/${d.getMonth() + 1}${otroAnio ? `/${String(d.getFullYear()).slice(-2)}` : ""}`;
   const hora = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
-  return `${fecha} -- ${hora}`;
+  return `${fecha} - ${hora}`;
 }
 
 /** Nota interna del equipo dentro del hilo (el cliente no la ve). */

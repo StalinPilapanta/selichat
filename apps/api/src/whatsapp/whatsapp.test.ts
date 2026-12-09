@@ -37,8 +37,13 @@ describe("parseWebhook", () => {
             referral: {
               source_type: "ad",
               source_id: "120250514665380388",
+              source_url: "https://fb.me/abc123",
               ctwa_clid: "clid-1",
               headline: "Promo",
+              body: "2 frascos por $37.99",
+              media_type: "video",
+              video_url: "https://video.xx.fbcdn.net/v/anuncio.mp4",
+              thumbnail_url: "https://scontent.xx.fbcdn.net/v/miniatura.jpg",
             },
           },
         ],
@@ -51,7 +56,17 @@ describe("parseWebhook", () => {
       profileName: "Ana",
       type: "text",
       body: "Hola me interesa el Mega Red",
-      referral: { sourceId: "120250514665380388", ctwaClid: "clid-1", headline: "Promo" },
+      referral: {
+        sourceType: "ad",
+        sourceId: "120250514665380388",
+        sourceUrl: "https://fb.me/abc123",
+        ctwaClid: "clid-1",
+        headline: "Promo",
+        body: "2 frascos por $37.99",
+        mediaType: "video",
+        videoUrl: "https://video.xx.fbcdn.net/v/anuncio.mp4",
+        thumbnailUrl: "https://scontent.xx.fbcdn.net/v/miniatura.jpg",
+      },
     });
     expect(p.messages[0]?.timestamp.toISOString()).toBe(new Date(1795000000 * 1000).toISOString());
   });
