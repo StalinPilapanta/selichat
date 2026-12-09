@@ -697,6 +697,8 @@ describe.skipIf(!hasDb)("pedidos y Dropi (IA confirma → Dropi → webhook)", (
     productSearches: [] as string[],
     quotes: [] as Record<string, unknown>[],
     citySearches: [] as string[],
+    /** Orden que Dropi dejó con otro número: la vieja ya no responde y la real sale en la lista. */
+    moved: null as { from: string; to: string; phone: string } | null,
   };
   const toon = (text: string) => ({ content: [{ type: "text", text }] });
   const mcpFetch = async (url: string, init?: RequestInit) => {
@@ -781,7 +783,14 @@ describe.skipIf(!hasDb)("pedidos y Dropi (IA confirma → Dropi → webhook)", (
         });
       }
       case "get_order": {
-        const st = mcp.status[String(a.id)] ?? "PENDIENTE";
+        if (mcp.moved?.from === String(a.id))
+          return reply({
+            isError: true,
+            content: [{ type: "text", text: `la orden ${a.id} no está en tu cuenta` }],
+          });
+        // La orden real comparte el estado de prueba de la original.
+        const key = mcp.moved?.to === String(a.id) ? mcp.moved.from : String(a.id);
+        const st = mcp.status[key] ?? "PENDIENTE";
         return reply(
           toon(
             `order_id: "${a.id}"\nstatus: ${st}\ncustomer:\n  name: Ana\ntotal: 49.99\ntracking_code: "${st === "GUIA_GENERADA" ? "1800" : ""}"${st === "GUIA_GENERADA" ? '\nguia_urlS3: "https://cdn.dropi.test/guias/1800.pdf"' : ""}`,
@@ -793,7 +802,7 @@ describe.skipIf(!hasDb)("pedidos y Dropi (IA confirma → Dropi → webhook)", (
         // Otro cliente con pedido activo y uno del mismo teléfono ya cancelado: no es duplicado.
         return reply(
           toon(
-            'items[2]{order_id,status,customer_name,customer_phone,city,total,created_at}:\n  "7001",PENDIENTE,Otro Cliente,"987654321",QUITO,20,"2026-11-24T10:00:00"\n  "7002",CANCELADO,Ana,"991112233",QUITO,20,"2026-11-24T09:00:00"\ncount: 2',
+            `items[${mcp.moved ? 3 : 2}]{order_id,status,customer_name,customer_phone,city,total,created_at}:\n  "7001",PENDIENTE,Otro Cliente,"987654321",QUITO,20,"2026-11-24T10:00:00"\n  "7002",CANCELADO,Ana,"991112233",QUITO,20,"2026-11-24T09:00:00"${mcp.moved ? `\n  "${mcp.moved.to}",PENDIENTE,Ana,"${mcp.moved.phone}",QUITO,20,"2026-11-24T11:00:00"` : ""}\ncount: ${mcp.moved ? 3 : 2}`,
           ),
         );
       }
@@ -1668,6 +1677,18 @@ describe.skipIf(!hasDb)("pedidos y Dropi (IA confirma → Dropi → webhook)", (
 
     // Sin webhook: la consulta periódica trae la guía (y renueva el acceso vencido una vez),
     // y repetirla no duplica eventos.
+    // Dropi dejó la orden con otro número (la #9001 ya no responde): se encuentra la real por
+    // el teléfono del cliente y el pedido pasa a seguirla.
+    const tel = (await h.call(o.cookie, "GET", `/api/orders/${order.id}`)).json().customer
+      .telefono as string;
+    mcp.moved = { from: "9001", to: "9050", phone: tel };
+    await dropiSync?.();
+    const moved = (await h.call(o.cookie, "GET", `/api/orders/${order.id}`)).json();
+    expect(moved.dropiOrderId).toBe("9050");
+    expect(moved.events.map((e: { message: string }) => e.message).join("\n")).toContain(
+      "#9001 → #9050",
+    );
+
     mcp.status["9001"] = "GUIA_GENERADA";
     expect((await dropiSync?.())?.updated).toBeGreaterThanOrEqual(1);
     expect(mcp.refreshes).toBe(1);
@@ -1713,7 +1734,7 @@ describe.skipIf(!hasDb)("pedidos y Dropi (IA confirma → Dropi → webhook)", (
     expect(detail.stage).toBe("en_oficina");
     // En la agencia: el lead pasa a «En agencia» con el estado del pedido.
     const [inAgency] = (await h.call(o.cookie, "GET", "/api/leads")).json();
-    expect(inAgency).toMatchObject({ stage: "en_agencia", order: { dropiOrderId: "9001" } });
+    expect(inAgency).toMatchObject({ stage: "en_agencia", order: { dropiOrderId: "9050" } });
     const avisos = detail.events.filter((e: { message: string }) =>
       e.message.startsWith("Aviso «Llegó a la agencia»"),
     );
@@ -1772,7 +1793,7 @@ describe.skipIf(!hasDb)("pedidos y Dropi (IA confirma → Dropi → webhook)", (
     expect(del.json().conversations).toBe(1);
     expect((await h.call(o.cookie, "GET", "/api/conversations")).json()).toHaveLength(0);
     const kept = (await h.call(o.cookie, "GET", `/api/orders/${order.id}`)).json();
-    expect(kept).toMatchObject({ id: order.id, dropiOrderId: "9001", conversationId: null });
+    expect(kept).toMatchObject({ id: order.id, dropiOrderId: "9050", conversationId: null });
     expect((await h.call(o.cookie, "DELETE", `/api/contacts/${conv.contact.id}`)).statusCode).toBe(
       404,
     );

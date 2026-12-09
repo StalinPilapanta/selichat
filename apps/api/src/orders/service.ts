@@ -1483,6 +1483,73 @@ const TRACKED: OrderStage[] = [
  * Recorre las tiendas con Dropi conectado (dropi_routes no tiene RLS) y como mucho `perTenant`
  * pedidos por tienda, empezando por los que llevan más tiempo sin actualizarse.
  */
+const RELINK_WINDOW_MS = 15 * 86400_000;
+const dayOf = (d: Date) => d.toISOString().slice(0, 10);
+
+/**
+ * Dropi a veces devuelve al crear un número de orden que no es el definitivo (la orden real
+ * queda con otro número, creada en el mismo momento). Ese número nunca cambia de estado, así
+ * que el pedido se quedaba en «confirmado» y sin avisos. Aquí se busca la orden real por el
+ * teléfono del cliente y la fecha de subida, y el pedido pasa a seguir ese número.
+ */
+export async function relinkDropiOrder(
+  deps: DropiDeps,
+  tenantId: string,
+  client: DropiApi,
+  order: {
+    id: string;
+    dropiOrderId: string;
+    uploadedAt: Date | null;
+    customer: { telefono?: string };
+  },
+): Promise<string | null> {
+  const at = order.uploadedAt;
+  if (!at || Date.now() - at.getTime() > RELINK_WINDOW_MS) return null;
+  const digits = (order.customer.telefono ?? "").replace(/\D/g, "");
+  if (digits.length < 7) return null;
+  const tail = digits.slice(-9);
+  const found = await client.listOrders(0, 100, {
+    from: dayOf(new Date(at.getTime() - 86400_000)),
+    until: dayOf(new Date(at.getTime() + 2 * 86400_000)),
+  });
+  const candidates = found.filter(
+    (o) =>
+      o.id &&
+      o.id !== order.dropiOrderId &&
+      o.phone.replace(/\D/g, "").endsWith(tail) &&
+      !INACTIVE.test(o.status.toUpperCase()),
+  );
+  if (!candidates.length) return null;
+  return withTenant(deps.db, tenantId, async (tx) => {
+    const taken = await tx
+      .select({ dropiOrderId: orders.dropiOrderId })
+      .from(orders)
+      .where(
+        inArray(
+          orders.dropiOrderId,
+          candidates.map((c) => c.id),
+        ),
+      );
+    const used = new Set(taken.map((t) => t.dropiOrderId));
+    const free = candidates.filter((c) => !used.has(c.id));
+    // La orden real se crea justo después: el número más cercano por encima del guardado.
+    const cur = Number(order.dropiOrderId);
+    const pick =
+      free.filter((c) => Number(c.id) > cur).sort((x, y) => Number(x.id) - Number(y.id))[0] ??
+      (free.length === 1 ? free[0] : undefined);
+    if (!pick) return null;
+    await tx.update(orders).set({ dropiOrderId: pick.id }).where(eq(orders.id, order.id));
+    await tx.insert(orderEvents).values({
+      orderId: order.id,
+      source: "sistema",
+      stage: null,
+      message: `Dropi dejó la orden con otro número: #${order.dropiOrderId} → #${pick.id}. Desde ahora se sigue la #${pick.id}.`,
+      payload: { relink: { from: order.dropiOrderId, to: pick.id } },
+    });
+    return pick.id;
+  });
+}
+
 export async function syncDropiStatuses(deps: DropiDeps, perTenant = 40, onStage?: OnStage) {
   const tenants = await deps.db.select({ tenantId: dropiRoutes.tenantId }).from(dropiRoutes);
   let updated = 0;
@@ -1492,7 +1559,14 @@ export async function syncDropiStatuses(deps: DropiDeps, perTenant = 40, onStage
     if (!getOrder) continue;
     const list = await withTenant(deps.db, tenantId, (tx) =>
       tx
-        .select({ dropiOrderId: orders.dropiOrderId })
+        .select({
+          id: orders.id,
+          dropiOrderId: orders.dropiOrderId,
+          uploadedAt: orders.uploadedAt,
+          customer: orders.customer,
+          trackingCode: orders.trackingCode,
+          stage: orders.stage,
+        })
         .from(orders)
         .where(and(inArray(orders.stage, TRACKED), sql`${orders.dropiOrderId} is not null`))
         .orderBy(orders.updatedAt)
@@ -1500,12 +1574,32 @@ export async function syncDropiStatuses(deps: DropiDeps, perTenant = 40, onStage
     );
     for (const o of list) {
       try {
-        const st = await getOrder(o.dropiOrderId as string);
+        let dropiOrderId = o.dropiOrderId as string;
+        // Sin guía y aún sin avanzar: puede que Dropi dejara la orden con otro número.
+        const fresh = !o.trackingCode && (o.stage === "confirmado" || o.stage === "por_confirmar");
+        let st: Awaited<ReturnType<typeof getOrder>> = null;
+        let failed = false;
+        try {
+          st = await getOrder(dropiOrderId);
+        } catch (e) {
+          if (!(e instanceof DropiError) || e.status === 401 || e.status === 403) throw e;
+          failed = true;
+        }
+        if (dropi && fresh && (failed || !st)) {
+          const moved = await relinkDropiOrder(deps, tenantId, dropi.client, {
+            ...o,
+            dropiOrderId,
+          }).catch(() => null);
+          if (moved) {
+            dropiOrderId = moved;
+            st = await getOrder(moved);
+          }
+        }
         if (!st) continue;
         const r = await applyDropiStatus(
           deps.db,
           tenantId,
-          { dropiOrderId: o.dropiOrderId as string, ...st },
+          { dropiOrderId, ...st },
           { ...st, via: "consulta" },
           { onlyChanges: true },
         );

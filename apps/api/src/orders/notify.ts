@@ -28,7 +28,7 @@ import {
 import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import { inSendingHours } from "../agent/followups.js";
 import { directorio } from "../carriers/agencias-geo.js";
-import { agencyBlockFromRegistro } from "../carriers/agency-info.js";
+import { agencyBlockFromRegistro, agencyName } from "../carriers/agency-info.js";
 import type { RealtimeBus } from "../realtime.js";
 import { type SendInput, sendToConversation, type WaConfig } from "../whatsapp/service.js";
 import { conversationForNotice } from "./link.js";
@@ -83,11 +83,22 @@ function agencyInfo(registro: string | undefined) {
   const sabados =
     a?.finDeSemana && !/^(no|-|cerrado)/i.test(a.finDeSemana) ? ` · sábados ${a.finDeSemana}` : "";
   return {
-    nombre: a ? `la agencia Servientrega *${a.nombreCorto}*` : agencyLabel(registro),
+    nombre: a ? `la agencia *${agencyName(a)}*` : agencyLabel(registro),
     ciudad: a?.ciudad ?? "",
     direccion: a?.direccion ?? direccion,
     horario: a?.horario ? `Lunes a viernes ${a.horario}${sabados}` : "",
   };
+}
+
+/** Ficha de la agencia sin el nombre ni el mapa, en una línea: «(dirección · horario · teléfono)». */
+function agencyLine(ficha: string) {
+  const parts = ficha
+    .split("\n")
+    .slice(1)
+    .filter((l) => !/https?:\/\//.test(l))
+    .map((l) => l.replace(/^[^\p{L}\p{N}]+/u, "").trim())
+    .filter(Boolean);
+  return parts.length ? `(${parts.join(" · ")})` : "";
 }
 
 /** Valores de las variables del aviso para este pedido. */
@@ -127,8 +138,13 @@ export function noticeVars(
     direccion,
     entrega,
     agencia_info: agenciaInfo,
-    agencia:
-      ag?.nombre ?? (carrier ? `la oficina de ${carrier}` : "la oficina de la transportadora"),
+    // En una sola línea (las plantillas de Meta no aceptan saltos de línea en una variable):
+    // nombre de la agencia con su dirección, horarios y teléfono.
+    agencia: ag
+      ? [ag.nombre, agencyLine(agenciaInfo)].filter(Boolean).join(" ")
+      : carrier
+        ? `la oficina de ${carrier}`
+        : "la oficina de la transportadora",
     direccion_agencia: ag?.direccion ?? "",
     horario: ag?.horario ?? "",
     total: o.rateType === "CON RECAUDO" ? `$${Number(o.total).toFixed(2)}` : "",
