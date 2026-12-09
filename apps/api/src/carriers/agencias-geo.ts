@@ -617,22 +617,28 @@ export class Geocoder {
     };
   }
 
-  /** Agencias con retiro más cercanas a la referencia del cliente, o null. */
-  async cercanasPorReferencia(ciudad: string, textos: string[], nombreCliente = "", limite = 3) {
+  /** Agencias con retiro más cercanas a una referencia ya limpia (calles o un lugar), o null. */
+  async cercanasARef(ciudad: string, ref: string, limite = 3) {
     const { lista, centro } = agenciasCiudad(ciudad);
     if (!lista.length || !centro) return null;
+    const calles = callesDe(ref);
+    const punto =
+      (calles.length ? await this.cruce(calles, ciudad, centro) : null) ??
+      (await this.candidatos(`${ref}, ${ciudad}`, centro))[0] ??
+      null;
+    if (!punto) return null;
+    return {
+      punto: punto.nombre,
+      referencia: ref,
+      agencias: ordenarDesde(lista, punto.lat, punto.lon, limite),
+    };
+  }
+
+  /** Agencias con retiro más cercanas a la referencia del cliente, o null. */
+  async cercanasPorReferencia(ciudad: string, textos: string[], nombreCliente = "", limite = 3) {
     for (const ref of referenciasDeLugar(textos, ciudad, nombreCliente)) {
-      const calles = callesDe(ref);
-      const punto =
-        (calles.length ? await this.cruce(calles, ciudad, centro) : null) ??
-        (await this.candidatos(`${ref}, ${ciudad}`, centro))[0] ??
-        null;
-      if (!punto) continue;
-      return {
-        punto: punto.nombre,
-        referencia: ref,
-        agencias: ordenarDesde(lista, punto.lat, punto.lon, limite),
-      };
+      const r = await this.cercanasARef(ciudad, ref, limite);
+      if (r) return r;
     }
     return null;
   }

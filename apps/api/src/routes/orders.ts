@@ -20,10 +20,12 @@ import { and, desc, eq, gte, inArray, lt, sql } from "drizzle-orm";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import type { Auth } from "../auth.js";
-import { ciudadDe, deCiudad } from "../carriers/agencias-geo.js";
+import { ciudadDe, deCiudad, type Geocoder } from "../carriers/agencias-geo.js";
 import {
   AGENCY_MODES,
+  type Agency,
   type AgencyMode,
+  agenciesByReference,
   agencyMode,
   agencySettings,
   setAgencyMode,
@@ -166,6 +168,8 @@ export async function orderRoutes(
     publicBaseUrl: string;
     /** URL del buscador de agencias Servientrega (vacía = no disponible). */
     agencyUrl?: string;
+    /** Ubica en el mapa las calles o la referencia del pedido manual (null = sin mapa). */
+    geocoder?: Geocoder | null;
     /** Avisos al cliente cuando Dropi cambia la etapa. */
     onStage?: OnStage;
     /** Entró un pedido de la tienda web (para refrescar la bandeja). */
@@ -686,6 +690,19 @@ export async function orderRoutes(
     }
   });
 
+  // Dropi y el directorio a veces nombran distinto la ciudad («Santo Domingo de los…»).
+  const directoryCity = (ciudad: string) =>
+    deCiudad(ciudad, true).length ? ciudad : (ciudadDe(ciudad) ?? ciudad);
+  const agencyOption = (a: Agency) => ({
+    registro: a.registro,
+    // Nombre tal cual en Servientrega (QUITO_GUAJALO): así lo reconocen logística y el bot.
+    nombre: a.nombre,
+    nombreCorto: a.nombreCorto,
+    sector: a.sector,
+    direccion: a.direccion,
+    horario: a.horario,
+  });
+
   /** Agencias Servientrega con retiro en la ciudad (directorio local), para el pedido manual. */
   app.get<{ Querystring: { ciudad?: string } }>(
     "/api/agencies",
@@ -693,24 +710,30 @@ export async function orderRoutes(
     async (req) => {
       const ciudad = (req.query.ciudad ?? "").trim();
       const mode = await agencyMode(db, req.ctx.tenantId, deps.encryptionKey);
-      // Dropi y el directorio a veces nombran distinto la ciudad («Santo Domingo de los…»).
-      let list = ciudad ? deCiudad(ciudad, true) : [];
-      if (!list.length && ciudad) {
-        const known = ciudadDe(ciudad);
-        if (known) list = deCiudad(known, true);
-      }
-      const agencies = ciudad
-        ? list.map((a) => ({
-            registro: a.registro,
-            // Nombre tal cual en Servientrega (QUITO_GUAJALO): así lo reconocen logística y el bot.
-            nombre: a.nombre,
-            nombreCorto: a.nombreCorto,
-            sector: a.sector,
-            direccion: a.direccion,
-            horario: a.horario,
-          }))
-        : [];
+      const agencies = ciudad ? deCiudad(directoryCity(ciudad), true).map(agencyOption) : [];
       return { mode, agencies };
+    },
+  );
+
+  /**
+   * Agencias con retiro más cercanas a las calles o la referencia que escribe el asesor en el
+   * pedido manual (como las busca el bot). Solo sale la referencia + la ciudad al mapa.
+   */
+  app.get<{ Querystring: { ciudad?: string; q?: string } }>(
+    "/api/agencies/near",
+    { preHandler: anyMember },
+    async (req) => {
+      const ciudad = (req.query.ciudad ?? "").trim();
+      const q = (req.query.q ?? "").trim().slice(0, 160);
+      if (!ciudad || q.length < 3) return { punto: "", agencies: [] };
+      const r = await agenciesByReference(directoryCity(ciudad), q, opts.geocoder ?? null);
+      return {
+        punto: r.punto,
+        agencies: r.agencias.map((a) => ({
+          ...agencyOption(a),
+          distanciaKm: a.distanciaKm ?? null,
+        })),
+      };
     },
   );
 

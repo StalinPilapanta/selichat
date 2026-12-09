@@ -1,9 +1,9 @@
 "use client";
 /** Formulario de pedido compartido por Pedidos y la ficha de la conversación. */
 import { enabledDeliveries } from "@chatea/shared";
-import { Plus, Trash2, X } from "lucide-react";
+import { MapPin, Plus, Trash2, X } from "lucide-react";
 import Link from "next/link";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { type FingerprintData, FingerprintView } from "@/components/Fingerprint";
 import { ErrorText } from "@/components/ui";
 import { api, errorMessage } from "@/lib/api";
@@ -58,6 +58,8 @@ type AgencyOpt = {
   sector: string;
   direccion: string;
   horario: string;
+  /** Km al punto buscado (solo al ordenar por cercanía). */
+  distanciaKm?: number | null;
 };
 
 const fold = (t: string) =>
@@ -119,9 +121,18 @@ function AgencyPicker({
 }) {
   const [list, setList] = useState<AgencyOpt[] | null>(null);
   const [q, setQ] = useState("");
+  /** Más cercanas a las calles o la referencia escrita (ubicadas en el mapa, como el bot). */
+  const [near, setNear] = useState<{ q: string; punto: string; agencies: AgencyOpt[] } | null>(
+    null,
+  );
+  const [nearBusy, setNearBusy] = useState(false);
+  const seq = useRef(0);
   useEffect(() => {
     setList(null);
     setQ("");
+    setNear(null);
+    setNearBusy(false);
+    seq.current++;
     if (!ciudad) return;
     let alive = true;
     api<{ agencies: AgencyOpt[] }>(`/api/agencies?ciudad=${encodeURIComponent(ciudad)}`)
@@ -135,6 +146,36 @@ function AgencyPicker({
       alive = false;
     };
   }, [ciudad]);
+
+  const text = q.trim();
+  const needle = fold(text);
+  const shown = (list ?? []).filter((a) =>
+    fold(`${a.nombre} ${a.nombreCorto} ${a.sector} ${a.direccion}`).includes(needle),
+  );
+  async function searchNear() {
+    if (!ciudad || text.length < 4) return;
+    const n = ++seq.current;
+    setNearBusy(true);
+    try {
+      const r = await api<{ punto: string; agencies: AgencyOpt[] }>(
+        `/api/agencies/near?ciudad=${encodeURIComponent(ciudad)}&q=${encodeURIComponent(text)}`,
+      );
+      if (n === seq.current) setNear({ q: text, ...r });
+    } catch {
+      if (n === seq.current) setNear({ q: text, punto: "", agencies: [] });
+    } finally {
+      if (n === seq.current) setNearBusy(false);
+    }
+  }
+  // Lo escrito no es el nombre de ninguna agencia: son calles o una referencia, y se ubican
+  // en el mapa al dejar de escribir (con pausa: el mapa admite una consulta por segundo).
+  const auto = Boolean(list?.length) && !value && text.length >= 6 && shown.length === 0;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: solo al cambiar lo escrito
+  useEffect(() => {
+    if (!auto) return;
+    const t = setTimeout(searchNear, 1000);
+    return () => clearTimeout(t);
+  }, [text, auto]);
 
   if (!ciudad)
     return <p className="text-xs text-zinc-500">Elige primero la ciudad para ver sus agencias.</p>;
@@ -161,39 +202,88 @@ function AgencyPicker({
         No hay agencias Servientrega con retiro en {ciudad}. Usa entrega a domicilio.
       </p>
     );
-  const needle = fold(q.trim());
-  const shown = list.filter((a) =>
-    fold(`${a.nombre} ${a.nombreCorto} ${a.sector} ${a.direccion}`).includes(needle),
+  const nearNow = near?.q === text ? near : null;
+  const row = (a: AgencyOpt) => (
+    <li key={a.registro}>
+      <button
+        type="button"
+        className="flex w-full items-start gap-2 p-2 text-left text-sm hover:bg-zinc-50 dark:hover:bg-zinc-900"
+        onClick={() => onPick(a)}
+      >
+        <span className="min-w-0 flex-1">
+          <span className="block font-medium">
+            {a.nombre}
+            {a.sector ? <span className="font-normal text-zinc-500"> · {a.sector}</span> : null}
+          </span>
+          <span className="block text-xs text-zinc-500">{a.direccion}</span>
+        </span>
+        {a.distanciaKm != null && (
+          <span className="shrink-0 text-xs font-medium tabular-nums text-brand-700 dark:text-brand-400">
+            {a.distanciaKm.toFixed(1)} km
+          </span>
+        )}
+      </button>
+    </li>
   );
   return (
     <div className="space-y-1">
-      <input
-        className="input"
-        placeholder={`Buscar entre ${list.length} agencias por nombre, sector o dirección`}
-        aria-label="Buscar agencia Servientrega"
-        value={q}
-        onChange={(e) => setQ(e.target.value)}
-      />
-      <ul className="max-h-56 divide-y divide-zinc-200 overflow-y-auto rounded-lg border border-zinc-200 dark:divide-zinc-800 dark:border-zinc-800">
-        {shown.map((a) => (
-          <li key={a.registro}>
-            <button
-              type="button"
-              className="w-full p-2 text-left text-sm hover:bg-zinc-50 dark:hover:bg-zinc-900"
-              onClick={() => onPick(a)}
-            >
-              <div className="font-medium">
-                {a.nombre}
-                {a.sector ? <span className="font-normal text-zinc-500"> · {a.sector}</span> : null}
-              </div>
-              <div className="text-xs text-zinc-500">{a.direccion}</div>
-            </button>
-          </li>
+      <div className="flex gap-2">
+        <input
+          className="input min-w-0 flex-1"
+          placeholder="Nombre o sector de la agencia, o las calles del cliente"
+          aria-label="Buscar agencia Servientrega"
+          value={q}
+          onChange={(e) => setQ(e.target.value)}
+          onKeyDown={(e) => {
+            // Enter busca las más cercanas; no debe enviar el pedido.
+            if (e.key !== "Enter") return;
+            e.preventDefault();
+            searchNear();
+          }}
+        />
+        <button
+          type="button"
+          className="btn-ghost"
+          disabled={text.length < 4 || nearBusy}
+          onClick={searchNear}
+          title="Ubica las calles o la referencia en el mapa y ordena las agencias por distancia"
+        >
+          <MapPin className="size-4" />
+          {nearBusy ? "Ubicando…" : "Más cercanas"}
+        </button>
+      </div>
+      <p className="text-xs text-zinc-500">
+        {list.length} agencias en {ciudad}. Escribe las calles o una referencia del cliente (p. ej.
+        «García Moreno y Martínez Mera») para ver la más cercana.
+      </p>
+      {nearNow &&
+        (nearNow.agencies.length ? (
+          <div className="rounded-lg border border-brand-300 dark:border-brand-800">
+            <div className="px-2 pt-2 text-xs font-medium text-brand-700 dark:text-brand-400">
+              {nearNow.punto ? `Más cercanas a «${nearNow.punto}»` : "Agencia que coincide"}
+            </div>
+            <ul className="divide-y divide-zinc-200 dark:divide-zinc-800">
+              {nearNow.agencies.map(row)}
+            </ul>
+          </div>
+        ) : (
+          <p className="text-xs text-amber-700 dark:text-amber-400">
+            No se pudo ubicar «{text}» en el mapa. Prueba con dos calles («García Moreno y Martínez
+            Mera») o un lugar conocido (parque, colegio, centro comercial).
+          </p>
         ))}
-        {shown.length === 0 && (
-          <li className="p-2 text-sm text-zinc-500">Ninguna agencia coincide.</li>
-        )}
-      </ul>
+      {(shown.length > 0 || !nearNow) && (
+        <ul className="max-h-56 divide-y divide-zinc-200 overflow-y-auto rounded-lg border border-zinc-200 dark:divide-zinc-800 dark:border-zinc-800">
+          {shown.map(row)}
+          {shown.length === 0 && (
+            <li className="p-2 text-sm text-zinc-500">
+              {nearBusy || auto
+                ? `Ubicando «${text}» en el mapa…`
+                : "Ninguna agencia coincide con ese nombre."}
+            </li>
+          )}
+        </ul>
+      )}
     </div>
   );
 }

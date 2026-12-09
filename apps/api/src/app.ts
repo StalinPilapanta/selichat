@@ -288,6 +288,7 @@ export async function buildApp(env: Env, deps: AppDeps = {}) {
     dropi,
     publicBaseUrl: env.WEB_URL,
     agencyUrl: env.SERVIENTREGA_URL,
+    geocoder,
     onStage,
     onWebOrder: (tenantId, conversationId) => {
       if (conversationId) bus.publish(tenantId, { type: "conversation", conversationId });

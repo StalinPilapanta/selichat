@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import { runAgentTurn, type TurnIO } from "../agent/engine.js";
 import { lastLocation, toModelMessages } from "../agent/format.js";
 import { cercanasAPunto, directorio, Geocoder } from "./agencias-geo.js";
-import { findAgenciesNear, resolveAgency } from "./servientrega.js";
+import { agenciesByReference, findAgenciesNear, resolveAgency } from "./servientrega.js";
 
 // Una agencia real de Quito con retiro y coordenadas: el punto GPS cae a ~100 m de ella.
 const ref = directorio().find(
@@ -198,5 +198,52 @@ describe("ubicación GPS en la conversación", () => {
     expect(toolResult).toContain("distanciaKm");
     // Solo agencia: no se ofrece guardar el punto como domicilio.
     expect(JSON.stringify(prompts[0])).not.toContain('para=\\"domicilio\\"');
+  });
+});
+
+describe("pedido manual: calles o referencia → agencia más cercana", () => {
+  /** Mapa de prueba: cualquier consulta cae junto a la agencia de referencia. */
+  const mapa = () => {
+    const asked: string[] = [];
+    const geo = new Geocoder(async (url) => {
+      asked.push(new URL(String(url)).searchParams.get("q") ?? "");
+      return Response.json({
+        features: [
+          {
+            geometry: { coordinates: [cerca.lon, cerca.lat] },
+            properties: { name: "Calle de prueba", type: "street" },
+          },
+        ],
+      });
+    });
+    return { asked, geo };
+  };
+
+  it("un cruce de calles se ubica en el mapa y ordena las agencias por distancia", async () => {
+    const { asked, geo } = mapa();
+    const r = await agenciesByReference("QUITO", "García Moreno y Martínez Mera 469", geo);
+    expect(asked).toEqual(["garcia moreno, QUITO", "martinez mera, QUITO"]);
+    expect(r.punto).toBe("Calle de prueba y Calle de prueba");
+    expect(r.agencias[0]?.nombre).toBe(ref.nombre);
+    expect(r.agencias[0]?.distanciaKm).toBeLessThan(0.3);
+    expect(r.agencias.every((a) => a.entregaEnOficina)).toBe(true);
+  });
+
+  it("una referencia sin pista («la salle») también se busca", async () => {
+    const { asked, geo } = mapa();
+    const r = await agenciesByReference("QUITO", "La Salle", geo);
+    expect(asked).toEqual(["la salle, QUITO"]);
+    expect(r.agencias[0]?.nombre).toBe(ref.nombre);
+  });
+
+  it("el nombre de una agencia no va al mapa, y sin mapa no hay cercanas", async () => {
+    const { asked, geo } = mapa();
+    const named = await agenciesByReference("AMBATO", "guachi grande", geo);
+    expect(named.agencias.map((a) => a.nombre)).toEqual(["AMBATO_HUACHI GRANDE"]);
+    expect(asked).toEqual([]);
+    expect(await agenciesByReference("QUITO", "Amazonas y Naciones Unidas", null)).toEqual({
+      punto: "",
+      agencias: [],
+    });
   });
 });

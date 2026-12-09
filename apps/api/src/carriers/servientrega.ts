@@ -14,6 +14,7 @@ import { type Database, schema, withTenant } from "@chatea/db";
 import { decryptSecret, encryptSecret } from "@chatea/shared";
 import { eq } from "drizzle-orm";
 import {
+  callesDe,
   cercanasAPunto,
   cercanasASinRetiro,
   ciudadDe,
@@ -21,6 +22,7 @@ import {
   type Geocoder,
   nombradaEnTexto,
   norm as normGeo,
+  referenciasDeLugar,
 } from "./agencias-geo.js";
 
 const { integrations } = schema;
@@ -299,6 +301,49 @@ export async function findAgencies(
     }
   }
   return r;
+}
+
+export interface AgenciesByReference {
+  /** Desde dónde se midió (lugar del mapa o agencia nombrada); vacío si no hay distancia. */
+  punto: string;
+  agencias: (Agency & { distanciaKm?: number })[];
+}
+
+/**
+ * Agencias con retiro más cercanas a lo que escribe el asesor en el pedido manual (calles,
+ * una referencia, el sector o el nombre de la agencia), con la ciudad ya elegida. Sigue al
+ * bot: agencia nombrada → cercanas a una que no entrega → referencia ubicada en el mapa.
+ */
+export async function agenciesByReference(
+  ciudad: string,
+  texto: string,
+  geocoder: Geocoder | null,
+): Promise<AgenciesByReference> {
+  const none = { punto: "", agencias: [] };
+  // Un cruce de calles va directo al mapa: «Amazonas y Naciones Unidas» no es la agencia Amazonas.
+  if (!callesDe(normGeo(texto)).length) {
+    const named = nombradaEnTexto(ciudad, texto);
+    if (named) {
+      remember([named]);
+      return { punto: "", agencias: [named] };
+    }
+    const sr = cercanasASinRetiro(ciudad, texto);
+    if (sr?.agencias.length) {
+      remember(sr.agencias);
+      return { punto: sr.nombrada.nombreCorto, agencias: sr.agencias };
+    }
+  }
+  if (!geocoder) return none;
+  // El asesor escribe solo la referencia: vale aunque no traiga una pista («la salle»).
+  const ref = referenciasDeLugar([texto], ciudad)[0] ?? normGeo(texto);
+  if (ref.length < 3) return none;
+  const geo = await Promise.race([
+    geocoder.cercanasARef(ciudad, ref).catch(() => null),
+    new Promise<null>((r) => setTimeout(() => r(null), GEO_BUDGET_MS).unref?.()),
+  ]);
+  if (!geo?.agencias.length) return none;
+  remember(geo.agencias);
+  return { punto: geo.punto || geo.referencia, agencias: geo.agencias };
 }
 
 /** Agencias con retiro más cercanas a la ubicación GPS que compartió el cliente. */
