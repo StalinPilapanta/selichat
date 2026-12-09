@@ -1,3 +1,5 @@
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
 import { type Database, schema, withTenant } from "@chatea/db";
 import { CUSTOM_VARIABLES, GUIDED_SECTIONS } from "@chatea/shared";
 import { APICallError, generateText, Output } from "ai";
@@ -68,12 +70,31 @@ const photoUrl = z
     }
   }, "Foto no permitida");
 
-const body = z.object({
-  source: z.string().trim().min(30, "Pega una ficha más completa").max(30000),
-  country: z.string().max(40).optional(),
-  /** Fotos del producto (de Dropi) para que la IA lea el empaque. */
-  imageUrls: z.array(photoUrl).max(4).optional(),
-});
+/** Foto subida a la tienda desde el panel (`/api/files/<tienda>/<uuid>.<ext>`). */
+const OWN_FILE = /\/api\/files\/([A-Za-z0-9_-]{1,64})\/([0-9a-f-]{36}\.(jpg|png|webp))$/;
+const IMAGE_TYPE: Record<string, string> = {
+  jpg: "image/jpeg",
+  png: "image/png",
+  webp: "image/webp",
+};
+
+const body = z
+  .object({
+    source: z.string().trim().max(30000),
+    country: z.string().max(40).optional(),
+    /** Fotos del producto (de Dropi) para que la IA lea el empaque. */
+    imageUrls: z.array(photoUrl).max(4).optional(),
+    /** Modo rápido: fotos subidas a esta tienda (la IA las recibe como archivo). */
+    uploadedUrls: z
+      .array(z.string().max(500).regex(OWN_FILE, "Foto no permitida"))
+      .max(4)
+      .optional(),
+  })
+  // Con fotos basta una ficha corta (nombre y precio); sin fotos hace falta más texto.
+  .refine((b) => b.source.length >= (b.uploadedUrls?.length || b.imageUrls?.length ? 3 : 30), {
+    message: "Pega una ficha más completa",
+    path: ["source"],
+  });
 
 export async function aiRoutes(
   app: FastifyInstance,
@@ -82,6 +103,8 @@ export async function aiRoutes(
     db: Database;
     resolveModel: ModelResolver;
     sim?: Omit<SimDeps, "db" | "resolveModel">;
+    /** Carpeta de archivos subidos (para que la IA lea las fotos del modo rápido). */
+    uploadDir?: string;
   },
 ) {
   const { auth, db, resolveModel } = opts;
@@ -104,15 +127,24 @@ export async function aiRoutes(
 
     const prompt = `País de venta: ${parsed.data.country ?? "Ecuador"}\n\nFICHA DEL PRODUCTO:\n${parsed.data.source}`;
     // Solo los modelos que ven imágenes reciben las fotos.
-    const photos =
-      resolved.kind && VISION_KINDS.includes(resolved.kind) ? (parsed.data.imageUrls ?? []) : [];
+    const vision = Boolean(resolved.kind && VISION_KINDS.includes(resolved.kind));
+    const photos = vision ? (parsed.data.imageUrls ?? []) : [];
+    // Fotos subidas a ESTA tienda: se leen del disco (el proveedor de IA no las descarga).
+    const files: { data: Buffer; mediaType: string }[] = [];
+    if (vision && opts.uploadDir)
+      for (const u of parsed.data.uploadedUrls ?? []) {
+        const m = OWN_FILE.exec(u);
+        if (!m || m[1] !== req.ctx.tenantId) continue;
+        const data = await readFile(join(opts.uploadDir, m[1], m[2] as string)).catch(() => null);
+        if (data) files.push({ data, mediaType: IMAGE_TYPE[m[3] as string] ?? "image/jpeg" });
+      }
     const started = Date.now();
     try {
       const result = await generateText({
         model: resolved.model,
         temperature: resolved.temperature,
         instructions: INSTRUCTIONS,
-        ...(photos.length
+        ...(photos.length || files.length
           ? {
               messages: [
                 {
@@ -120,6 +152,11 @@ export async function aiRoutes(
                   content: [
                     { type: "text" as const, text: `${prompt}\n\nFOTOS DEL PRODUCTO: adjuntas.` },
                     ...photos.map((u) => ({ type: "image" as const, image: new URL(u) })),
+                    ...files.map((f) => ({
+                      type: "image" as const,
+                      image: f.data,
+                      mediaType: f.mediaType,
+                    })),
                   ],
                 },
               ],
@@ -138,7 +175,7 @@ export async function aiRoutes(
             inputTokens: result.usage.inputTokens ?? null,
             outputTokens: result.usage.outputTokens ?? null,
             ms: Date.now() - started,
-            photos: photos.length,
+            photos: photos.length + files.length,
           },
         }),
       );

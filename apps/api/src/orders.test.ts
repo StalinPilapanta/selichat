@@ -42,6 +42,8 @@ describe("pedidos: reglas", () => {
     expect(stageFromDropi("PENDIENTE")).toBe("confirmado");
     expect(stageFromDropi("GUIA_GENERADA")).toBe("guia_generada");
     expect(stageFromDropi("EN REPARTO")).toBe("en_transito");
+    expect(stageFromDropi("INGRESANDO OPERATIVO A")).toBe("en_transito");
+    expect(stageFromDropi("EN RUTA A CONCESION")).toBe("en_transito");
     expect(stageFromDropi("EN OFICINA DE TRANSPORTADORA")).toBe("en_oficina");
     expect(stageFromDropi("NO ENTREGADO - NOVEDAD")).toBe("novedad");
     expect(stageFromDropi("ENTREGADO")).toBe("entregado");

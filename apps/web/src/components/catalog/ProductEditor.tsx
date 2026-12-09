@@ -121,7 +121,7 @@ export function toForm(p: any): ProductForm {
   };
 }
 
-function toBody(f: ProductForm) {
+export function toBody(f: ProductForm) {
   return {
     ...f,
     imageUrl: f.imageUrl || null,

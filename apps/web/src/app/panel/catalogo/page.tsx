@@ -1,5 +1,5 @@
 "use client";
-import { ShoppingBag } from "lucide-react";
+import { ShoppingBag, Zap } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { ErrorText, PageHeader } from "@/components/ui";
@@ -38,11 +38,14 @@ export default function Page() {
         description="Productos que venden tus agentes, con sus ofertas, multimedia, disparadores y prompt."
       />
       <div className="mb-4 flex flex-wrap gap-2">
-        <Link href="/panel/catalogo/nuevo" className="btn">
-          Nuevo producto
+        <Link href="/panel/catalogo/rapido" className="btn">
+          <Zap className="size-4" /> Crear rápido
         </Link>
-        <Link href="/panel/catalogo/nuevo?ia=1" className="btn-secondary">
-          Crear con IA
+        <Link href="/panel/catalogo/nuevo" className="btn-secondary">
+          Nuevo producto (completo)
+        </Link>
+        <Link href="/panel/catalogo/nuevo?ia=1" className="btn-ghost">
+          Crear con IA desde una ficha
         </Link>
         <Link href="/panel/catalogo/importar" className="btn-ghost">
           Importar de Dropi o Chatea Pro

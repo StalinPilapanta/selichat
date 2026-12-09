@@ -299,6 +299,7 @@ export async function buildApp(env: Env, deps: AppDeps = {}) {
     auth,
     db,
     resolveModel,
+    uploadDir: env.UPLOAD_DIR,
     // El simulador no escribe al cliente: sin aviso de pedido creado.
     sim: { dropi: dropiBase, agencies },
   });

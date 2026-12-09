@@ -56,7 +56,11 @@ export function stageFromDropi(raw: string | null | undefined): OrderStage | nul
     return "novedad";
   if (/ENTREGAD/.test(s)) return "entregado";
   if (/OFICINA|RETIRO EN|RECLAME EN|DISPONIBLE PARA RETIRO/.test(s)) return "en_oficina";
-  if (/REPARTO|TRANSITO|DESPACHAD|EN CAMINO|RECOGID|EN RUTA|EN DISTRIBUCION|ADMITID|BODEGA/.test(s))
+  if (
+    /REPARTO|TRANSITO|DESPACHAD|EN CAMINO|RECOGID|EN RUTA|EN DISTRIBUCION|ADMITID|BODEGA|INGRESANDO|OPERATIVO|CONCESION/.test(
+      s,
+    )
+  )
     return "en_transito";
   // «PREPARADO PARA TRANSPORTADORA» ya tiene guía: es la etapa de la guía, no «confirmado».
   if (/GUIA|PARA TRANSPORTADORA|LISTO PARA DESPACHO/.test(s)) return "guia_generada";

@@ -143,6 +143,29 @@ describe.skipIf(!hasDb)("Generador de producto con IA", () => {
     });
     expect(bad.statusCode).toBe(400);
   });
+
+  it("modo rápido: con fotos subidas basta una ficha corta; solo fotos de la propia tienda", async () => {
+    const o = await h.owner("gen4");
+    const foto = (tenant: string) =>
+      `http://localhost:3100/api/files/${tenant}/11111111-2222-3333-4444-555555555555.jpg`;
+    // Nombre y precio + una foto: no exige los 30 caracteres de ficha.
+    const ok = await h.call(o.cookie, "POST", "/api/ai/generate-product", {
+      source: "Producto: Crema\nPrecio: 10",
+      uploadedUrls: [foto(o.org.id)],
+    });
+    expect(ok.statusCode, ok.body).toBe(200);
+    // Sin fotos, la misma ficha corta no alcanza.
+    const corto = await h.call(o.cookie, "POST", "/api/ai/generate-product", {
+      source: "Crema 10",
+    });
+    expect(corto.statusCode).toBe(400);
+    // Una dirección que no es un archivo subido se rechaza.
+    const bad = await h.call(o.cookie, "POST", "/api/ai/generate-product", {
+      source: "Producto: Crema\nPrecio: 10",
+      uploadedUrls: ["http://169.254.169.254/api/files/x/../../etc/passwd"],
+    });
+    expect(bad.statusCode).toBe(400);
+  });
 });
 
 describe.skipIf(!hasDb)("Resolutor de modelos", () => {
