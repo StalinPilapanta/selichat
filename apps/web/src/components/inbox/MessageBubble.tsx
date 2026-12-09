@@ -187,18 +187,18 @@ export function MessageBubble({
   );
 }
 
-/** Fecha y hora siempre, aunque sea de hoy: «09/12 14:30» (con el año si no es el actual). */
+/**
+ * Fecha y hora siempre, aunque sea de hoy: «9/12 -- 20:56» (con el año si no es el actual:
+ * «28/12/25 -- 09:05»). Hora de 24 h.
+ */
 export function fechaHora(iso: string | null | undefined) {
   if (!iso) return "";
   const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
   const otroAnio = d.getFullYear() !== new Date().getFullYear();
-  const fecha = d.toLocaleDateString("es", {
-    day: "2-digit",
-    month: "2-digit",
-    ...(otroAnio ? { year: "2-digit" } : {}),
-  });
-  const hora = d.toLocaleTimeString("es", { hour: "2-digit", minute: "2-digit" });
-  return `${fecha} ${hora}`;
+  const fecha = `${d.getDate()}/${d.getMonth() + 1}${otroAnio ? `/${String(d.getFullYear()).slice(-2)}` : ""}`;
+  const hora = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+  return `${fecha} -- ${hora}`;
 }
 
 /** Nota interna del equipo dentro del hilo (el cliente no la ve). */
