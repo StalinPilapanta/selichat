@@ -18,7 +18,12 @@ import { and, desc, eq, isNotNull, sql } from "drizzle-orm";
 import type { ModelResolver } from "../ai/models.js";
 import { isTenantBlocked } from "../billing/service.js";
 import type { RealtimeBus } from "../realtime.js";
-import { type SendInput, sendToConversation, type WaConfig } from "../whatsapp/service.js";
+import {
+  qrConversation,
+  type SendInput,
+  sendToConversation,
+  type WaConfig,
+} from "../whatsapp/service.js";
 import { stripPlaceholders } from "./engine.js";
 import { toModelMessages } from "./format.js";
 
@@ -105,6 +110,7 @@ async function runTenant(deps: FollowUpDeps, tenantId: string, now: Date): Promi
         id: conversations.id,
         sent: conversations.followUpsSent,
         lastInboundAt: conversations.lastInboundAt,
+        qr: qrConversation,
         checkout: conversations.checkoutState,
         followUps: products.followUps,
         productName: products.name,
@@ -157,7 +163,7 @@ async function runTenant(deps: FollowUpDeps, tenantId: string, now: Date): Promi
     );
     if (!claimed.length) continue;
 
-    const windowOpen = now.getTime() - c.lastInboundAt.getTime() < WINDOW_MS;
+    const windowOpen = c.qr || now.getTime() - c.lastInboundAt.getTime() < WINDOW_MS;
     let input: SendInput | null = null;
     if (!windowOpen) {
       if (step.template?.name)

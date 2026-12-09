@@ -37,6 +37,7 @@ import { telegramRoutes } from "./routes/telegram.js";
 import { tenantRoutes } from "./routes/tenant.js";
 import { uploadRoutes } from "./routes/uploads.js";
 import { whatsappRoutes } from "./routes/whatsapp.js";
+import { whatsappQrRoutes } from "./routes/whatsapp-qr.js";
 import { runLeadHousekeeping } from "./services/leads.js";
 import { runCatalogSnapshots } from "./spy/service.js";
 import { runTelegramSales } from "./telegram/sales.js";
@@ -48,6 +49,8 @@ export interface AppDeps extends ImportDeps {
   providerFetch?: typeof fetch;
   /** fetch hacia la Graph API de Meta (inyectable en pruebas). */
   metaFetch?: typeof fetch;
+  /** Evolution API simulada (pruebas de WhatsApp por QR). */
+  evolutionFetch?: typeof fetch;
   /** fetch hacia la API de Dropi (inyectable en pruebas). */
   dropiFetch?: typeof fetch;
   /** fetch hacia el buscador de agencias Servientrega (inyectable en pruebas). */
@@ -104,6 +107,15 @@ export async function buildApp(env: Env, deps: AppDeps = {}) {
     encryptionKey: env.ENCRYPTION_KEY,
     graphVersion: env.WHATSAPP_GRAPH_VERSION,
     fetchImpl: deps.metaFetch,
+    ...(env.EVOLUTION_URL && env.EVOLUTION_API_KEY
+      ? {
+          evolution: {
+            url: env.EVOLUTION_URL,
+            apiKey: env.EVOLUTION_API_KEY,
+            fetchImpl: deps.evolutionFetch,
+          },
+        }
+      : {}),
   };
   const dropiBase = { encryptionKey: env.ENCRYPTION_KEY, fetchImpl: deps.dropiFetch };
   // Referencias del cliente → agencia más cercana (OpenStreetMap, 1 petición por segundo).
@@ -256,6 +268,14 @@ export async function buildApp(env: Env, deps: AppDeps = {}) {
     bus,
     wa,
     publicBaseUrl: env.WEB_URL,
+    onInbound: (t, c) => scheduler.schedule(t, c),
+  });
+  await app.register(whatsappQrRoutes, {
+    auth,
+    db,
+    bus,
+    wa,
+    publicBaseUrl: env.EVOLUTION_WEBHOOK_URL || env.WEB_URL,
     onInbound: (t, c) => scheduler.schedule(t, c),
   });
   await app.register(metaRoutes, { auth, db, wa });

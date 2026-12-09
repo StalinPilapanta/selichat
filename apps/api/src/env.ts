@@ -41,6 +41,11 @@ const schema = z.object({
   DROPI_SYNC_INTERVAL_MS: z.coerce.number().int().min(0).default(600_000),
   /** Buscador de agencias Servientrega (servicio servientrega-ubicaciones). Vacío = desactivado. */
   SERVIENTREGA_URL: z.string().default("https://servientrega.neolabsgroup.io"),
+  /** WhatsApp por QR (Evolution API, servicio aparte). Vacío = opción no disponible. */
+  EVOLUTION_URL: z.string().default(""),
+  EVOLUTION_API_KEY: z.string().default(""),
+  /** Dirección de este API vista desde Evolution (red interna); vacío = la pública (WEB_URL). */
+  EVOLUTION_WEBHOOK_URL: z.string().default(""),
   /** Versión de la Graph API de Meta para WhatsApp Cloud. */
   WHATSAPP_GRAPH_VERSION: z
     .string()

@@ -1,9 +1,16 @@
 import { schema, type Tx } from "@chatea/db";
-import { decryptSecret, normalizeRecipient } from "@chatea/shared";
+import { decryptSecret, normalizeRecipient, windowOpen } from "@chatea/shared";
 import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import { attachPendingOrder } from "../orders/web.js";
 import type { InboxEvent } from "../realtime.js";
 import { reopenOnInbound } from "../services/leads.js";
+import {
+  Evolution,
+  type EvolutionConfig,
+  EvolutionError,
+  type OwnMessage,
+  QR_KIND,
+} from "./evolution.js";
 import { Graph, type OutgoingPayload } from "./graph.js";
 import { type InboundMessage, type ParsedWebhook, previewOf, type StatusUpdate } from "./parse.js";
 
@@ -14,6 +21,8 @@ export interface WaConfig {
   encryptionKey: string;
   graphVersion: string;
   fetchImpl?: typeof fetch;
+  /** Servicio de WhatsApp por QR (Evolution API); sin esto los canales QR no están disponibles. */
+  evolution?: EvolutionConfig;
 }
 
 export type Channel = typeof channels.$inferSelect;
@@ -24,6 +33,29 @@ export function graphFor(ch: Channel, cfg: WaConfig) {
     version: cfg.graphVersion,
     fetchImpl: cfg.fetchImpl,
   });
+}
+
+/** ¿Canal conectado por QR (no oficial)? No tiene ventana de 24 h ni plantillas. */
+export const isQr = (ch: Pick<Channel, "kind">) => ch.kind === QR_KIND;
+
+/** En una consulta: ¿la conversación es de un canal QR? (sin ventana de 24 h). */
+export const qrConversation = sql<boolean>`coalesce((select ch.kind = 'whatsapp_qr' from channels ch where ch.id = ${conversations.channelId}), false)`;
+
+/** Ventana para escribir texto libre: 24 h en la API oficial; siempre abierta por QR. */
+export const canWriteFreely = (qr: boolean | null | undefined, lastInboundAt: Date | null) =>
+  Boolean(qr) || windowOpen(lastInboundAt);
+
+export function evolutionFor(cfg: WaConfig) {
+  if (!cfg.evolution?.url)
+    throw new EvolutionError("El servicio de WhatsApp por QR no está configurado.");
+  return new Evolution(cfg.evolution);
+}
+
+/** Descarga un archivo recibido, por el canal que lo trajo (Meta o QR). */
+export function downloadChannelMedia(ch: Channel, cfg: WaConfig, mediaId: string) {
+  return isQr(ch)
+    ? evolutionFor(cfg).downloadMedia(ch.phoneNumberId, mediaId)
+    : graphFor(ch, cfg).downloadMedia(mediaId);
 }
 
 /** Un estado nunca retrocede (leído no vuelve a entregado); fallido siempre gana. */
@@ -214,6 +246,73 @@ export async function ingestWebhook(
   return events;
 }
 
+/**
+ * Canal QR: mensajes que el dueño escribió desde su propio celular. Se guardan en la
+ * conversación como enviados por un humano y el bot se pausa en ese chat para no pisarse.
+ * Los que Selichat mismo envió ya existen (mismo id de WhatsApp) y se ignoran.
+ */
+export async function ingestOwnMessages(
+  tx: Tx,
+  ch: Channel,
+  own: OwnMessage[],
+): Promise<InboxEvent[]> {
+  const events: InboxEvent[] = [];
+  for (const m of own) {
+    const [known] = await tx
+      .select({ id: messages.id })
+      .from(messages)
+      .where(eq(messages.waMessageId, m.waMessageId));
+    if (known) continue;
+    const [contact] = await tx
+      .insert(contacts)
+      .values({ phone: m.to })
+      .onConflictDoUpdate({
+        target: [contacts.tenantId, contacts.phone],
+        set: { updatedAt: new Date() },
+      })
+      .returning({ id: contacts.id });
+    if (!contact) continue;
+    const [conv] = await tx
+      .insert(conversations)
+      .values({ contactId: contact.id, channelId: ch.id })
+      .onConflictDoUpdate({
+        target: [conversations.tenantId, conversations.contactId, conversations.channelId],
+        set: { updatedAt: new Date() },
+      })
+      .returning({ id: conversations.id });
+    if (!conv) continue;
+    const [inserted] = await tx
+      .insert(messages)
+      .values({
+        conversationId: conv.id,
+        direction: "out",
+        author: "humano",
+        type: m.type,
+        body: m.body,
+        media: m.media,
+        data: { ...(m.data ?? {}), desdeCelular: true },
+        waMessageId: m.waMessageId,
+        status: "enviado",
+        sentAt: m.timestamp,
+      })
+      .onConflictDoNothing()
+      .returning({ id: messages.id });
+    if (!inserted) continue;
+    await tx
+      .update(conversations)
+      .set({
+        status: "abierta",
+        lastMessageAt: m.timestamp,
+        lastMessagePreview: previewOf(m.type, m.body),
+        botPaused: true,
+        handoffReason: "Respondiste desde el celular: la IA quedó en pausa en este chat.",
+      })
+      .where(eq(conversations.id, conv.id));
+    events.push({ type: "message", conversationId: conv.id, messageId: inserted.id });
+  }
+  return events;
+}
+
 async function applyStatus(tx: Tx, st: StatusUpdate) {
   const lower = Object.entries(RANK)
     .filter(([, r]) => r < (RANK[st.status] ?? 0))
@@ -276,6 +375,16 @@ export async function showTyping(tx: Tx, cfg: WaConfig, conversationId: string) 
     .limit(1);
   if (!row?.waId) return false;
   try {
+    if (isQr(row.channel)) {
+      const [c] = await tx
+        .select({ phone: contacts.phone })
+        .from(conversations)
+        .innerJoin(contacts, eq(contacts.id, conversations.contactId))
+        .where(eq(conversations.id, conversationId));
+      if (!c) return false;
+      await evolutionFor(cfg).typing(row.channel.phoneNumberId, c.phone);
+      return true;
+    }
     await graphFor(row.channel, cfg).typing(row.channel.phoneNumberId, row.waId);
     return true;
   } catch {
@@ -333,11 +442,21 @@ export async function sendToConversation(
   let waMessageId: string | null = null;
   let error: { code?: number; title?: string; detail?: string } | null = null;
   try {
-    waMessageId = await graphFor(row.channel, cfg).send(
-      row.channel.phoneNumberId,
-      normalizeRecipient(row.phone),
-      toPayload(input),
-    );
+    if (isQr(row.channel)) {
+      // Por QR no existen las plantillas: se envía su texto ya armado.
+      waMessageId = await evolutionFor(cfg).send(
+        row.channel.phoneNumberId,
+        normalizeRecipient(row.phone),
+        input.kind === "media"
+          ? input
+          : { kind: "text", text: input.kind === "text" ? input.body : input.preview },
+      );
+    } else
+      waMessageId = await graphFor(row.channel, cfg).send(
+        row.channel.phoneNumberId,
+        normalizeRecipient(row.phone),
+        toPayload(input),
+      );
   } catch (e) {
     const g = e as {
       code?: number;
@@ -351,7 +470,9 @@ export async function sendToConversation(
         ? "Ventana de 24 h cerrada"
         : g.tokenInvalid
           ? "Token de WhatsApp inválido"
-          : "Meta rechazó el mensaje",
+          : isQr(row.channel)
+            ? "WhatsApp (QR) no envió el mensaje"
+            : "Meta rechazó el mensaje",
       detail: g.message,
     };
     if (g.tokenInvalid)

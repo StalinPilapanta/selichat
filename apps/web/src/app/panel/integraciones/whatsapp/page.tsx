@@ -4,10 +4,13 @@ import { MessageCircle, Pencil, Sparkles, Trash2 } from "lucide-react";
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import { ErrorText, PageHeader } from "@/components/ui";
+import { QrChannelCard, QrConnect } from "@/components/whatsapp/QrChannel";
 import { ApiError, api, errorMessage } from "@/lib/api";
 
 type Channel = {
   id: string;
+  /** whatsapp = API oficial de Meta; whatsapp_qr = conexión por QR. */
+  kind?: string;
   name: string;
   phoneNumberId: string;
   wabaId: string;
@@ -1370,6 +1373,14 @@ export default function Page() {
   const [channels, setChannels] = useState<Channel[] | null>(null);
   const [error, setError] = useState("");
   const [adding, setAdding] = useState(false);
+  /** Cómo conectar: API oficial o código QR (si la plataforma lo tiene activo). */
+  const [mode, setMode] = useState<"oficial" | "qr">("oficial");
+  const [qrAvailable, setQrAvailable] = useState(false);
+  useEffect(() => {
+    api<{ available: boolean }>("/api/channels/qr/available")
+      .then((r) => setQrAvailable(r.available))
+      .catch(() => {});
+  }, []);
   const load = useCallback(() => {
     api<Channel[]>("/api/channels")
       .then(setChannels)
@@ -1387,20 +1398,66 @@ export default function Page() {
       <PageHeader
         icon={MessageCircle}
         title="WhatsApp"
-        description="Conecta tu número de WhatsApp Business por la API oficial de Meta (Cloud API). Los mensajes llegan a Conversaciones."
+        description={
+          qrAvailable
+            ? "Conecta tu número por la API oficial de Meta o, si no tienes otro número, con un código QR. Los mensajes llegan a Conversaciones."
+            : "Conecta tu número de WhatsApp Business por la API oficial de Meta (Cloud API). Los mensajes llegan a Conversaciones."
+        }
       />
       <ErrorText>{error}</ErrorText>
       <div className="space-y-6">
-        {channels?.map((c) => (
-          <ChannelCard key={c.id} ch={c} onChange={load} />
-        ))}
+        {channels?.map((c) =>
+          c.kind === "whatsapp_qr" ? (
+            <QrChannelCard key={c.id} ch={c} onChange={load} />
+          ) : (
+            <ChannelCard key={c.id} ch={c} onChange={load} />
+          ),
+        )}
+        {channels && (channels.length === 0 || adding) && qrAvailable && (
+          <div className="grid gap-1 rounded-xl border border-zinc-200 p-1 sm:grid-cols-2 dark:border-zinc-800">
+            {(
+              [
+                [
+                  "oficial",
+                  "API oficial de Meta",
+                  "Recomendada: sin riesgo de bloqueo, con plantillas",
+                ],
+                ["qr", "Código QR", "Rápida: usa el WhatsApp de tu celular (no oficial)"],
+              ] as const
+            ).map(([k, title, hint]) => (
+              <button
+                key={k}
+                type="button"
+                aria-pressed={mode === k}
+                onClick={() => setMode(k)}
+                className={`rounded-lg px-3 py-2 text-left text-sm ${
+                  mode === k
+                    ? "bg-brand-600 text-brand-ink"
+                    : "text-zinc-600 hover:bg-zinc-100 dark:text-zinc-400 dark:hover:bg-zinc-900"
+                }`}
+              >
+                <span className="block font-medium">{title}</span>
+                <span className="block text-xs opacity-80">{hint}</span>
+              </button>
+            ))}
+          </div>
+        )}
         {channels && (channels.length === 0 || adding) ? (
-          <ConnectForm
-            onDone={() => {
-              setAdding(false);
-              load();
-            }}
-          />
+          mode === "qr" && qrAvailable ? (
+            <QrConnect
+              onDone={() => {
+                setAdding(false);
+                load();
+              }}
+            />
+          ) : (
+            <ConnectForm
+              onDone={() => {
+                setAdding(false);
+                load();
+              }}
+            />
+          )
         ) : (
           channels && (
             <button type="button" className="btn-ghost" onClick={() => setAdding(true)}>

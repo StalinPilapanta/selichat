@@ -9,7 +9,7 @@ import { type Database, schema, withTenant } from "@chatea/db";
 import { experimental_transcribe as transcribe } from "ai";
 import { and, asc, desc, eq, gt, inArray } from "drizzle-orm";
 import type { TranscriberResolver } from "../ai/models.js";
-import { graphFor, type WaConfig } from "../whatsapp/service.js";
+import { downloadChannelMedia, type WaConfig } from "../whatsapp/service.js";
 
 const { messages, conversations, channels } = schema;
 
@@ -71,7 +71,6 @@ export async function prepareTurnMedia(
   });
   if (!ctx) return { images: [], transcribed: 0 };
 
-  const graph = graphFor(ctx.channel, deps.wa);
   const images: TurnImage[] = [];
   let transcribed = 0;
   let transcriber: Awaited<ReturnType<TranscriberResolver>> | undefined;
@@ -88,7 +87,7 @@ export async function prepareTurnMedia(
         transcriber = (await deps.resolveTranscriber?.(tenantId)) ?? null;
       if (!transcriber) continue;
       try {
-        const file = await graph.downloadMedia(mediaId);
+        const file = await downloadChannelMedia(ctx.channel, deps.wa, mediaId);
         if (file.bytes.length > MAX_BYTES) throw new Error("audio demasiado grande");
         const r = await transcribe({ model: transcriber, audio: file.bytes });
         await saveData(db, tenantId, m.id, { ...data, transcript: r.text.trim() });
@@ -103,7 +102,7 @@ export async function prepareTurnMedia(
     const inTurn = !ctx.lastOutAt || m.createdAt > ctx.lastOutAt;
     if (m.type === "image" && opts.vision && inTurn && images.length < MAX_PER_TURN) {
       try {
-        const file = await graph.downloadMedia(mediaId);
+        const file = await downloadChannelMedia(ctx.channel, deps.wa, mediaId);
         if (file.bytes.length > MAX_BYTES) continue;
         images.push({
           data: new Uint8Array(file.bytes),

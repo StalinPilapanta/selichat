@@ -12,6 +12,8 @@ export type ConversationRow = {
   productId: string | null;
   channelId: string;
   windowOpen: boolean;
+  /** Canal conectado por QR: sin ventana de 24 h ni plantillas. */
+  qr?: boolean;
   /** Datos del pedido que registró el agente IA. */
   checkoutState: Record<string, string>;
   /** Motivo por el que la IA pasó la conversación a un humano. */

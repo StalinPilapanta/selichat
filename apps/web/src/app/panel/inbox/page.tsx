@@ -81,7 +81,7 @@ function Avatar({ c, size = "size-11" }: { c: ConversationRow; size?: string }) 
       {c.windowOpen && (
         <span
           className="absolute right-0 bottom-0 size-3 rounded-full border-2 border-white bg-emerald-500 dark:border-zinc-900"
-          title="Ventana de 24 h abierta"
+          title={c.qr ? "WhatsApp por QR" : "Ventana de 24 h abierta"}
         />
       )}
     </span>
@@ -180,7 +180,7 @@ function ConversationItem({
               {wait >= 60 ? `${Math.floor(wait / 60)} h` : `${wait} min`}
             </Chip>
           )}
-          {c.windowOpen && left < 2 * 3600_000 && (
+          {c.windowOpen && !c.qr && left < 2 * 3600_000 && (
             <Chip className="badge-warning" title="La ventana de 24 h está por cerrarse">
               24 h por vencer
             </Chip>

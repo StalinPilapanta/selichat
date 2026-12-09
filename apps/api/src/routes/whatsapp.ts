@@ -18,7 +18,13 @@ import {
   verifyAndRegister,
 } from "../whatsapp/onboarding.js";
 import { parseWebhook } from "../whatsapp/parse.js";
-import { type Channel, graphFor, ingestWebhook, type WaConfig } from "../whatsapp/service.js";
+import {
+  type Channel,
+  evolutionFor,
+  graphFor,
+  ingestWebhook,
+  type WaConfig,
+} from "../whatsapp/service.js";
 import { verifySignature } from "../whatsapp/signature.js";
 
 const { channels, channelRoutes, messageTemplates, auditLog } = schema;
@@ -109,6 +115,8 @@ export async function whatsappRoutes(
 
   const publicChannel = (c: Channel) => ({
     id: c.id,
+    /** whatsapp = API oficial de Meta; whatsapp_qr = conexión por QR (no oficial). */
+    kind: c.kind,
     name: c.name,
     phoneNumberId: c.phoneNumberId,
     wabaId: c.wabaId,
@@ -522,7 +530,11 @@ export async function whatsappRoutes(
         const rows = await tx
           .delete(channels)
           .where(eq(channels.id, req.params.id))
-          .returning({ id: channels.id });
+          .returning({ id: channels.id, kind: channels.kind, instance: channels.phoneNumberId });
+        // Canal por QR: se cierra la sesión de WhatsApp y se borra su instancia.
+        for (const r of rows)
+          if (r.kind === "whatsapp_qr" && wa.evolution?.url)
+            await evolutionFor(wa).remove(r.instance);
         if (rows.length)
           await tx.insert(auditLog).values({
             actorUserId: req.ctx.userId,

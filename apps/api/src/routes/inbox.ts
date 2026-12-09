@@ -1,7 +1,7 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { type Database, schema, withTenant } from "@chatea/db";
-import { digitsOnly, windowOpen } from "@chatea/shared";
+import { digitsOnly } from "@chatea/shared";
 import { and, desc, eq, ilike, isNull, lt, or, sql } from "drizzle-orm";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
@@ -9,7 +9,11 @@ import type { Auth } from "../auth.js";
 import { requireTenant } from "../plugins/tenant.js";
 import type { RealtimeBus } from "../realtime.js";
 import {
+  canWriteFreely,
+  downloadChannelMedia,
   graphFor,
+  isQr,
+  qrConversation,
   type SendInput,
   sendToConversation,
   type WaConfig,
@@ -91,6 +95,8 @@ export async function inboxRoutes(
     lastMessageAt: conversations.lastMessageAt,
     lastMessagePreview: conversations.lastMessagePreview,
     lastInboundAt: conversations.lastInboundAt,
+    /** Canal por QR: sin ventana de 24 h ni plantillas. */
+    qr: qrConversation,
     productId: conversations.productId,
     channelId: conversations.channelId,
     checkoutState: conversations.checkoutState,
@@ -204,7 +210,7 @@ export async function inboxRoutes(
         .orderBy(desc(sql`coalesce(${conversations.lastMessageAt}, ${conversations.createdAt})`))
         .limit(50),
     );
-    return rows.map((r) => ({ ...r, windowOpen: windowOpen(r.lastInboundAt) }));
+    return rows.map((r) => ({ ...r, windowOpen: canWriteFreely(r.qr, r.lastInboundAt) }));
   });
 
   app.get<{ Params: { id: string } }>(
@@ -236,7 +242,9 @@ export async function inboxRoutes(
           .where(eq(conversations.id, req.params.id));
         return c;
       });
-      return r ? { ...r, windowOpen: windowOpen(r.lastInboundAt) } : reply.code(404).send();
+      return r
+        ? { ...r, windowOpen: canWriteFreely(r.qr, r.lastInboundAt) }
+        : reply.code(404).send();
     },
   );
 
@@ -289,7 +297,8 @@ export async function inboxRoutes(
         return m ?? { waId: null, channel: null };
       });
       if (!last) return reply.code(404).send();
-      if (last.waId && last.channel) {
+      // Por QR no se marca como leído desde aquí.
+      if (last.waId && last.channel && !isQr(last.channel)) {
         graphFor(last.channel, wa)
           .markRead(last.channel.phoneNumberId, last.waId)
           .catch((e) => req.log.debug({ err: (e as Error).message }, "markRead falló"));
@@ -377,8 +386,12 @@ export async function inboxRoutes(
             preview: renderTemplateBody(t.components, body.data.params),
           };
         } else {
-          // Fuera de la ventana de 24 h WhatsApp solo acepta plantillas.
-          if (!windowOpen(c.lastInboundAt))
+          // Fuera de la ventana de 24 h la API oficial solo acepta plantillas (por QR no aplica).
+          const [k] = await tx
+            .select({ qr: qrConversation })
+            .from(conversations)
+            .where(eq(conversations.id, c.id));
+          if (!canWriteFreely(k?.qr, c.lastInboundAt))
             return { status: 409 as const, body: { error: "ventana_cerrada" } };
           input = body.data;
         }
@@ -576,7 +589,7 @@ export async function inboxRoutes(
       reply.header("x-content-type-options", "nosniff");
       if (cached) return reply.type(mime).send(cached);
       try {
-        const { bytes, mimeType } = await graphFor(row.channel, wa).downloadMedia(mediaId);
+        const { bytes, mimeType } = await downloadChannelMedia(row.channel, wa, mediaId);
         await mkdir(dir, { recursive: true });
         await writeFile(file, bytes);
         return reply.type(mimeType.split(";")[0] ?? mime).send(bytes);

@@ -12,7 +12,7 @@
  * El LLM corre FUERA de transacciones: cada lectura/escritura usa su propio withTenant corto.
  */
 import { type Database, schema, type Tx, withTenant } from "@chatea/db";
-import { type CheckoutState, storeBlock, windowOpen } from "@chatea/shared";
+import { type CheckoutState, storeBlock } from "@chatea/shared";
 import { and, desc, eq, gte, sql } from "drizzle-orm";
 import {
   AiNotConfiguredError,
@@ -40,6 +40,8 @@ import { loadProduct } from "../services/catalog.js";
 import { advanceLead } from "../services/leads.js";
 import { expireHolds, loadStore } from "../services/store.js";
 import {
+  canWriteFreely,
+  qrConversation,
   type SendInput,
   sendToConversation,
   showTyping,
@@ -157,7 +159,7 @@ async function salesTurn(
   const { db } = deps;
   const ctx = await withTenant(db, tenantId, async (tx) => {
     const [row] = await tx
-      .select({ conv: conversations, contact: contacts })
+      .select({ conv: conversations, contact: contacts, qr: qrConversation })
       .from(conversations)
       .innerJoin(contacts, eq(contacts.id, conversations.contactId))
       .where(eq(conversations.id, conversationId));
@@ -183,7 +185,8 @@ async function salesTurn(
   // ---------- Guardas ----------
   if (conv.botPaused) return { status: "omitido", reason: "bot_pausado" };
   if (conv.status !== "abierta") return { status: "omitido", reason: "cerrada" };
-  if (!windowOpen(conv.lastInboundAt)) return { status: "omitido", reason: "ventana_cerrada" };
+  if (!canWriteFreely(ctx.qr, conv.lastInboundAt))
+    return { status: "omitido", reason: "ventana_cerrada" };
   const last = ctx.history[ctx.history.length - 1];
   if (last?.direction !== "in") return { status: "omitido", reason: "ya_respondido" }; // p. ej. un asesor contestó antes
   if (ctx.turns >= MAX_TURNS_PER_HOUR) {

@@ -10,7 +10,6 @@ import {
   type OrderStage,
   OWN_STOCK_STAGES,
   storeModeSchema,
-  windowOpen,
 } from "@chatea/shared";
 import { desc, eq } from "drizzle-orm";
 import type { FastifyInstance } from "fastify";
@@ -21,7 +20,12 @@ import { requireTenant } from "../plugins/tenant.js";
 import type { RealtimeBus } from "../realtime.js";
 import { syncLeadFromOrder } from "../services/leads.js";
 import { adjustStock, loadStore, StockError, type StoreConfig } from "../services/store.js";
-import { sendToConversation, type WaConfig } from "../whatsapp/service.js";
+import {
+  canWriteFreely,
+  qrConversation,
+  sendToConversation,
+  type WaConfig,
+} from "../whatsapp/service.js";
 
 const { tenantSettings, products, stockMovements, orders, orderEvents, conversations, auditLog } =
   schema;
@@ -206,10 +210,10 @@ export async function storeRoutes(
         let notified = false;
         if (b.notify && o.conversationId) {
           const [conv] = await tx
-            .select({ lastInboundAt: conversations.lastInboundAt })
+            .select({ lastInboundAt: conversations.lastInboundAt, qr: qrConversation })
             .from(conversations)
             .where(eq(conversations.id, o.conversationId));
-          if (conv && windowOpen(conv.lastInboundAt)) {
+          if (conv && canWriteFreely(conv.qr, conv.lastInboundAt)) {
             const nombre = o.customer.nombre?.trim().split(/\s+/)[0] ?? "";
             const producto = o.items[0]?.name ?? "tu pedido";
             const guia = b.trackingCode || o.trackingCode;

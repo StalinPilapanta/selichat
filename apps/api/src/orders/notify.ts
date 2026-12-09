@@ -30,7 +30,12 @@ import { inSendingHours } from "../agent/followups.js";
 import { directorio } from "../carriers/agencias-geo.js";
 import { agencyBlockFromRegistro, agencyName } from "../carriers/agency-info.js";
 import type { RealtimeBus } from "../realtime.js";
-import { type SendInput, sendToConversation, type WaConfig } from "../whatsapp/service.js";
+import {
+  qrConversation,
+  type SendInput,
+  sendToConversation,
+  type WaConfig,
+} from "../whatsapp/service.js";
 import { conversationForNotice } from "./link.js";
 import { type DropiDeps, loadDropi } from "./service.js";
 
@@ -263,6 +268,7 @@ async function send(
     const [c] = await tx
       .select({
         lastInboundAt: conversations.lastInboundAt,
+        qr: qrConversation,
         channelId: conversations.channelId,
         name: contacts.name,
         profileName: contacts.profileName,
@@ -294,7 +300,8 @@ async function send(
     tienda: ctx.tienda,
     trackingUrl: ctx.notices.trackingUrl,
   });
-  const windowOpen = pre.c.lastInboundAt && Date.now() - pre.c.lastInboundAt.getTime() < WINDOW_MS;
+  const windowOpen =
+    pre.c.qr || (pre.c.lastInboundAt && Date.now() - pre.c.lastInboundAt.getTime() < WINDOW_MS);
   let input: SendInput | null = null;
   if (windowOpen) {
     const body = renderNotice(ev.text.trim() || info.defaultText, vars);
