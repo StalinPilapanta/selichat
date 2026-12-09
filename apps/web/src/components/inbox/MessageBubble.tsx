@@ -173,7 +173,7 @@ export function MessageBubble({
         )}
         <Body m={m} />
         <div className="mt-0.5 flex items-center justify-end gap-1 text-[10.5px] tabular-nums opacity-60">
-          {new Date(m.sentAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
+          {fechaHora(m.sentAt)}
           {out && <Ticks status={m.status} />}
         </div>
         {failed && m.error && (
@@ -187,14 +187,27 @@ export function MessageBubble({
   );
 }
 
+/** Fecha y hora siempre, aunque sea de hoy: «09/12 14:30» (con el año si no es el actual). */
+export function fechaHora(iso: string | null | undefined) {
+  if (!iso) return "";
+  const d = new Date(iso);
+  const otroAnio = d.getFullYear() !== new Date().getFullYear();
+  const fecha = d.toLocaleDateString("es", {
+    day: "2-digit",
+    month: "2-digit",
+    ...(otroAnio ? { year: "2-digit" } : {}),
+  });
+  const hora = d.toLocaleTimeString("es", { hour: "2-digit", minute: "2-digit" });
+  return `${fecha} ${hora}`;
+}
+
 /** Nota interna del equipo dentro del hilo (el cliente no la ve). */
 export function NoteBubble({ body, author, at }: { body: string; author: string; at: string }) {
   return (
     <div className="mt-3 flex justify-center">
       <div className="max-w-[85%] rounded-2xl border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-950 shadow-sm sm:max-w-[68%] dark:border-amber-900 dark:bg-amber-950 dark:text-amber-100">
         <div className="mb-0.5 text-[11px] font-semibold opacity-70">
-          Nota interna · {author} ·{" "}
-          {new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
+          Nota interna · {author} · {fechaHora(at)}
         </div>
         <p className="whitespace-pre-wrap">{body}</p>
       </div>

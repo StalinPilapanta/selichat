@@ -139,6 +139,13 @@ export function noticeVars(
 }
 
 /** Cuántas variables ({{n}}) pide el cuerpo de la plantilla. */
+/** Cuerpo de la plantilla con sus variables ({{1}}, {{2}}…) reemplazadas. */
+export function templateText(components: Record<string, unknown>[], params: string[]) {
+  const body = components.find((c) => String(c.type).toUpperCase() === "BODY");
+  const text = typeof body?.text === "string" ? body.text : "";
+  return text.replace(/\{\{(\d+)\}\}/g, (w, n) => params[Number(n) - 1] ?? w).trim();
+}
+
 function templateVarCount(components: Record<string, unknown>[]) {
   const body = components.find((c) => String(c.type).toUpperCase() === "BODY");
   const text = typeof body?.text === "string" ? body.text : "";
@@ -291,12 +298,15 @@ async function send(
   } else if (ev.template) {
     // Plantilla sincronizada: tantas variables como pida; si no está, las 4 primeras.
     const n = pre.tpl ? templateVarCount(pre.tpl.components) : 4;
+    const params = NOTICE_TEMPLATE_PARAMS.slice(0, n).map((k) => vars[k] || "-");
+    // En el chat se guarda el texto real de la plantilla con los datos puestos.
+    const text = pre.tpl ? templateText(pre.tpl.components, params) : "";
     input = {
       kind: "template",
       name: ev.template,
       language: pre.tpl?.language || ctx.notices.idioma || "es",
-      params: NOTICE_TEMPLATE_PARAMS.slice(0, n).map((k) => vars[k] || "-"),
-      preview: `[plantilla ${ev.template}] ${info.label} · ${vars.producto}`,
+      params,
+      preview: text || `[plantilla ${ev.template}] ${info.label} · ${vars.producto}`,
     };
   }
 

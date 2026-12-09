@@ -66,6 +66,9 @@ export type Template = {
   components: { type: string; text?: string }[];
 };
 
+/** Variable de plantilla con el dato del pedido de la conversación ({{n}} = posición). */
+export type TemplateField = { key: string; label: string; value: string };
+
 export type Note = { id: string; body: string; createdAt: string; userId: string | null };
 export type QuickReply = { id: string; shortcut: string; body: string };
 

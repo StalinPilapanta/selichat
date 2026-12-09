@@ -21,7 +21,7 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ErrorText } from "@/components/ui";
 import { api, errorMessage, uploadFile } from "@/lib/api";
-import type { ConversationDetail, QuickReply, Template } from "./types";
+import type { ConversationDetail, QuickReply, Template, TemplateField } from "./types";
 
 const ACCEPT =
   "image/jpeg,image/png,image/webp,video/mp4,audio/mpeg,audio/ogg,audio/mp4,application/pdf";
@@ -223,6 +223,16 @@ export function Composer({
       .then((t) => setTemplates(t.filter((x) => x.status === "APPROVED")))
       .catch(() => setTemplates([]));
   }, [open, conv.channelId]);
+
+  // Datos del pedido de esta conversación para llenar las variables de la plantilla.
+  const [tplFields, setTplFields] = useState<TemplateField[]>([]);
+  useEffect(() => {
+    if (open) return;
+    setTplFields([]);
+    api<{ fields: TemplateField[] }>(`/api/conversations/${conv.id}/template-vars`)
+      .then((r) => setTplFields(r.fields))
+      .catch(() => setTplFields([]));
+  }, [open, conv.id]);
 
   // Alt+R responder · Alt+N nota interna.
   useEffect(() => {
@@ -431,7 +441,8 @@ export function Composer({
               value={tplId}
               onChange={(e) => {
                 setTplId(e.target.value);
-                setParams([]);
+                // Se llenan con los datos del pedido; se pueden editar antes de enviar.
+                setParams(tplFields.map((f) => f.value));
               }}
             >
               <option value="">Elegir plantilla…</option>
@@ -441,24 +452,33 @@ export function Composer({
                 </option>
               ))}
             </select>
-            {Array.from({ length: nVars }, (_, k) => k + 1).map((n) => (
-              <input
-                key={`p-${n}`}
-                className="input max-w-[12rem]"
-                placeholder={`{{${n}}}`}
-                aria-label={`Variable ${n}`}
-                value={params[n - 1] ?? ""}
-                onChange={(e) => {
-                  const p = [...params];
-                  p[n - 1] = e.target.value;
-                  setParams(p);
-                }}
-              />
-            ))}
+            {Array.from({ length: nVars }, (_, k) => k + 1).map((n) => {
+              const label = tplFields[n - 1]?.label ?? `Variable ${n}`;
+              return (
+                <label key={`p-${n}`} className="block max-w-[14rem] flex-1">
+                  <span className="mb-0.5 block text-[11px] text-zinc-500">
+                    {`{{${n}}}`} · {label}
+                  </span>
+                  <input
+                    className="input"
+                    placeholder={label}
+                    aria-label={label}
+                    value={params[n - 1] ?? ""}
+                    onChange={(e) => {
+                      const p = [...params];
+                      p[n - 1] = e.target.value;
+                      setParams(p);
+                    }}
+                  />
+                </label>
+              );
+            })}
             <button
               type="button"
               className="btn"
-              disabled={busy || !tpl || params.filter(Boolean).length < nVars}
+              disabled={
+                busy || !tpl || params.slice(0, nVars).filter((p) => p?.trim()).length < nVars
+              }
               onClick={async () => {
                 if (
                   await send({

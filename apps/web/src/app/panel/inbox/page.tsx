@@ -16,7 +16,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Composer, readDraft } from "@/components/inbox/Composer";
 import { Details } from "@/components/inbox/Details";
-import { MessageBubble, NoteBubble } from "@/components/inbox/MessageBubble";
+import { fechaHora, MessageBubble, NoteBubble } from "@/components/inbox/MessageBubble";
 import {
   avatarClass,
   type ConversationDetail,
@@ -48,13 +48,8 @@ const STAGE_DOT: Record<string, string> = {
   perdido: "bg-red-500",
 };
 
-function when(iso: string | null) {
-  if (!iso) return "";
-  const d = new Date(iso);
-  return d.toDateString() === new Date().toDateString()
-    ? d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
-    : d.toLocaleDateString([], { day: "2-digit", month: "2-digit" });
-}
+/** Fecha y hora del último mensaje, aunque sea de hoy. */
+const when = (iso: string | null) => fechaHora(iso);
 
 function dayLabel(iso: string) {
   const d = new Date(iso);
@@ -339,6 +334,10 @@ function Inbox() {
   const [showDetails, setShowDetails] = useState(false);
   const [now, setNow] = useState(() => Date.now());
   const bottom = useRef<HTMLDivElement>(null);
+  /** Contenedor con scroll del chat (para saber si estás leyendo más arriba). */
+  const thread = useRef<HTMLDivElement>(null);
+  /** Conversación cuyos mensajes están en pantalla (para conservar los anteriores al refrescar). */
+  const conversationRef = useRef<string | null>(null);
   const selectedRef = useRef(selectedId);
   selectedRef.current = selectedId;
 
@@ -363,19 +362,40 @@ function Inbox() {
     if (selectedRef.current === id) setNotes(n);
   }, []);
 
+  /**
+   * Carga el chat. `scroll`: true = baja al último mensaje (al abrir o al enviar); false = no
+   * se mueve; "auto" = refresco en tiempo real: solo baja si ya estabas abajo, para no sacarte
+   * del historial que estás leyendo, y conserva los mensajes anteriores ya cargados.
+   */
   const loadConversation = useCallback(
-    async (id: string, scroll = true) => {
+    async (id: string, scroll: boolean | "auto" = true) => {
       try {
+        const el = thread.current;
+        const wasAtBottom = !el || el.scrollHeight - el.scrollTop - el.clientHeight < 120;
         const [c, m] = await Promise.all([
           api<ConversationDetail>(`/api/conversations/${id}`),
           api<Message[]>(`/api/conversations/${id}/messages`),
         ]);
         if (selectedRef.current !== id) return;
         setConv(c);
-        setMsgs(m);
-        setHasMore(m.length === 50);
+        const keepOlder = scroll !== true && conversationRef.current === id;
+        if (keepOlder) {
+          // Lo nuevo son los últimos 50; los anteriores que ya se habían cargado se quedan.
+          const firstNew = m[0]?.sentAt ?? "";
+          const ids = new Set(m.map((x) => x.id));
+          setMsgs((prev) => {
+            const older = prev.filter((p) => !ids.has(p.id) && p.sentAt < firstNew);
+            if (older.length === 0) setHasMore(m.length === 50);
+            return [...older, ...m];
+          });
+        } else {
+          setMsgs(m);
+          setHasMore(m.length === 50);
+        }
+        conversationRef.current = id;
         loadNotes(id);
-        if (scroll) requestAnimationFrame(() => bottom.current?.scrollIntoView());
+        if (scroll === true || (scroll === "auto" && wasAtBottom))
+          requestAnimationFrame(() => bottom.current?.scrollIntoView());
         if (c.unreadCount > 0) await api(`/api/conversations/${id}/read`, { method: "POST" });
       } catch (e) {
         setError(errorMessage(e));
@@ -411,7 +431,7 @@ function Inbox() {
       pending = setTimeout(() => {
         loadList();
         const sel = selectedRef.current;
-        if (sel && (!conversationId || conversationId === sel)) loadConversation(sel, true);
+        if (sel && (!conversationId || conversationId === sel)) loadConversation(sel, "auto");
       }, 250);
     };
     const es = new EventSource("/api/inbox/stream");
@@ -605,7 +625,10 @@ function Inbox() {
               </div>
             ) : (
               <>
-                <div className="chat-bg min-h-0 flex-1 overflow-y-auto px-3 pt-1 pb-4 md:px-6">
+                <div
+                  ref={thread}
+                  className="chat-bg min-h-0 flex-1 overflow-y-auto px-3 pt-1 pb-4 md:px-6"
+                >
                   {hasMore && (
                     <button
                       type="button"

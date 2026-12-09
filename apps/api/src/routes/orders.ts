@@ -8,6 +8,8 @@ import {
   encryptSecret,
   LOCAL_STAGES,
   maskSecret,
+  NOTICE_TEMPLATE_PARAMS,
+  NOTICE_VARIABLES,
   nationalPhone,
   ORDER_STAGE_KEYS,
   type OrderStage,
@@ -27,6 +29,7 @@ import {
 import { DropiClient, DropiError } from "../dropi/client.js";
 import { authorizeUrl, exchangeCode, pkce, registerClient } from "../dropi/mcp.js";
 import { linkOrderToConversation } from "../orders/link.js";
+import { noticeVars } from "../orders/notify.js";
 import {
   applyDropiWebhook,
   buyerHistory,
@@ -49,6 +52,7 @@ import {
 import { createWebOrder, webOrderSchema } from "../orders/web.js";
 import { requireTenant } from "../plugins/tenant.js";
 import { advanceLead } from "../services/leads.js";
+import { storeName } from "../telegram/sales.js";
 
 const {
   integrations,
@@ -879,6 +883,56 @@ export async function orderRoutes(
           .limit(1),
       );
       return { order: o ?? null };
+    },
+  );
+
+  /**
+   * Valores para llenar una plantilla desde el chat, en el orden de las plantillas de avisos
+   * ({{1}} nombre, {{2}} producto, {{3}} guía, {{4}} agencia, {{5}} ciudad, {{6}} seguimiento),
+   * sacados del último pedido de la conversación. Sin pedido, solo el nombre del contacto.
+   */
+  app.get<{ Params: { id: string } }>(
+    "/api/conversations/:id/template-vars",
+    { preHandler: anyMember },
+    async (req, reply) => {
+      if (!isUuid(req.params.id)) return reply.code(404).send({ error: "no_existe" });
+      const tenantId = req.ctx.tenantId;
+      const found = await withTenant(db, tenantId, async (tx) => {
+        const [c] = await tx
+          .select({ name: contacts.name, profileName: contacts.profileName })
+          .from(conversations)
+          .innerJoin(contacts, eq(contacts.id, conversations.contactId))
+          .where(eq(conversations.id, req.params.id));
+        if (!c) return null;
+        const [o] = await tx
+          .select()
+          .from(orders)
+          .where(eq(orders.conversationId, req.params.id))
+          .orderBy(desc(orders.createdAt))
+          .limit(1);
+        return { c, o };
+      });
+      if (!found) return reply.code(404).send({ error: "no_existe" });
+      const { c, o } = found;
+      const dropi = await loadDropi(deps, tenantId).catch(() => null);
+      const nombre =
+        (o?.customer.nombre || c.name || c.profileName || "").trim().split(/\s+/)[0] ?? "";
+      const vars = o
+        ? noticeVars(o, {
+            nombre,
+            tienda: await storeName(db, tenantId),
+            trackingUrl: dropi?.config.options.notices.trackingUrl ?? "",
+          })
+        : { nombre };
+      const label = (k: string) => NOTICE_VARIABLES.find((v) => v.key === k)?.label ?? k;
+      return {
+        hasOrder: Boolean(o),
+        fields: NOTICE_TEMPLATE_PARAMS.map((k) => ({
+          key: k,
+          label: label(k),
+          value: (vars as Record<string, string>)[k] ?? "",
+        })),
+      };
     },
   );
 

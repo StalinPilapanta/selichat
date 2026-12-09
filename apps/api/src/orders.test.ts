@@ -26,7 +26,7 @@ import {
 import { findAgencies, resolveAgency } from "./carriers/servientrega.js";
 import { catalogProductFrom, type DropiApi } from "./dropi/client.js";
 import { DropiMcpClient, parseToon, REAUTH_MESSAGE } from "./dropi/mcp.js";
-import { localDay, noticeVars, pickupReminderDue } from "./orders/notify.js";
+import { localDay, noticeVars, pickupReminderDue, templateText } from "./orders/notify.js";
 import {
   evaluateGlobalRisk,
   evaluateRisk,
@@ -1635,6 +1635,26 @@ describe.skipIf(!hasDb)("pedidos y Dropi (IA confirma → Dropi → webhook)", (
     expect(created).toContain("Te lo entregamos en: Av. Amazonas 123");
     expect(created).not.toMatch(/\{(direccion|transportadora|producto)\}/);
 
+    // Plantilla desde el chat: cada variable con su nombre y el dato del pedido.
+    const tv = await h.call(
+      o.cookie,
+      "GET",
+      `/api/conversations/${order.conversationId}/template-vars`,
+    );
+    expect(tv.statusCode, tv.body).toBe(200);
+    expect(tv.json().hasOrder).toBe(true);
+    expect(tv.json().fields.map((f: { key: string }) => f.key)).toEqual([
+      "nombre",
+      "producto",
+      "guia",
+      "agencia",
+      "ciudad",
+      "seguimiento",
+    ]);
+    expect(tv.json().fields[0]).toMatchObject({ value: "Ana", label: "Nombre del cliente" });
+    expect(tv.json().fields[1].value).toBe("Mega Red");
+    expect(tv.json().fields[4].value).toBe("QUITO");
+
     // El acceso vence: se renueva solo, se guarda y se sigue usando.
     mcp.valid.delete(`at-${run}-1`);
     const fpUrl = `/api/conversations/${order.conversationId}/fingerprint`;
@@ -1760,6 +1780,21 @@ describe.skipIf(!hasDb)("pedidos y Dropi (IA confirma → Dropi → webhook)", (
     expect(
       (await h.call(other.cookie, "DELETE", `/api/contacts/${conv.contact.id}`)).statusCode,
     ).toBe(404);
+    // Flujo completo (OAuth, subida, cotización, avisos, estados): más largo que el límite común.
+  }, 45_000);
+});
+
+describe("aviso por plantilla en el chat", () => {
+  it("muestra el texto de la plantilla con los datos puestos", () => {
+    const components = [
+      { type: "HEADER", text: "Selichat" },
+      { type: "BODY", text: "Hola {{1}}, tu pedido de {{2}} con guía {{3}} ya va en camino." },
+    ];
+    expect(templateText(components, ["Ana", "Mega Red", "1800"])).toBe(
+      "Hola Ana, tu pedido de Mega Red con guía 1800 ya va en camino.",
+    );
+    // Si falta un dato, la variable queda a la vista en vez de desaparecer.
+    expect(templateText(components, ["Ana"])).toContain("{{2}}");
   });
 });
 
