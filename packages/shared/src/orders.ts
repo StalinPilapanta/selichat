@@ -465,3 +465,28 @@ export function normPlace(s: string): string {
     .replace(/\s+/g, " ")
     .trim();
 }
+
+/** Días que Servientrega guarda un paquete en la agencia antes de devolverlo. */
+export const AGENCY_RETURN_DAYS = 7;
+
+/**
+ * Gestión del retiro en agencia. «sin_contactar» y «avisado» se deducen de los avisos
+ * enviados; los demás los anota un asesor (o los detecta la respuesta del cliente).
+ */
+export const PICKUP_STATUS = {
+  sin_contactar: "Sin contactar",
+  avisado: "Avisado, sin respuesta",
+  confirmo: "Confirmó que retira",
+  no_contesta: "No contesta",
+  no_quiere: "Ya no lo quiere",
+} as const;
+export type PickupStatus = keyof typeof PICKUP_STATUS;
+/** Los que anota una persona. */
+export const PICKUP_MANUAL: PickupStatus[] = ["confirmo", "no_contesta", "no_quiere"];
+
+/** Días completos desde que llegó a la agencia y cuántos quedan antes de la devolución. */
+export function agencyDays(arrivedAt: Date | string | null | undefined, now = Date.now()) {
+  if (!arrivedAt) return { days: null, left: null };
+  const days = Math.max(0, Math.floor((now - new Date(arrivedAt).getTime()) / 86400_000));
+  return { days, left: Math.max(0, AGENCY_RETURN_DAYS - days) };
+}

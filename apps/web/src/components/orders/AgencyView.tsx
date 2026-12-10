@@ -1,0 +1,375 @@
+"use client";
+/**
+ * Vista «En agencia»: pedidos que esperan retiro, del que lleva más días al más reciente,
+ * con el estado de la gestión y acciones rápidas (abrir el chat, recordar, llamar, anotar).
+ * Sirve para trabajar a quienes no retiran antes de que la agencia devuelva el paquete.
+ */
+import { displayPhone, PICKUP_STATUS, type PickupStatus } from "@chatea/shared";
+import { Bell, MessageCircle, NotebookPen, Phone } from "lucide-react";
+import Link from "next/link";
+import { useCallback, useEffect, useState } from "react";
+import { ErrorText } from "@/components/ui";
+import { api, errorMessage } from "@/lib/api";
+
+type AgencyOrder = {
+  id: string;
+  conversationId: string | null;
+  name: string;
+  phone: string;
+  contactPhone: string | null;
+  product: string;
+  total: string;
+  currency: string;
+  cashOnDelivery: boolean;
+  trackingCode: string | null;
+  agencyName: string;
+  agencyInfo: string;
+  city: string;
+  days: number | null;
+  left: number | null;
+  status: PickupStatus;
+  note: string;
+  promisedFor: string | null;
+  notices: number;
+  lastNoticeAt: string | null;
+  reply: { body: string; at: string } | null;
+};
+type Summary = {
+  total: number;
+  atRisk: number;
+  uncontacted: number;
+  toCollect: string;
+  returnDays: number;
+};
+
+const STATUS_STYLE: Record<PickupStatus, string> = {
+  sin_contactar: "bg-zinc-100 text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300",
+  avisado: "bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-200",
+  confirmo: "bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-200",
+  no_contesta: "bg-red-100 text-red-800 dark:bg-red-950 dark:text-red-200",
+  no_quiere: "bg-red-100 text-red-800 dark:bg-red-950 dark:text-red-200",
+};
+const MANUAL: PickupStatus[] = ["confirmo", "no_contesta", "no_quiere"];
+
+const when = (d: string) =>
+  new Intl.DateTimeFormat("es", { dateStyle: "short", timeStyle: "short" }).format(new Date(d));
+const day = (d: string) =>
+  new Intl.DateTimeFormat("es", { weekday: "short", day: "numeric", month: "short" }).format(
+    new Date(`${d}T12:00:00`),
+  );
+
+function Stat({ label, value, tone = "" }: { label: string; value: string; tone?: string }) {
+  return (
+    <div className="rounded-2xl bg-zinc-50 px-4 py-3 dark:bg-zinc-900">
+      <div className="text-xs text-zinc-500">{label}</div>
+      <div className={`text-2xl font-semibold tabular-nums ${tone}`}>{value}</div>
+    </div>
+  );
+}
+
+/** Anotar qué pasó con el retiro. */
+function PickupForm({
+  o,
+  onSaved,
+  onCancel,
+}: {
+  o: AgencyOrder;
+  onSaved: () => void;
+  onCancel: () => void;
+}) {
+  const [status, setStatus] = useState<PickupStatus>(
+    MANUAL.includes(o.status) ? o.status : "confirmo",
+  );
+  const [note, setNote] = useState(o.note);
+  const [promisedFor, setPromisedFor] = useState(o.promisedFor ?? "");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  async function save(clear = false) {
+    setBusy(true);
+    setError("");
+    try {
+      await api(`/api/orders/${o.id}/pickup`, {
+        method: "PUT",
+        body: clear
+          ? { status: null }
+          : {
+              status,
+              note,
+              promisedFor: status === "confirmo" && promisedFor ? promisedFor : null,
+            },
+      });
+      onSaved();
+    } catch (e) {
+      setError(errorMessage(e));
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="mt-3 space-y-3 rounded-xl border border-zinc-200 p-3 dark:border-zinc-800">
+      <div className="flex flex-wrap gap-1.5">
+        {MANUAL.map((s) => (
+          <button
+            key={s}
+            type="button"
+            aria-pressed={status === s}
+            onClick={() => setStatus(s)}
+            className={`rounded-full px-3 py-1 text-xs ${
+              status === s
+                ? "bg-brand-600 text-brand-ink"
+                : "bg-zinc-100 text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300"
+            }`}
+          >
+            {PICKUP_STATUS[s]}
+          </button>
+        ))}
+      </div>
+      <div className="grid gap-2 sm:grid-cols-[10rem_1fr]">
+        {status === "confirmo" && (
+          <label className="block">
+            <span className="label">¿Qué día retira?</span>
+            <input
+              className="input"
+              type="date"
+              value={promisedFor}
+              onChange={(e) => setPromisedFor(e.target.value)}
+            />
+          </label>
+        )}
+        <label className={`block ${status === "confirmo" ? "" : "sm:col-span-2"}`}>
+          <span className="label">Nota</span>
+          <input
+            className="input"
+            placeholder="Ej. pasa el sábado, retira su hermano…"
+            value={note}
+            maxLength={300}
+            onChange={(e) => setNote(e.target.value)}
+          />
+        </label>
+      </div>
+      <ErrorText>{error}</ErrorText>
+      <div className="flex flex-wrap gap-2">
+        <button type="button" className="btn btn-sm" disabled={busy} onClick={() => save()}>
+          {busy ? "Guardando…" : "Guardar"}
+        </button>
+        <button type="button" className="btn-ghost btn-sm" disabled={busy} onClick={onCancel}>
+          Cancelar
+        </button>
+        {MANUAL.includes(o.status) && (
+          <button
+            type="button"
+            className="btn-ghost btn-sm text-zinc-500"
+            disabled={busy}
+            onClick={() => save(true)}
+          >
+            Borrar anotación
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function Row({
+  o,
+  onChange,
+  onOpen,
+}: {
+  o: AgencyOrder;
+  onChange: () => void;
+  onOpen: (id: string) => void;
+}) {
+  const [editing, setEditing] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState("");
+  const [error, setError] = useState("");
+  const left = o.left ?? 99;
+  const tone =
+    left <= 2
+      ? "text-red-600 dark:text-red-400"
+      : (o.days ?? 0) >= 3
+        ? "text-amber-600 dark:text-amber-400"
+        : "";
+
+  async function remind() {
+    setBusy(true);
+    setError("");
+    setNote("");
+    try {
+      await api(`/api/orders/${o.id}/pickup/remind`, { method: "POST", body: {} });
+      setNote("Recordatorio enviado ✓");
+      onChange();
+    } catch (e) {
+      setError(errorMessage(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <li className="border-t border-zinc-200 px-4 py-3 first:border-t-0 dark:border-zinc-800">
+      <div className="grid gap-3 sm:grid-cols-[4.5rem_minmax(0,1.2fr)_minmax(0,1.3fr)_auto] sm:items-start">
+        <div>
+          <div className={`text-2xl font-semibold tabular-nums ${tone}`}>
+            {o.days ?? "?"}
+            <span className="text-sm font-normal"> d</span>
+          </div>
+          <div className="text-xs text-zinc-500">
+            {left === 0 ? "se devuelve hoy" : `queda${left === 1 ? "" : "n"} ${left}`}
+          </div>
+        </div>
+        <div className="min-w-0">
+          <button
+            type="button"
+            className="truncate text-left font-medium hover:underline"
+            onClick={() => onOpen(o.id)}
+          >
+            {o.name}
+          </button>
+          <div className="text-sm text-zinc-500">{displayPhone(o.phone, o.contactPhone)}</div>
+          <div className="truncate text-sm text-zinc-500">
+            {o.product} · {Number(o.total).toFixed(2)} {o.currency}
+            {o.cashOnDelivery ? "" : " (pagado)"}
+          </div>
+          {o.trackingCode && <div className="text-xs text-zinc-500">Guía {o.trackingCode}</div>}
+        </div>
+        <div className="min-w-0 space-y-1">
+          <div className="truncate text-sm" title={o.agencyInfo}>
+            {o.agencyName || o.city}
+          </div>
+          <span
+            className={`inline-block rounded-full px-2 py-0.5 text-xs ${STATUS_STYLE[o.status]}`}
+          >
+            {PICKUP_STATUS[o.status]}
+            {o.status === "confirmo" && o.promisedFor ? ` · ${day(o.promisedFor)}` : ""}
+          </span>
+          {o.note && <div className="text-xs text-zinc-600 dark:text-zinc-400">{o.note}</div>}
+          {o.reply && (
+            <div
+              className="truncate text-xs text-brand-700 dark:text-brand-400"
+              title={o.reply.body}
+            >
+              Respondió: «{o.reply.body || "(archivo)"}»
+            </div>
+          )}
+          <div className="text-xs text-zinc-500">
+            {o.lastNoticeAt
+              ? `Último aviso: ${when(o.lastNoticeAt)} · ${o.notices} enviado${o.notices === 1 ? "" : "s"}`
+              : "Sin avisos enviados"}
+          </div>
+        </div>
+        <div className="flex flex-wrap gap-1.5 sm:w-36 sm:flex-col">
+          {o.conversationId && (
+            <Link href={`/panel/inbox?c=${o.conversationId}`} className="btn-secondary btn-sm">
+              <MessageCircle className="size-3.5" /> Abrir chat
+            </Link>
+          )}
+          <button type="button" className="btn-secondary btn-sm" disabled={busy} onClick={remind}>
+            <Bell className="size-3.5" /> {busy ? "Enviando…" : "Recordar ya"}
+          </button>
+          <a
+            href={`tel:+${(o.contactPhone ?? o.phone).replace(/\D/g, "")}`}
+            className="btn-ghost btn-sm"
+          >
+            <Phone className="size-3.5" /> Llamar
+          </a>
+          <button type="button" className="btn-ghost btn-sm" onClick={() => setEditing((v) => !v)}>
+            <NotebookPen className="size-3.5" /> Anotar
+          </button>
+        </div>
+      </div>
+      {note && <p className="mt-2 text-sm text-brand-700 dark:text-brand-400">{note}</p>}
+      <ErrorText>{error}</ErrorText>
+      {editing && (
+        <PickupForm
+          o={o}
+          onCancel={() => setEditing(false)}
+          onSaved={() => {
+            setEditing(false);
+            onChange();
+          }}
+        />
+      )}
+    </li>
+  );
+}
+
+export function AgencyView({
+  version,
+  onOpen,
+}: {
+  /** Cambia cuando la página pide recargar. */
+  version: number;
+  onOpen: (id: string) => void;
+}) {
+  const [data, setData] = useState<{ summary: Summary; orders: AgencyOrder[] } | null>(null);
+  const [error, setError] = useState("");
+  const [filter, setFilter] = useState<PickupStatus | "todos">("todos");
+
+  const load = useCallback(() => {
+    api<{ summary: Summary; orders: AgencyOrder[] }>("/api/orders/agency")
+      .then((r) => {
+        setData(r);
+        setError("");
+      })
+      .catch((e) => setError(errorMessage(e)));
+  }, []);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: version fuerza la recarga
+  useEffect(load, [load, version]);
+
+  if (!data) return <ErrorText>{error}</ErrorText>;
+  const { summary, orders } = data;
+  const count = (s: PickupStatus) => orders.filter((o) => o.status === s).length;
+  const shown = filter === "todos" ? orders : orders.filter((o) => o.status === filter);
+
+  return (
+    <div className="space-y-4">
+      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <Stat label="En agencia" value={String(summary.total)} />
+        <Stat
+          label="Se devuelven en 2 días o menos"
+          value={String(summary.atRisk)}
+          tone={summary.atRisk ? "text-red-600 dark:text-red-400" : ""}
+        />
+        <Stat label="Sin contactar" value={String(summary.uncontacted)} />
+        <Stat label="Valor por cobrar" value={`$${summary.toCollect}`} />
+      </div>
+      <p className="text-xs text-zinc-500">
+        Del que lleva más días al más reciente. La agencia devuelve el paquete a los{" "}
+        {summary.returnDays} días de haber llegado.
+      </p>
+      <div className="flex flex-wrap gap-1.5">
+        {(["todos", ...(Object.keys(PICKUP_STATUS) as PickupStatus[])] as const).map((s) => (
+          <button
+            key={s}
+            type="button"
+            aria-pressed={filter === s}
+            onClick={() => setFilter(s)}
+            className={`rounded-full px-3 py-1 text-xs ${
+              filter === s
+                ? "bg-brand-600 text-brand-ink"
+                : "bg-zinc-100 text-zinc-700 hover:bg-zinc-200 dark:bg-zinc-800 dark:text-zinc-300"
+            }`}
+          >
+            {s === "todos" ? `Todos ${orders.length}` : `${PICKUP_STATUS[s]} ${count(s)}`}
+          </button>
+        ))}
+      </div>
+      <ErrorText>{error}</ErrorText>
+      {shown.length === 0 ? (
+        <p className="card text-sm text-zinc-500">
+          {orders.length === 0
+            ? "No hay pedidos esperando en agencia."
+            : "Ningún pedido con ese estado."}
+        </p>
+      ) : (
+        <ul className="card p-0">
+          {shown.map((o) => (
+            <Row key={o.id} o={o} onChange={load} onOpen={onOpen} />
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}

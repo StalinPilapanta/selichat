@@ -1,0 +1,116 @@
+/**
+ * Vista «En agencia»: pedidos que esperan retiro, su gestión (qué dijo el cliente) y el
+ * recordatorio a mano. Solo lee y anota; el estado del pedido lo sigue mandando Dropi.
+ */
+import { type Database, schema, withTenant } from "@chatea/db";
+import { PICKUP_MANUAL } from "@chatea/shared";
+import { eq } from "drizzle-orm";
+import type { FastifyInstance } from "fastify";
+import { z } from "zod";
+import type { Auth } from "../auth.js";
+import { agencySummary, listAgencyOrders } from "../orders/agency.js";
+import { requireTenant } from "../plugins/tenant.js";
+
+const { orders, orderEvents } = schema;
+const isUuid = (v: string) => z.uuid().safeParse(v).success;
+
+const pickupBody = z.object({
+  /** null = borrar la anotación (vuelve a «avisado» o «sin contactar»). */
+  status: z.enum(PICKUP_MANUAL as [string, ...string[]]).nullable(),
+  note: z.string().trim().max(300).default(""),
+  /** Día en que dijo que retira. */
+  promisedFor: z
+    .string()
+    .regex(/^\d{4}-\d{2}-\d{2}$/)
+    .nullable()
+    .optional(),
+});
+
+const LABEL: Record<string, string> = {
+  confirmo: "confirmó que retira",
+  no_contesta: "no contesta",
+  no_quiere: "ya no lo quiere",
+};
+
+export async function agencyRoutes(
+  app: FastifyInstance,
+  opts: {
+    auth: Auth;
+    db: Database;
+    /** Envía ahora el recordatorio de retiro; devuelve si salió. */
+    remind: (tenantId: string, orderId: string) => Promise<boolean>;
+  },
+) {
+  const { auth, db } = opts;
+  const anyMember = requireTenant(auth, db);
+
+  app.get("/api/orders/agency", { preHandler: anyMember }, async (req) => {
+    const list = await withTenant(db, req.ctx.tenantId, (tx) => listAgencyOrders(tx));
+    return { summary: agencySummary(list), orders: list };
+  });
+
+  /** Anota la gestión del retiro (o la borra). */
+  app.put<{ Params: { id: string } }>(
+    "/api/orders/:id/pickup",
+    { preHandler: anyMember },
+    async (req, reply) => {
+      if (!isUuid(req.params.id)) return reply.code(404).send({ error: "no_existe" });
+      const body = pickupBody.safeParse(req.body);
+      if (!body.success) return reply.code(400).send({ error: "datos_invalidos" });
+      const b = body.data;
+      const ok = await withTenant(db, req.ctx.tenantId, async (tx) => {
+        const [o] = await tx
+          .select({ id: orders.id, stage: orders.stage })
+          .from(orders)
+          .where(eq(orders.id, req.params.id));
+        if (!o) return false;
+        await tx
+          .update(orders)
+          .set({
+            pickup: b.status
+              ? {
+                  status: b.status,
+                  note: b.note,
+                  promisedFor: b.status === "confirmo" ? (b.promisedFor ?? null) : null,
+                  by: req.ctx.userId,
+                  at: new Date().toISOString(),
+                }
+              : null,
+          })
+          .where(eq(orders.id, o.id));
+        await tx.insert(orderEvents).values({
+          orderId: o.id,
+          source: "humano",
+          stage: o.stage,
+          message: b.status
+            ? `Gestión de retiro: ${LABEL[b.status]}${b.promisedFor && b.status === "confirmo" ? ` (${b.promisedFor})` : ""}${b.note ? ` — ${b.note}` : ""}.`
+            : "Gestión de retiro borrada.",
+          payload: { gestion: b.status, by: req.ctx.userId },
+        });
+        return true;
+      });
+      return ok ? { ok: true } : reply.code(404).send({ error: "no_existe" });
+    },
+  );
+
+  /** Envía ahora el recordatorio de retiro al cliente. */
+  app.post<{ Params: { id: string } }>(
+    "/api/orders/:id/pickup/remind",
+    { preHandler: anyMember },
+    async (req, reply) => {
+      if (!isUuid(req.params.id)) return reply.code(404).send({ error: "no_existe" });
+      const [o] = await withTenant(db, req.ctx.tenantId, (tx) =>
+        tx.select({ id: orders.id }).from(orders).where(eq(orders.id, req.params.id)),
+      );
+      if (!o) return reply.code(404).send({ error: "no_existe" });
+      const sent = await opts.remind(req.ctx.tenantId, o.id).catch(() => false);
+      return sent
+        ? { ok: true }
+        : reply.code(409).send({
+            error: "no_enviado",
+            message:
+              "No se envió: revisa en el historial del pedido el motivo (aviso de recordatorio apagado, sin chat de WhatsApp o sin plantilla fuera de las 24 h).",
+          });
+    },
+  );
+}

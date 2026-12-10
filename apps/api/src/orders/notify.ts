@@ -423,6 +423,20 @@ export async function notifyCreated(deps: NotifyDeps, tenantId: string, orderId:
   return send(deps, tenantId, o, "creado", ctx);
 }
 
+/**
+ * Recordatorio de retiro pedido a mano desde la vista «En agencia»: se envía ahora (aunque
+ * ya haya salido el de hoy) si el aviso está activo. Devuelve si se envió.
+ */
+export async function remindPickupNow(deps: NotifyDeps, tenantId: string, orderId: string) {
+  const ctx = await tenantCtx(deps, tenantId, new Date());
+  if (!ctx) return false;
+  const [o] = await withTenant(deps.db, tenantId, (tx) =>
+    tx.select().from(orders).where(eq(orders.id, orderId)),
+  );
+  if (!o || o.stage !== "en_oficina") return false;
+  return send(deps, tenantId, o, "recordatorio", ctx, `manual-${Date.now()}`);
+}
+
 /** Cuándo salió (o se intentó) por última vez un aviso del pedido. */
 async function lastNoticeAt(deps: NotifyDeps, tenantId: string, orderId: string, kind: NoticeKind) {
   const [e] = await withTenant(deps.db, tenantId, (tx) =>

@@ -74,6 +74,17 @@ export interface OrderRisk {
  * Pedidos de la tienda. `stage` es la etapa canónica (ver ORDER_STAGES en @chatea/shared);
  * `dropiStatus` el estado crudo que manda Dropi.
  */
+/** Seguimiento del retiro en agencia: qué dijo el cliente y quién lo anotó. */
+export interface OrderPickup {
+  /** avisado | confirmo | no_contesta | no_quiere */
+  status: string;
+  note?: string;
+  /** Día en que dijo que retira (AAAA-MM-DD). */
+  promisedFor?: string | null;
+  by?: string | null;
+  at: string;
+}
+
 export const orders = pgTable(
   "orders",
   {
@@ -98,6 +109,8 @@ export const orders = pgTable(
     trackingCode: text("tracking_code"),
     /** URL del PDF/imagen de la guía cuando Dropi la entrega (se adjunta al aviso de guía). */
     guideUrl: text("guide_url"),
+    /** Gestión del retiro mientras el pedido espera en la agencia (ver @chatea/shared pickup). */
+    pickup: jsonb("pickup").$type<OrderPickup>(),
     uploadError: text("upload_error"),
     uploadAttempts: integer("upload_attempts").notNull().default(0),
     uploadedAt: timestamp("uploaded_at", { withTimezone: true }),

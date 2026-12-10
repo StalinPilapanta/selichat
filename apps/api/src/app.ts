@@ -16,10 +16,11 @@ import { Geocoder } from "./carriers/agencias-geo.js";
 import type { Env } from "./env.js";
 import { createMailer } from "./mailer.js";
 import { runMetaConversions } from "./meta/conversions.js";
-import { notifyCreated, notifyStage, runOrderNotices } from "./orders/notify.js";
+import { notifyCreated, notifyStage, remindPickupNow, runOrderNotices } from "./orders/notify.js";
 import { type OnStage, syncDropiStatuses } from "./orders/service.js";
 import { RealtimeBus } from "./realtime.js";
 import { adminRoutes } from "./routes/admin.js";
+import { agencyRoutes } from "./routes/agency.js";
 import { aiRoutes } from "./routes/ai.js";
 import { authRoutes } from "./routes/auth.js";
 import { billingRoutes } from "./routes/billing.js";
@@ -295,6 +296,11 @@ export async function buildApp(env: Env, deps: AppDeps = {}) {
     },
   });
   await app.register(storeRoutes, { auth, db, wa, bus });
+  await app.register(agencyRoutes, {
+    auth,
+    db,
+    remind: (tenantId, orderId) => remindPickupNow(notifyDeps, tenantId, orderId),
+  });
   await app.register(inboxRoutes, { auth, db, bus, wa, uploadDir: env.UPLOAD_DIR });
   await app.register(leadRoutes, { auth, db, bus });
   await app.register(dashboardRoutes, { auth, db, encryptionKey: env.ENCRYPTION_KEY });

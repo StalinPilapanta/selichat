@@ -7,10 +7,11 @@ import {
   type OrderStage,
   OWN_STOCK_STAGES,
 } from "@chatea/shared";
-import { KanbanSquare, List, MessageCircle, Package, Plus, Upload, X } from "lucide-react";
+import { KanbanSquare, List, MessageCircle, Package, Plus, Store, Upload, X } from "lucide-react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useCallback, useEffect, useState } from "react";
+import { AgencyView } from "@/components/orders/AgencyView";
 import { OrderFormPanel, orderFormInitial } from "@/components/orders/OrderForm";
 import { ErrorText, PageHeader } from "@/components/ui";
 import { api, errorMessage } from "@/lib/api";
@@ -871,6 +872,8 @@ export default function OrdersPageRoute() {
   );
 }
 
+type View = "tablero" | "lista" | "agencia";
+
 function OrdersPage() {
   const [orders, setOrders] = useState<Order[]>([]);
   const [error, setError] = useState("");
@@ -880,13 +883,14 @@ function OrdersPage() {
   /** Etapas a mostrar cuando se llega desde el Inicio (?etapa=novedad,en_oficina). */
   const [only, setOnly] = useState<OrderStage[] | null>(null);
   /** Tablero o lista; se recuerda en este equipo. */
-  const [view, setView] = useState<"tablero" | "lista">("tablero");
+  const [view, setView] = useState<View>("tablero");
   useEffect(() => {
     try {
-      if (localStorage.getItem("selichat:vistaPedidos") === "lista") setView("lista");
+      const saved = localStorage.getItem("selichat:vistaPedidos");
+      if (saved === "lista" || saved === "agencia") setView(saved);
     } catch {}
   }, []);
-  const switchView = (v: "tablero" | "lista") => {
+  const switchView = (v: View) => {
     setView(v);
     try {
       localStorage.setItem("selichat:vistaPedidos", v);
@@ -906,6 +910,8 @@ function OrdersPage() {
     const nuevo = params.get("nuevo");
     if (pedido) setOpen(pedido);
     if (nuevo) setCreating(true);
+    // Enlace del resumen de Telegram: abre directo la vista «En agencia».
+    if (params.get("vista") === "agencia") setView("agencia");
     // Acciones de una sola vez: se quitan de la dirección para poder repetirlas.
     if (pedido || nuevo) {
       const etapa = params.get("etapa");
@@ -971,6 +977,7 @@ function OrdersPage() {
             [
               ["tablero", "Tablero", KanbanSquare],
               ["lista", "Lista", List],
+              ["agencia", "En agencia", Store],
             ] as const
           ).map(([k, label, Icon]) => (
             <button
@@ -1019,6 +1026,7 @@ function OrdersPage() {
           «Crear pedido» o aquí con «Nuevo pedido».
         </p>
       )}
+      {view === "agencia" && <AgencyView version={version} onOpen={setOpen} />}
       {orders.length > 0 && view === "lista" && (
         <OrdersList match={matches} version={version} onOpen={setOpen} columns={columns} />
       )}

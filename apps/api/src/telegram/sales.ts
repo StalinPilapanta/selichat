@@ -7,8 +7,10 @@
  * falla se reintenta hasta MAX_ATTEMPTS veces. El token del bot se guarda cifrado.
  */
 import { type Database, schema, withTenant } from "@chatea/db";
-import { agencyLabel, decryptSecret, encryptSecret } from "@chatea/shared";
+import { agencyLabel, decryptSecret, encryptSecret, PICKUP_STATUS } from "@chatea/shared";
 import { and, desc, eq, gte, ne, sql } from "drizzle-orm";
+
+import { type AgencyOrder, agencySummary, listAgencyOrders } from "../orders/agency.js";
 
 const { orders, orderEvents, integrations, tenantSettings, organization, telegramTenants } = schema;
 
@@ -27,6 +29,8 @@ export interface TelegramConfig {
   activatedAt: string | null;
   /** @usuario del bot (para mostrarlo en el panel). */
   botName?: string;
+  /** Último día (AAAA-MM-DD local) en que se envió el resumen de pedidos en agencia. */
+  agencyDay?: string;
 }
 
 export interface TelegramDeps {
@@ -60,6 +64,7 @@ export const readTelegram = (enc: string, key: string): TelegramConfig => {
     enabled: raw.enabled === true,
     activatedAt: raw.activatedAt ?? null,
     botName: raw.botName,
+    agencyDay: raw.agencyDay,
   };
 };
 export const writeTelegram = (cfg: TelegramConfig, key: string) =>
@@ -260,12 +265,78 @@ export async function notifyTenantSales(deps: TelegramDeps, tenantId: string, no
 }
 
 /** Pasada por las tiendas con el aviso activo. */
+/** Hora local a partir de la cual sale el resumen diario de pedidos en agencia. */
+const AGENCY_SUMMARY_HOUR = 8;
+
+/** Texto del resumen: totales y los pedidos que llevan más días sin retirarse. */
+export function agencyMessage(list: AgencyOrder[], ctx: { tienda: string; webUrl: string }) {
+  const s = agencySummary(list);
+  const top = list.filter((o) => o.status !== "no_quiere").slice(0, 10);
+  const mark = (o: AgencyOrder) => ((o.left ?? 9) <= 2 ? "🔴" : (o.days ?? 0) >= 3 ? "🟡" : "⚪");
+  const lines = [
+    `📦 <b>Pedidos en agencia</b>${ctx.tienda ? ` · ${esc(ctx.tienda)}` : ""}`,
+    `En agencia: <b>${s.total}</b> · Por devolverse (2 días o menos): <b>${s.atRisk}</b>`,
+    `Sin contactar: <b>${s.uncontacted}</b> · Por cobrar: <b>$${s.toCollect}</b>`,
+    "",
+    ...top.map(
+      (o) =>
+        `${mark(o)} <b>${o.days ?? "?"} d</b> · ${esc(o.name)} · ${esc(o.phone)} · ${esc(o.agencyName)} · ${esc(PICKUP_STATUS[o.status])}`,
+    ),
+  ];
+  if (list.length > top.length) lines.push(`… y ${list.length - top.length} más.`);
+  lines.push(
+    "",
+    `<a href="${ctx.webUrl}/panel/pedidos?vista=agencia">Abrir la lista en Selichat</a>`,
+  );
+  return lines.join("\n");
+}
+
+/**
+ * Resumen diario de pedidos en agencia: una vez por día, desde las 8:00 de la tienda. Si no
+ * hay pedidos en agencia no se envía nada (pero el día queda marcado).
+ */
+export async function notifyAgencySummary(deps: TelegramDeps, tenantId: string, now = new Date()) {
+  const cfg = await loadTelegram(deps, tenantId);
+  if (!cfg?.enabled || !cfg.botToken || !cfg.chatIds.length) return false;
+  const [st] = await withTenant(deps.db, tenantId, (tx) =>
+    tx.select({ timezone: tenantSettings.timezone }).from(tenantSettings).limit(1),
+  );
+  const timeZone = st?.timezone ?? "America/Guayaquil";
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    hourCycle: "h23",
+  }).formatToParts(now);
+  const get = (t: string) => parts.find((x) => x.type === t)?.value ?? "";
+  const day = `${get("year")}-${get("month")}-${get("day")}`;
+  if (Number(get("hour")) < AGENCY_SUMMARY_HOUR || cfg.agencyDay === day) return false;
+
+  const list = await withTenant(deps.db, tenantId, (tx) => listAgencyOrders(tx, now.getTime()));
+  let sent = false;
+  if (list.length) {
+    const tienda = await storeName(deps.db, tenantId);
+    await sendToChats(cfg, agencyMessage(list, { tienda, webUrl: deps.webUrl }), deps.fetchImpl);
+    sent = true;
+  }
+  await withTenant(deps.db, tenantId, (tx) =>
+    tx
+      .update(integrations)
+      .set({ configEnc: writeTelegram({ ...cfg, agencyDay: day }, deps.encryptionKey) })
+      .where(eq(integrations.kind, KIND)),
+  );
+  return sent;
+}
+
 export async function runTelegramSales(deps: TelegramDeps, now = new Date()) {
   const tenants = await deps.db.select({ id: telegramTenants.tenantId }).from(telegramTenants);
   let sent = 0;
   let failed = 0;
   for (const { id } of tenants) {
     const r = await notifyTenantSales(deps, id, now).catch(() => ({ sent: 0, failed: 1 }));
+    await notifyAgencySummary(deps, id, now).catch(() => false);
     sent += r.sent;
     failed += r.failed;
   }

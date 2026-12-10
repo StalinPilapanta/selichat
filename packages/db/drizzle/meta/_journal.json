@@ -232,6 +232,13 @@
       "when": 1796834003218,
       "tag": "0032_stock_propio",
       "breakpoints": true
+    },
+    {
+      "idx": 33,
+      "version": "7",
+      "when": 1796912418806,
+      "tag": "0033_gestion_retiro",
+      "breakpoints": true
     }
   ]
 }
