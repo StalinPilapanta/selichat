@@ -26,6 +26,44 @@ export const AGENCY_ALERT_DAYS = 2;
 
 const num = (v: unknown) => Number(v ?? 0) || 0;
 
+const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
+/** Rango más largo que acepta el Inicio (un año y algo). */
+const MAX_RANGE_DAYS = 400;
+
+/** AAAA-MM-DD de hoy en la zona horaria de la tienda. */
+export function localDay(timeZone: string, now = new Date()) {
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(now);
+}
+
+/**
+ * Rango del Inicio (días de la tienda, ambos incluidos). Sin fechas o con fechas inválidas
+ * es «hoy»; si vienen al revés se ordenan; nunca más de MAX_RANGE_DAYS.
+ */
+export function parseRange(q: { desde?: unknown; hasta?: unknown }, today: string) {
+  const ok = (v: unknown) =>
+    typeof v === "string" && DAY_RE.test(v) && !Number.isNaN(Date.parse(`${v}T00:00:00Z`))
+      ? v
+      : null;
+  let from = ok(q.desde) ?? ok(q.hasta) ?? today;
+  let to = ok(q.hasta) ?? from;
+  if (from > to) [from, to] = [to, from];
+  const days = (Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86400_000;
+  if (days >= MAX_RANGE_DAYS)
+    from = new Date(Date.parse(`${to}T00:00:00Z`) - (MAX_RANGE_DAYS - 1) * 86400_000)
+      .toISOString()
+      .slice(0, 10);
+  return { from, to };
+}
+
+/** Cuándo llegó el pedido a esa etapa: el primer evento con ella (o su última edición). */
+const reachedAt = (stage: string) =>
+  sql`coalesce((select min(e.created_at) from order_events e where e.order_id = ${orders.id} and e.stage = ${stage}), ${orders.updatedAt})`;
+
 /** En agencia hace N días o más sin retirar (según el aviso de Dropi). */
 const agencyOverdue = sql`${orders.stage} = 'en_oficina' and coalesce((select max(e.created_at) from order_events e where e.order_id = ${orders.id} and e.stage = 'en_oficina' and e.source = 'dropi'), ${orders.updatedAt}) < now() - make_interval(days => ${AGENCY_ALERT_DAYS})`;
 
@@ -110,8 +148,15 @@ export async function dashboardRoutes(
       // Inicio del día en la zona horaria de la tienda.
       const today = sql`(date_trunc('day', now() at time zone ${tz}) at time zone ${tz})`;
       const since30 = sql`now() - interval '30 days'`;
+      const range = parseRange(req.query as Record<string, unknown>, localDay(tz));
+      // [inicio del primer día, inicio del día siguiente al último) en la hora de la tienda.
+      const rFrom = sql`((${range.from}::date)::timestamp at time zone ${tz})`;
+      const rTo = sql`((${range.to}::date + 1)::timestamp at time zone ${tz})`;
+      const inRange = (col: unknown) => sql`${col} >= ${rFrom} and ${col} < ${rTo}`;
+      const deliveredAt = reachedAt("entregado");
+      const returnedAt = reachedAt("devolucion");
 
-      const [byStage, periods, agency, leads, recent, setup] = await Promise.all([
+      const [byStage, periods, inPeriod, agency, leads, recent, setup] = await Promise.all([
         tx
           .select({
             stage: orders.stage,
@@ -131,6 +176,20 @@ export async function dashboardRoutes(
             returned30: sql<number>`count(*) filter (where ${orders.stage} = 'devolucion' and ${orders.updatedAt} >= ${since30})::int`,
           })
           .from(orders),
+        // Lo del rango elegido. Entregados y devueltos cuentan por el día en que pasaron.
+        tx
+          .select({
+            orders: sql<number>`count(*) filter (where ${inRange(orders.createdAt)} and ${orders.stage} <> 'cancelado')::int`,
+            amount: sql<string>`coalesce(sum(${orders.total}) filter (where ${inRange(orders.createdAt)} and ${orders.stage} <> 'cancelado'), 0)`,
+            cancelled: sql<number>`count(*) filter (where ${inRange(orders.createdAt)} and ${orders.stage} = 'cancelado')::int`,
+            delivered: sql<number>`count(*) filter (where ${orders.stage} = 'entregado' and ${inRange(deliveredAt)})::int`,
+            deliveredAmount: sql<string>`coalesce(sum(${orders.total}) filter (where ${orders.stage} = 'entregado' and ${inRange(deliveredAt)}), 0)`,
+            returned: sql<number>`count(*) filter (where ${orders.stage} = 'devolucion' and ${inRange(returnedAt)})::int`,
+          })
+          .from(orders)
+          .where(
+            sql`${inRange(orders.createdAt)} or ${orders.stage} in ('entregado', 'devolucion')`,
+          ),
         // En agencia hace N días o más: Dropi registró la llegada y el cliente no retira.
         tx.select({ n: count() }).from(orders).where(agencyOverdue),
         tx
@@ -149,6 +208,7 @@ export async function dashboardRoutes(
             createdAt: orders.createdAt,
           })
           .from(orders)
+          .where(inRange(orders.createdAt))
           .orderBy(desc(orders.createdAt))
           .limit(6),
         Promise.all([
@@ -167,6 +227,9 @@ export async function dashboardRoutes(
           stages[r.stage as OrderStage] = { count: num(r.n), amount: num(r.amount) };
 
       const p = periods[0];
+      const r = inPeriod[0];
+      const rDelivered = num(r?.delivered);
+      const rReturned = num(r?.returned);
       const delivered = num(p?.delivered30);
       const returned = num(p?.returned30);
       const [ch, prod, ai, dropi] = setup;
@@ -182,6 +245,20 @@ export async function dashboardRoutes(
           returned,
           /** Entregados sobre los que ya terminaron (entregados + devueltos); null sin datos. */
           deliveryRate: delivered + returned ? delivered / (delivered + returned) : null,
+        },
+        /** Lo del rango elegido (?desde=AAAA-MM-DD&hasta=AAAA-MM-DD; por defecto hoy). */
+        range: {
+          /** Hoy en la tienda: con esto el panel arma «Hoy», «Ayer», «Este mes»… */
+          today: localDay(tz),
+          from: range.from,
+          to: range.to,
+          orders: num(r?.orders),
+          amount: num(r?.amount),
+          cancelled: num(r?.cancelled),
+          delivered: rDelivered,
+          deliveredAmount: num(r?.deliveredAmount),
+          returned: rReturned,
+          deliveryRate: rDelivered + rReturned ? rDelivered / (rDelivered + rReturned) : null,
         },
         stages,
         attention: {

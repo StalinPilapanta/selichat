@@ -13,7 +13,15 @@ import {
   Users,
 } from "lucide-react";
 import Link from "next/link";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import {
+  DateRangePicker,
+  type DayRange,
+  isDay,
+  presetRange,
+  RANGE_PRESETS,
+  type RangePreset,
+} from "@/components/DateRangePicker";
 import { ErrorText, PageHeader } from "@/components/ui";
 import { api, errorMessage } from "@/lib/api";
 import { useActiveOrganization, useSession } from "@/lib/auth-client";
@@ -24,6 +32,18 @@ type Dashboard = {
   last30: {
     orders: number;
     amount: number;
+    delivered: number;
+    deliveredAmount: number;
+    returned: number;
+    deliveryRate: number | null;
+  };
+  range: {
+    today: string;
+    from: string;
+    to: string;
+    orders: number;
+    amount: number;
+    cancelled: number;
     delivered: number;
     deliveredAmount: number;
     returned: number;
@@ -266,29 +286,96 @@ function Attention({ a }: { a: Dashboard["attention"] }) {
   );
 }
 
+/** Rango del Inicio: un atajo («Hoy» sigue siendo hoy mañana) o fechas fijas. */
+type Choice = { preset: RangePreset } | DayRange;
+const RANGE_KEY = "selichat:rangoInicio";
+
+/** Lo que se pidió por la dirección (?desde=&hasta=) o lo último que se eligió; si no, hoy. */
+function initialChoice(): Choice {
+  try {
+    const q = new URLSearchParams(window.location.search);
+    const desde = q.get("desde");
+    const hasta = q.get("hasta") ?? desde;
+    if (isDay(desde) && isDay(hasta)) return { from: desde, to: hasta };
+    const saved = JSON.parse(localStorage.getItem(RANGE_KEY) ?? "null") as Choice | null;
+    if (saved && "preset" in saved && saved.preset in RANGE_PRESETS) return saved;
+    if (saved && "from" in saved && isDay(saved.from) && isDay(saved.to)) return saved;
+  } catch {}
+  return { preset: "hoy" };
+}
+
+/** «hoy», «ayer», «del 01/12 al 10/12»… para los textos del Inicio. */
+function periodLabel(r: Dashboard["range"]) {
+  const dm = (x: string) => `${x.slice(8, 10)}/${x.slice(5, 7)}`;
+  if (r.from === r.to) {
+    if (r.to === r.today) return "hoy";
+    const y = new Date(Date.parse(`${r.today}T00:00:00Z`) - 86400_000).toISOString().slice(0, 10);
+    return r.to === y ? "ayer" : `el ${dm(r.from)}`;
+  }
+  return `del ${dm(r.from)} al ${dm(r.to)}`;
+}
+
 export default function Page() {
   const { data: session } = useSession();
   const { data: org } = useActiveOrganization();
   const [d, setD] = useState<Dashboard | null>(null);
   const [error, setError] = useState("");
+  const [choice, setChoice] = useState<Choice | null>(null);
+  const [loading, setLoading] = useState(false);
+
+  useEffect(() => setChoice(initialChoice()), []);
+
+  // «Hoy» de la tienda (lo trae la API): con él se arman los atajos como «Últimos 7 días».
+  const todayRef = useRef<string | null>(null);
 
   useEffect(() => {
+    if (!choice) return;
     let alive = true;
-    const load = () =>
-      api<Dashboard>("/api/dashboard")
-        .then((x) => {
-          if (alive) setD(x);
-        })
-        .catch((e) => {
-          if (alive) setError(errorMessage(e));
-        });
+    const load = async (): Promise<void> => {
+      const today = todayRef.current;
+      // Sin «hoy» todavía, un atajo distinto de «Hoy» pide primero sin fechas (= hoy).
+      const r = "preset" in choice ? (today ? presetRange(choice.preset, today) : null) : choice;
+      setLoading(true);
+      try {
+        const x = await api<Dashboard>(
+          `/api/dashboard${r ? `?desde=${r.from}&hasta=${r.to}` : ""}`,
+        );
+        todayRef.current = x.range.today;
+        if (!r && "preset" in choice && choice.preset !== "hoy") return load();
+        if (alive) {
+          setD(x);
+          setError("");
+        }
+      } catch (e) {
+        if (alive) setError(errorMessage(e));
+      } finally {
+        if (alive) setLoading(false);
+      }
+    };
     load();
     const t = setInterval(load, 60_000);
     return () => {
       alive = false;
       clearInterval(t);
     };
-  }, []);
+  }, [choice]);
+
+  const pickRange = (r: DayRange, preset: RangePreset | null) => {
+    const next: Choice = preset ? { preset } : r;
+    setChoice(next);
+    try {
+      localStorage.setItem(RANGE_KEY, JSON.stringify(next));
+      const url = new URL(window.location.href);
+      url.searchParams.delete("desde");
+      url.searchParams.delete("hasta");
+      if (!preset) {
+        url.searchParams.set("desde", r.from);
+        url.searchParams.set("hasta", r.to);
+      }
+      window.history.replaceState(null, "", url);
+    } catch {}
+  };
+  const rangeLabel = d ? periodLabel(d.range) : "";
 
   const money = formatMoney(d?.currency ?? "USD");
   const firstName = session?.user.name?.split(" ")[0] ?? "";
@@ -297,43 +384,62 @@ export default function Page() {
     <>
       <PageHeader
         title={`Hola${firstName ? `, ${firstName}` : ""}`}
-        description={`Así va ${org?.name ?? "tu tienda"} hoy.`}
+        description={`Así va ${org?.name ?? "tu tienda"} ${rangeLabel || "hoy"}.`}
         actions={
-          <Link href="/panel/pedidos?nuevo=1" className="btn">
-            <Plus className="size-4" /> Nuevo pedido
-          </Link>
+          <>
+            {d && (
+              <DateRangePicker
+                value={{ from: d.range.from, to: d.range.to }}
+                today={d.range.today}
+                onChange={pickRange}
+              />
+            )}
+            <Link href="/panel/pedidos?nuevo=1" className="btn">
+              <Plus className="size-4" /> Nuevo pedido
+            </Link>
+          </>
         }
       />
       <ErrorText>{error}</ErrorText>
       {!d ? (
         !error && <p className="text-sm text-zinc-500">Cargando…</p>
       ) : (
-        <div className="space-y-4">
+        <div className={`space-y-4 transition-opacity ${loading ? "opacity-60" : ""}`}>
           <Setup setup={d.setup} />
 
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
             <Kpi
               icon={ShoppingBag}
-              label="Pedidos de hoy"
-              value={String(d.today.orders)}
-              hint={money(d.today.amount)}
+              label="Pedidos"
+              value={String(d.range.orders)}
+              hint={
+                d.range.cancelled
+                  ? `sin cancelar · ${d.range.cancelled} cancelado${d.range.cancelled === 1 ? "" : "s"}`
+                  : "sin cancelar"
+              }
               href="/panel/pedidos"
             />
             <Kpi
               icon={TrendingUp}
-              label="Vendido en 30 días"
-              value={money(d.last30.amount)}
-              hint={`${d.last30.orders} pedido${d.last30.orders === 1 ? "" : "s"} sin cancelar`}
+              label="Vendido"
+              value={money(d.range.amount)}
+              hint={`en ${d.range.orders} pedido${d.range.orders === 1 ? "" : "s"}`}
             />
             <Kpi
               icon={Package}
-              label="Entregado en 30 días"
-              value={money(d.last30.deliveredAmount)}
-              hint={
-                d.last30.deliveryRate === null
-                  ? `${d.last30.delivered} entregados`
-                  : `${d.last30.delivered} entregados · ${Math.round(d.last30.deliveryRate * 100)}% de entrega`
-              }
+              label="Entregado"
+              value={money(d.range.deliveredAmount)}
+              hint={[
+                `${d.range.delivered} entregado${d.range.delivered === 1 ? "" : "s"}`,
+                d.range.returned
+                  ? `${d.range.returned} devuelto${d.range.returned === 1 ? "" : "s"}`
+                  : "",
+                d.range.deliveryRate === null
+                  ? ""
+                  : `${Math.round(d.range.deliveryRate * 100)}% de entrega`,
+              ]
+                .filter(Boolean)
+                .join(" · ")}
               href={ordersLink(["entregado"])}
             />
             <Kpi
@@ -375,7 +481,7 @@ export default function Page() {
             <Attention a={d.attention} />
             <section className="card">
               <div className="mb-3 flex items-center justify-between">
-                <h2 className="font-medium">Pedidos recientes</h2>
+                <h2 className="font-medium">Pedidos recientes · {rangeLabel}</h2>
                 <Link
                   href="/panel/pedidos"
                   className="text-sm text-brand-700 hover:underline dark:text-brand-400"
@@ -385,8 +491,9 @@ export default function Page() {
               </div>
               {d.recent.length === 0 ? (
                 <p className="text-sm text-zinc-500">
-                  Todavía no hay pedidos. Llegan cuando un cliente confirma con la IA, o créalo tú
-                  con «Nuevo pedido».
+                  {d.range.from === d.range.to && d.range.to === d.range.today
+                    ? "Todavía no hay pedidos hoy. Llegan cuando un cliente confirma con la IA, o créalo tú con «Nuevo pedido»."
+                    : "No hay pedidos en estas fechas."}
                 </p>
               ) : (
                 <ul className="divide-y divide-zinc-200 dark:divide-zinc-800">

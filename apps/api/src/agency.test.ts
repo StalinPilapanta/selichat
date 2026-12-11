@@ -180,3 +180,20 @@ describe.skipIf(!hasDb)("pedidos en agencia: vista y gestión", () => {
     expect(foreign.statusCode).toBe(404);
   });
 });
+
+describe("inicio: rango de fechas", () => {
+  it("valida, ordena y limita el rango", async () => {
+    const { parseRange } = await import("./routes/dashboard.js");
+    const today = "2026-12-10";
+    expect(parseRange({}, today)).toEqual({ from: today, to: today });
+    expect(parseRange({ desde: "x", hasta: "2026-13-45" }, today)).toEqual({
+      from: today,
+      to: today,
+    });
+    expect(parseRange({ desde: "2026-12-05", hasta: "2026-12-01" }, today)).toEqual({
+      from: "2026-12-01",
+      to: "2026-12-05",
+    });
+    expect(parseRange({ desde: "2020-01-01", hasta: "2026-12-10" }, today).from).toBe("2025-11-06");
+  });
+});

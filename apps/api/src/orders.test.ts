@@ -1478,6 +1478,14 @@ describe.skipIf(!hasDb)("pedidos y Dropi (IA confirma → Dropi → webhook)", (
     const d = (await h.call(s.cookie, "GET", "/api/dashboard")).json();
     expect(d.today.orders).toBe(3);
     expect(d.today.amount).toBeCloseTo(73.5);
+    // Rango del Inicio: por defecto hoy; un rango del pasado no trae los de hoy.
+    expect(d.range).toMatchObject({ from: d.range.today, to: d.range.today, orders: 3 });
+    expect(d.range.amount).toBeCloseTo(73.5);
+    const old = (
+      await h.call(s.cookie, "GET", "/api/dashboard?desde=2020-01-01&hasta=2020-01-31")
+    ).json();
+    expect(old.range).toMatchObject({ from: "2020-01-01", to: "2020-01-31", orders: 0 });
+    expect(old.recent).toHaveLength(0);
     expect(d.stages.pendiente_subida).toEqual({ count: 1, amount: 35 });
     expect(d.attention.toUpload).toBe(1);
     expect(d.recent).toHaveLength(3);
