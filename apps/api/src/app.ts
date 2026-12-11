@@ -282,7 +282,7 @@ export async function buildApp(env: Env, deps: AppDeps = {}) {
   await app.register(metaRoutes, { auth, db, wa });
   const platform = { mail, adminEmails: env.PLATFORM_ADMIN_EMAILS, webUrl: env.WEB_URL };
   await app.register(billingRoutes, { auth, db, ...platform });
-  await app.register(adminRoutes, { auth, db, ...platform });
+  await app.register(adminRoutes, { auth, db, ...platform, wa, uploadDir: env.UPLOAD_DIR });
   await app.register(orderRoutes, {
     auth,
     db,

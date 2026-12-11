@@ -11,15 +11,16 @@
  */
 import { type Database, schema, type Tx, withTenant } from "@chatea/db";
 import {
+  ARCHIVE_KEEP_DAYS,
   LEAD_FLOW,
   LEAD_HIDE_HOURS,
   LEAD_NO_REPLY_HOURS,
   type LeadStage,
   type OrderStage,
 } from "@chatea/shared";
-import { and, eq, lt, or, sql } from "drizzle-orm";
+import { and, eq, inArray, isNull, lt, sql } from "drizzle-orm";
 
-const { conversations, channelRoutes } = schema;
+const { conversations, channelRoutes, messages } = schema;
 const FLOW = sql.raw(`array[${LEAD_FLOW.map((s) => `'${s}'`).join(",")}]::text[]`);
 const CLOSED = sql.raw(`('ganado', 'en_agencia', 'cerrado', 'perdido')`);
 
@@ -69,7 +70,8 @@ export async function syncLeadFromOrder(tx: Tx, conversationId: string, orderSta
 
 /**
  * Escribió otra vez: un perdido por no responder vuelve a Interesado, igual que un lead que
- * ya salió del tablero (cerrado hace más de 72 h o perdido hace más de 48 h): es otra venta.
+ * ya salió del tablero (cerrado hace más de 72 h o perdido hace más de 48 h, archivado o no):
+ * es otra venta. Si estaba archivada, vuelve a la bandeja con su historial.
  */
 export async function reopenOnInbound(tx: Tx, conversationId: string) {
   const c = conversations;
@@ -77,45 +79,84 @@ export async function reopenOnInbound(tx: Tx, conversationId: string) {
     sql`(${c.leadStage} = ${stage} and ${c.leadStageAt} < now() - make_interval(hours => ${LEAD_HIDE_HOURS[stage] ?? 0}))`;
   await tx
     .update(c)
-    .set({ leadStage: "interesado", leadStageAt: new Date(), lostReason: null })
+    .set({ leadStage: "interesado", leadStageAt: new Date(), lostReason: null, archivedAt: null })
     .where(
       and(
         eq(c.id, conversationId),
-        sql`((${c.leadStage} = 'perdido' and ${c.lostReason} = 'no_responde') or ${hidden("cerrado")} or ${hidden("perdido")})`,
+        sql`((${c.leadStage} = 'perdido' and ${c.lostReason} = 'no_responde') or ${hidden("cerrado")} or ${hidden("perdido")} or ${c.archivedAt} is not null)`,
       ),
     );
 }
 
 /**
- * Tarea periódica: interesados sin respuesta → perdidos («No responde»), y se borran los
- * cerrados (72 h) y perdidos (48 h).
+ * Tarea periódica: interesados sin respuesta → perdidos («No responde»); los perdidos se
+ * borran a las 48 h; los cerrados (venta entregada) se archivan a las 72 h (salen de la
+ * bandeja y del tablero, pero se conservan); y a los ARCHIVE_KEEP_DAYS de archivados se
+ * borran sus mensajes y queda el resumen del lead.
  */
-export async function runLeadHousekeeping(db: Database, now = new Date()) {
-  const tenants = await db.selectDistinct({ id: channelRoutes.tenantId }).from(channelRoutes);
+export async function runLeadHousekeeping(db: Database, now = new Date(), only?: string[]) {
+  // `only`: limitar a esas tiendas (pruebas).
+  const tenants = only?.length
+    ? only.map((id) => ({ id }))
+    : await db.selectDistinct({ id: channelRoutes.tenantId }).from(channelRoutes);
   const cutoff = new Date(now.getTime() - LEAD_NO_REPLY_HOURS * 3600_000);
   const before = (stage: "cerrado" | "perdido") =>
     new Date(now.getTime() - (LEAD_HIDE_HOURS[stage] ?? 0) * 3600_000);
+  const purgeBefore = new Date(now.getTime() - ARCHIVE_KEEP_DAYS * 24 * 3600_000);
   let lost = 0;
+  let archived = 0;
   let deleted = 0;
+  let purged = 0;
   for (const t of tenants) {
+    // Perdidos (48 h): se borra la conversación (el pedido, si hubo, se conserva).
     const gone = await withTenant(db, t.id, (tx) =>
       tx
         .delete(conversations)
         .where(
-          or(
-            and(
-              eq(conversations.leadStage, "cerrado"),
-              lt(conversations.leadStageAt, before("cerrado")),
-            ),
-            and(
-              eq(conversations.leadStage, "perdido"),
-              lt(conversations.leadStageAt, before("perdido")),
-            ),
+          and(
+            eq(conversations.leadStage, "perdido"),
+            lt(conversations.leadStageAt, before("perdido")),
           ),
         )
         .returning({ id: conversations.id }),
     );
     deleted += gone.length;
+    // Cerrados (72 h): se archivan con sus mensajes.
+    const done = await withTenant(db, t.id, (tx) =>
+      tx
+        .update(conversations)
+        .set({ archivedAt: now, unreadCount: 0 })
+        .where(
+          and(
+            isNull(conversations.archivedAt),
+            eq(conversations.leadStage, "cerrado"),
+            lt(conversations.leadStageAt, before("cerrado")),
+          ),
+        )
+        .returning({ id: conversations.id }),
+    );
+    archived += done.length;
+    // Archivadas hace más de 6 meses: se borran los mensajes; la conversación queda como
+    // resumen (contacto, producto, etapa, motivo, fechas y notas del equipo).
+    const old = await withTenant(db, t.id, async (tx) => {
+      const rows = await tx
+        .update(conversations)
+        .set({
+          purgedAt: now,
+          lastMessagePreview: "Mensajes borrados (más de 6 meses archivada)",
+        })
+        .where(and(isNull(conversations.purgedAt), lt(conversations.archivedAt, purgeBefore)))
+        .returning({ id: conversations.id });
+      if (rows.length)
+        await tx.delete(messages).where(
+          inArray(
+            messages.conversationId,
+            rows.map((r) => r.id),
+          ),
+        );
+      return rows;
+    });
+    purged += old.length;
     const rows = await withTenant(db, t.id, (tx) =>
       tx
         .update(conversations)
@@ -132,5 +173,5 @@ export async function runLeadHousekeeping(db: Database, now = new Date()) {
     );
     lost += rows.length;
   }
-  return { lost, deleted };
+  return { lost, archived, deleted, purged };
 }

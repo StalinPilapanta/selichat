@@ -25,8 +25,16 @@ export const LEAD_FLOW: LeadStage[] = ["interesado", "datos", "ganado"];
 /** Etapas después de la venta: las mueve el estado del pedido en Dropi. */
 export const LEAD_SOLD: LeadStage[] = ["ganado", "en_agencia", "cerrado"];
 
-/** Horas en el tablero antes de borrarse (se borra la conversación; el pedido se conserva). */
+/**
+ * Horas en el tablero antes de salir: el cerrado se archiva (se conserva); el perdido se borra
+ * (la conversación; el pedido, si hubo, se conserva).
+ */
 export const LEAD_HIDE_HOURS: Partial<Record<LeadStage, number>> = { cerrado: 72, perdido: 48 };
+/**
+ * Días que una conversación archivada conserva sus mensajes; después se borran y queda solo
+ * el resumen del lead (contacto, producto, resultado, motivo y fechas).
+ */
+export const ARCHIVE_KEEP_DAYS = 180;
 /**
  * Interesado sin respuesta: pasada la ventana de 24 h y 24 h más sin escribir → perdido
  * («No responde»). Si vuelve a escribir, regresa a Interesado.

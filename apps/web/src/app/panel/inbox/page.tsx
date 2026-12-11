@@ -1,6 +1,14 @@
 "use client";
-import { formatPhone, LEAD_STAGES, type LeadStage, windowRemainingMs } from "@chatea/shared";
 import {
+  formatPhone,
+  LEAD_STAGES,
+  type LeadStage,
+  LOST_REASONS,
+  type LostReason,
+  windowRemainingMs,
+} from "@chatea/shared";
+import {
+  Archive,
   ArrowLeft,
   Hand,
   Info,
@@ -37,6 +45,7 @@ const FILTERS = [
   { key: "sin_asignar", label: "Sin asignar" },
   { key: "pausadas", label: "Humano" },
   { key: "cerradas", label: "Cerradas" },
+  { key: "archivadas", label: "Archivadas" },
 ] as const;
 
 const STAGE_DOT: Record<string, string> = {
@@ -169,7 +178,25 @@ function ConversationItem({
               {LEAD_STAGES[stage]}
             </Chip>
           )}
-          {wait >= 2 && (
+          {c.archivedAt && (
+            <Chip
+              className="badge-neutral"
+              title={
+                c.purgedAt
+                  ? "Archivada hace más de 6 meses: se borraron los mensajes y queda el resumen."
+                  : "Venta entregada: salió de la bandeja. Si el cliente escribe, vuelve."
+              }
+            >
+              <Archive />
+              {c.purgedAt
+                ? "Solo resumen"
+                : `Archivada ${new Date(c.archivedAt).toLocaleDateString("es-EC", { day: "2-digit", month: "2-digit", year: "2-digit" })}`}
+            </Chip>
+          )}
+          {c.lostReason && LOST_REASONS[c.lostReason as LostReason] && (
+            <Chip className="badge-danger">{LOST_REASONS[c.lostReason as LostReason]}</Chip>
+          )}
+          {!c.archivedAt && wait >= 2 && (
             <Chip
               className={
                 wait >= 60 ? "badge-danger" : wait >= 15 ? "badge-warning" : "badge-neutral"

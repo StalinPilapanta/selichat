@@ -3,6 +3,9 @@
  * Solo para los correos de PLATFORM_ADMIN_EMAILS con el correo confirmado; para cualquier otra
  * cuenta estas rutas no existen (404).
  */
+
+import { rm } from "node:fs/promises";
+import { resolve } from "node:path";
 import { type Database, schema, withTenant } from "@chatea/db";
 import {
   billingState,
@@ -19,6 +22,8 @@ import { z } from "zod";
 import type { Auth } from "../auth.js";
 import { ensureSubscription } from "../billing/service.js";
 import type { Mailer } from "../mailer.js";
+import { QR_KIND } from "../whatsapp/evolution.js";
+import { evolutionFor, type WaConfig } from "../whatsapp/service.js";
 import { loadInstructions } from "./billing.js";
 
 const { organization, member, user, subscriptions, payments, platformSettings } = schema;
@@ -47,7 +52,16 @@ const manualPaymentSchema = z.object({
 
 export async function adminRoutes(
   app: FastifyInstance,
-  opts: { auth: Auth; db: Database; mail: Mailer; adminEmails: string[]; webUrl: string },
+  opts: {
+    auth: Auth;
+    db: Database;
+    mail: Mailer;
+    adminEmails: string[];
+    webUrl: string;
+    /** Para cerrar los WhatsApp por QR y borrar los archivos al eliminar una tienda. */
+    wa?: WaConfig;
+    uploadDir?: string;
+  },
 ) {
   const { auth, db } = opts;
 
@@ -180,6 +194,148 @@ export async function adminRoutes(
       },
       stores,
     };
+  });
+
+  // --- Eliminar tiendas y cuentas ---
+
+  /** Lo que se pierde al borrar la tienda (para mostrarlo antes de confirmar). */
+  const storeImpact = (id: string) =>
+    withTenant(db, id, async (tx) => {
+      const [u] = (await tx.execute(sql`
+        select
+          (select count(*) from ${schema.orders})::int as orders,
+          (select count(*) from ${schema.conversations})::int as conversations,
+          (select count(*) from ${schema.contacts})::int as contacts,
+          (select count(*) from ${schema.products})::int as products,
+          (select count(*) from ${schema.channels})::int as channels`)) as unknown as {
+        orders: number;
+        conversations: number;
+        contacts: number;
+        products: number;
+        channels: number;
+      }[];
+      return u ?? { orders: 0, conversations: 0, contacts: 0, products: 0, channels: 0 };
+    });
+
+  /** Tienda por id con su dueño, o null. */
+  const findStore = async (id: string) => {
+    if (!/^[\w-]{1,64}$/.test(id)) return null;
+    const [org] = await db
+      .select({ id: organization.id, name: organization.name })
+      .from(organization)
+      .where(eq(organization.id, id))
+      .limit(1);
+    if (!org) return null;
+    const people = await db
+      .select({ userId: member.userId, role: member.role })
+      .from(member)
+      .where(eq(member.organizationId, id));
+    return { ...org, people };
+  };
+
+  app.get<{ Params: { id: string } }>("/api/admin/stores/:id/impact", pre, async (req, reply) => {
+    const org = await findStore(req.params.id);
+    if (!org) return reply.code(404).send({ error: "no_encontrado" });
+    return { name: org.name, members: org.people.length, ...(await storeImpact(org.id)) };
+  });
+
+  /**
+   * Borra la tienda y todo lo suyo (pedidos, chats, productos, integraciones, cobros). Pide
+   * escribir el nombre exacto. Cierra sus WhatsApp por QR y borra sus archivos subidos. Con
+   * `deleteOwner`, borra además la cuenta del dueño si no pertenece a otra tienda.
+   * No se puede borrar una tienda de la que el dueño de Selichat es miembro.
+   */
+  app.delete<{ Params: { id: string }; Body: { confirm?: string; deleteOwner?: boolean } }>(
+    "/api/admin/stores/:id",
+    pre,
+    async (req, reply) => {
+      const org = await findStore(req.params.id);
+      if (!org) return reply.code(404).send({ error: "no_encontrado" });
+      if (org.people.some((p) => p.userId === req.adminId))
+        return reply.code(409).send({
+          error: "es_tu_tienda",
+          message: "No puedes borrar una tienda de la que eres miembro.",
+        });
+      if ((req.body?.confirm ?? "").trim() !== org.name.trim())
+        return reply.code(400).send({
+          error: "confirmacion",
+          message: "Escribe el nombre exacto de la tienda para confirmar.",
+        });
+
+      // WhatsApp por QR: se cierra la sesión y se borra la instancia en Evolution.
+      const qr = await withTenant(db, org.id, (tx) =>
+        tx
+          .select({ name: schema.channels.phoneNumberId })
+          .from(schema.channels)
+          .where(eq(schema.channels.kind, QR_KIND)),
+      );
+      if (qr.length && opts.wa?.evolution?.url) {
+        const evo = evolutionFor(opts.wa);
+        await Promise.all(qr.map((c) => evo.remove(c.name)));
+      }
+
+      const owners = org.people.filter((p) => p.role === "owner").map((p) => p.userId);
+      // Todo lo de la tienda cuelga de ella: se borra en cascada.
+      await db.delete(organization).where(eq(organization.id, org.id));
+
+      let ownerDeleted = false;
+      if (req.body?.deleteOwner) {
+        for (const uid of owners) {
+          if (uid === req.adminId) continue;
+          const [other] = await db
+            .select({ n: count() })
+            .from(member)
+            .where(eq(member.userId, uid));
+          if ((other?.n ?? 0) === 0) {
+            await db.delete(user).where(eq(user.id, uid));
+            ownerDeleted = true;
+          }
+        }
+      }
+
+      // Archivos subidos (fotos, comprobantes, audios): su carpeta.
+      if (opts.uploadDir) {
+        const root = resolve(opts.uploadDir);
+        const dir = resolve(root, org.id);
+        if (dir.startsWith(`${root}/`))
+          await rm(dir, { recursive: true, force: true }).catch(() => null);
+      }
+      req.log.warn({ store: org.id, admin: req.adminId }, "tienda eliminada por el dueño");
+      return { deleted: true, ownerDeleted };
+    },
+  );
+
+  /** Cuentas que no pertenecen a ninguna tienda (se registraron y no crearon una). */
+  app.get("/api/admin/users/orphans", pre, async () => {
+    const rows = await db
+      .select({ id: user.id, name: user.name, email: user.email, createdAt: user.createdAt })
+      .from(user)
+      .where(sql`not exists (select 1 from ${member} m where m.user_id = ${user.id})`)
+      .orderBy(desc(user.createdAt))
+      .limit(200);
+    // El dueño de Selichat no se lista (no necesita tienda).
+    return rows.filter((r) => !opts.adminEmails.includes(r.email.toLowerCase()));
+  });
+
+  /** Borra una cuenta que no pertenece a ninguna tienda (las demás: borrar la tienda). */
+  app.delete<{ Params: { id: string } }>("/api/admin/users/:id", pre, async (req, reply) => {
+    if (req.params.id === req.adminId)
+      return reply.code(409).send({ error: "eres_tu", message: "No puedes borrar tu cuenta." });
+    const [u] = await db
+      .select({ id: user.id })
+      .from(user)
+      .where(eq(user.id, req.params.id))
+      .limit(1);
+    if (!u) return reply.code(404).send({ error: "no_encontrado" });
+    const [m] = await db.select({ n: count() }).from(member).where(eq(member.userId, u.id));
+    if ((m?.n ?? 0) > 0)
+      return reply.code(409).send({
+        error: "tiene_tienda",
+        message: "La cuenta pertenece a una tienda: borra primero la tienda.",
+      });
+    await db.delete(user).where(eq(user.id, u.id));
+    req.log.warn({ user: u.id, admin: req.adminId }, "cuenta eliminada por el dueño");
+    return { deleted: true };
   });
 
   // --- Acciones por tienda ---

@@ -3,7 +3,7 @@
  * atención y qué falta configurar. Una sola consulta por bloque, todo bajo RLS.
  */
 import { type Database, schema, withTenant } from "@chatea/db";
-import { ORDER_STAGE_KEYS, type OrderStage } from "@chatea/shared";
+import { ORDER_STAGE_KEYS, type OrderStage, OWN_STOCK_STAGES } from "@chatea/shared";
 import { and, count, desc, eq, inArray, sql } from "drizzle-orm";
 import type { FastifyInstance } from "fastify";
 import type { Auth } from "../auth.js";
@@ -84,16 +84,33 @@ export async function dashboardRoutes(
         tx
           .select({ n: count() })
           .from(conversations)
-          .where(and(eq(conversations.status, "abierta"), sql`${conversations.unreadCount} > 0`)),
+          .where(
+            and(
+              eq(conversations.status, "abierta"),
+              sql`${conversations.archivedAt} is null`,
+              sql`${conversations.unreadCount} > 0`,
+            ),
+          ),
         tx
           .select({
             novedad: sql<number>`count(*) filter (where ${orders.stage} = 'novedad')::int`,
             uploadErrors: sql<number>`count(*) filter (where ${orders.stage} = 'error_subida')::int`,
             revision: sql<number>`count(*) filter (where ${orders.stage} = 'revision')::int`,
             agencyOverdue: sql<number>`count(*) filter (where ${agencyOverdue})::int`,
+            toUpload: sql<number>`count(*) filter (where ${orders.stage} = 'pendiente_subida')::int`,
+            ownStock: sql<number>`count(*) filter (where ${inArray(orders.stage, OWN_STOCK_STAGES)})::int`,
           })
           .from(orders)
-          .where(inArray(orders.stage, ["novedad", "error_subida", "revision", "en_oficina"])),
+          .where(
+            inArray(orders.stage, [
+              "novedad",
+              "error_subida",
+              "revision",
+              "en_oficina",
+              "pendiente_subida",
+              ...OWN_STOCK_STAGES,
+            ]),
+          ),
         tx.select({ status: channels.status, lastError: channels.lastError }).from(channels),
         tx
           .select({ status: integrations.status, configEnc: integrations.configEnc })
@@ -130,8 +147,26 @@ export async function dashboardRoutes(
         attention,
         /** Pedidos que necesitan a alguien: el contador rojo de «Pedidos». */
         ordersAttention: Object.values(attention).reduce((a, b) => a + b, 0),
+        /**
+         * Contador de «Pedidos» en el menú: los que faltan subir a Dropi (pendientes, con error
+         * o en revisión) y, con inventario propio, los apartados y por entregar o enviar.
+         */
+        pending: {
+          count:
+            num(att?.toUpload) + attention.uploadErrors + attention.revision + num(att?.ownStock),
+          errors: attention.uploadErrors,
+        },
         status: { whatsapp, dropi, ai: { state: num(ai?.n) > 0 ? "ok" : "off" } as Conn },
       };
+    }),
+  );
+
+  /** Hoy en la tienda (AAAA-MM-DD) y su zona horaria: con esto el panel arma «Hoy», «Ayer»… */
+  app.get("/api/today", { preHandler: anyMember }, async (req) =>
+    withTenant(db, req.ctx.tenantId, async (tx) => {
+      const [st] = await tx.select({ tz: tenantSettings.timezone }).from(tenantSettings);
+      const timezone = st?.tz || "America/Guayaquil";
+      return { today: localDay(timezone), timezone };
     }),
   );
 

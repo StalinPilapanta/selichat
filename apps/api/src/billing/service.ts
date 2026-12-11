@@ -50,6 +50,7 @@ const OPEN_WHEN_BLOCKED = [
   "/api/me",
   "/api/nav",
   "/api/dashboard",
+  "/api/today",
   "/api/settings",
   "/api/billing",
   "/api/uploads",

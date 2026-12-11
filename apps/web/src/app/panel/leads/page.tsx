@@ -56,7 +56,7 @@ const COLUMN_STYLE: Record<LeadStage, string> = {
 const COLUMN_HINT: Partial<Record<LeadStage, string>> = {
   ganado: "Con pedido: guía, en camino y novedades",
   en_agencia: "Para retiro en agencia Servientrega",
-  cerrado: `Entregados · se borran a las ${LEAD_HIDE_HOURS.cerrado} h`,
+  cerrado: `Entregados · se archivan a las ${LEAD_HIDE_HOURS.cerrado} h`,
   perdido: `Sin respuesta o cancelados · se borran a las ${LEAD_HIDE_HOURS.perdido} h`,
 };
 

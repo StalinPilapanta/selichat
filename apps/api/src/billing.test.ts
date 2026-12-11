@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { createDb, schema } from "@chatea/db";
 import { billingState, extendPaidUntil, isPathAllowedWhenBlocked } from "@chatea/shared";
-import { eq } from "drizzle-orm";
+import { count, eq } from "drizzle-orm";
 import type { FastifyInstance } from "fastify";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { client, hasDb, testApp, WEB } from "./test-helpers.js";
@@ -101,8 +101,12 @@ describe.skipIf(!hasDb)("Plan, pago y panel del dueño", () => {
       .update(schema.subscriptions)
       .set({ trialEndsAt: new Date(Date.now() - DAY), paidUntil: null })
       .where(eq(schema.subscriptions.tenantId, store.org.id));
-  const status = async (cookie: string, method: "GET" | "POST", url: string, body?: object) =>
-    (await h.call(cookie, method, url, body)).statusCode;
+  const status = async (
+    cookie: string,
+    method: "GET" | "POST" | "DELETE",
+    url: string,
+    body?: object,
+  ) => (await h.call(cookie, method, url, body)).statusCode;
 
   it("una tienda nueva empieza con 14 días de prueba", async () => {
     const b = (await h.call(store.cookie, "GET", "/api/billing")).json();
@@ -210,5 +214,65 @@ describe.skipIf(!hasDb)("Plan, pago y panel del dueño", () => {
     // Las acciones del dueño no las puede llamar una tienda.
     const asStore = await h.call(store.cookie, "PATCH", url, { action: "exempt", value: true });
     expect(asStore.statusCode).toBe(404);
+  });
+
+  it("el dueño borra una tienda (con su dueño) y cuentas sin tienda", async () => {
+    const gone = await h.owner("borrar");
+    await h.call(gone.cookie, "POST", "/api/products", {
+      name: "Mega Red",
+      price: "19",
+      currency: "USD",
+    });
+    const url = `/api/admin/stores/${gone.org.id}`;
+    // Una tienda no puede borrar otra (ni la suya) por esta ruta.
+    expect(await status(gone.cookie, "DELETE", url, { confirm: gone.org.name })).toBe(404);
+
+    const impact = (await h.call(adminCookie, "GET", `${url}/impact`)).json();
+    expect(impact).toMatchObject({ name: gone.org.name, products: 1, members: 1, orders: 0 });
+
+    // Sin el nombre exacto no se borra.
+    expect(await status(adminCookie, "DELETE", url, { confirm: "otra" })).toBe(400);
+    const del = await h.call(adminCookie, "DELETE", url, {
+      confirm: gone.org.name,
+      deleteOwner: true,
+    });
+    expect(del.statusCode, del.body).toBe(200);
+    expect(del.json()).toEqual({ deleted: true, ownerDeleted: true });
+    const [left] = await db
+      .select({ n: count() })
+      .from(schema.organization)
+      .where(eq(schema.organization.id, gone.org.id));
+    expect(left?.n).toBe(0);
+    // Sus productos (con RLS) también se fueron.
+    const [prods] = await db
+      .select({ n: count() })
+      .from(schema.products)
+      .where(eq(schema.products.tenantId, gone.org.id));
+    expect(prods?.n).toBe(0);
+    // Su sesión ya no sirve.
+    expect(await status(gone.cookie, "GET", "/api/me")).not.toBe(200);
+    expect(await status(adminCookie, "DELETE", url, { confirm: gone.org.name })).toBe(404);
+
+    // Cuentas sin tienda: aparecen y se pueden borrar; una con tienda, no.
+    const lonely = `solo-${randomUUID().slice(0, 8)}@test.local`;
+    await app.inject({
+      method: "POST",
+      url: "/api/auth/sign-up/email",
+      headers: { origin: WEB },
+      payload: { email: lonely, password: "clave-segura-123", name: "Sin tienda" },
+    });
+    const orphans = (await h.call(adminCookie, "GET", "/api/admin/users/orphans")).json() as {
+      id: string;
+      email: string;
+    }[];
+    const o = orphans.find((x) => x.email === lonely);
+    expect(o).toBeTruthy();
+    expect(orphans.some((x) => x.email === adminEmail)).toBe(false);
+    expect(await status(adminCookie, "DELETE", `/api/admin/users/${o?.id}`)).toBe(200);
+    const [ownerRow] = await db
+      .select({ id: schema.member.userId })
+      .from(schema.member)
+      .where(eq(schema.member.organizationId, store.org.id));
+    expect(await status(adminCookie, "DELETE", `/api/admin/users/${ownerRow?.id}`)).toBe(409);
   });
 });

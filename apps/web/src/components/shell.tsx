@@ -51,6 +51,8 @@ export type NavItem = {
   icon: LucideIcon;
   /** Muestra el contador de conversaciones sin leer. */
   unread?: boolean;
+  /** Muestra el contador de pedidos por subir (o por entregar, con inventario propio). */
+  pending?: boolean;
   soon?: string;
 };
 export type NavGroup = { title: string; items: NavItem[]; collapsible?: boolean };
@@ -62,7 +64,7 @@ export const NAV: NavGroup[] = [
       { href: "/panel", label: "Inicio", icon: Home },
       { href: "/panel/inbox", label: "Conversaciones", icon: MessageCircle, unread: true },
       { href: "/panel/leads", label: "Leads", icon: KanbanSquare },
-      { href: "/panel/pedidos", label: "Pedidos", icon: Package },
+      { href: "/panel/pedidos", label: "Pedidos", icon: Package, pending: true },
     ],
   },
   {
@@ -140,6 +142,8 @@ type Conn = { state: "ok" | "error" | "off"; detail?: string };
 type NavData = {
   unread: number;
   attention: { novedad: number; agencyOverdue: number; uploadErrors: number; revision: number };
+  /** Pedidos por subir (count) y cuántos de ellos con error al subir (errors). */
+  pending?: { count: number; errors: number };
   status: { whatsapp: Conn; dropi: Conn; ai: Conn };
 };
 
@@ -164,10 +168,15 @@ function useNav() {
   return data;
 }
 
-function Badge({ n }: { n: number }) {
+function Badge({ n, danger, title }: { n: number; danger?: boolean; title?: string }) {
   if (!n) return null;
   return (
-    <span className="ml-auto grid h-5 min-w-5 place-items-center rounded-full bg-brand-600 px-1.5 text-[11px] font-semibold text-brand-ink">
+    <span
+      title={title}
+      className={`ml-auto grid h-5 min-w-5 place-items-center rounded-full px-1.5 text-[11px] font-semibold ${
+        danger ? "bg-red-600 text-white" : "bg-brand-600 text-brand-ink"
+      }`}
+    >
       {n > 99 ? "99+" : n}
     </span>
   );
@@ -177,10 +186,12 @@ function Badge({ n }: { n: number }) {
 
 function NavLinks({
   unread,
+  pending,
   compact,
   onNavigate,
 }: {
   unread: number;
+  pending?: { count: number; errors: number };
   /** Solo íconos (menú contraído). */
   compact?: boolean;
   onNavigate?: () => void;
@@ -189,6 +200,8 @@ function NavLinks({
   const [open, setOpen] = useState<Record<string, boolean>>({});
   // Inventario propio: el espía de productos (de Dropi) no aplica.
   const { own } = useStoreMode();
+  const pendingCount = pending?.count ?? 0;
+  const pendingErrors = pending?.errors ?? 0;
   return (
     <nav className={compact ? "space-y-3" : "space-y-5"}>
       {NAV.map((g) => {
@@ -254,14 +267,30 @@ function NavLinks({
                           className={`size-4.5 shrink-0 ${active ? "text-brand-600 dark:text-brand-400" : "text-zinc-400"}`}
                         />
                         {compact ? (
-                          item.unread &&
-                          unread > 0 && (
-                            <span className="absolute top-1 right-2 size-2 rounded-full bg-brand-600" />
+                          ((item.unread && unread > 0) || (item.pending && pendingCount > 0)) && (
+                            <span
+                              className={`absolute top-1 right-2 size-2 rounded-full ${
+                                item.pending && pendingErrors ? "bg-red-600" : "bg-brand-600"
+                              }`}
+                            />
                           )
                         ) : (
                           <>
                             <span className="truncate">{item.label}</span>
                             {item.unread && <Badge n={unread} />}
+                            {item.pending && (
+                              <Badge
+                                n={pendingCount}
+                                danger={pendingErrors > 0}
+                                title={
+                                  own
+                                    ? "Pedidos por subir, apartados y por entregar"
+                                    : pendingErrors
+                                      ? `Pedidos por subir (${pendingErrors} con error)`
+                                      : "Pedidos por subir a Dropi"
+                                }
+                              />
+                            )}
                           </>
                         )}
                       </Link>
@@ -916,7 +945,12 @@ export function AppShell({
           </div>
         )}
         <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-4">
-          <NavLinks unread={unread} compact={small} onNavigate={() => setDrawer(false)} />
+          <NavLinks
+            unread={unread}
+            pending={nav?.pending}
+            compact={small}
+            onNavigate={() => setDrawer(false)}
+          />
         </div>
         {/* En computadora el perfil va en la barra superior; en el cajón del celular, aquí. */}
         {mode === "drawer" && (

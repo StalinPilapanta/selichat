@@ -239,6 +239,13 @@
       "when": 1796912418806,
       "tag": "0033_gestion_retiro",
       "breakpoints": true
+    },
+    {
+      "idx": 34,
+      "version": "7",
+      "when": 1796949750219,
+      "tag": "0034_conversaciones_archivadas",
+      "breakpoints": true
     }
   ]
 }

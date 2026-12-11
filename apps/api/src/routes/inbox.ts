@@ -2,7 +2,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { type Database, schema, withTenant } from "@chatea/db";
 import { digitsOnly } from "@chatea/shared";
-import { and, desc, eq, ilike, isNull, lt, or, sql } from "drizzle-orm";
+import { and, desc, eq, ilike, isNotNull, isNull, lt, or, sql } from "drizzle-orm";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import type { Auth } from "../auth.js";
@@ -35,7 +35,9 @@ const {
 const isUuid = (v: string) => z.uuid().safeParse(v).success;
 
 const listQuery = z.object({
-  filter: z.enum(["todas", "mias", "sin_asignar", "pausadas", "cerradas"]).default("todas"),
+  filter: z
+    .enum(["todas", "mias", "sin_asignar", "pausadas", "cerradas", "archivadas"])
+    .default("todas"),
   q: z.string().trim().max(80).optional(),
   before: z.iso.datetime().optional(),
 });
@@ -102,6 +104,10 @@ export async function inboxRoutes(
     checkoutState: conversations.checkoutState,
     handoffReason: conversations.handoffReason,
     leadStage: conversations.leadStage,
+    lostReason: conversations.lostReason,
+    /** Archivada (lead terminado): fuera de la bandeja, se conserva; purgedAt = sin mensajes. */
+    archivedAt: conversations.archivedAt,
+    purgedAt: conversations.purgedAt,
     contact: {
       id: contacts.id,
       phone: contacts.phone,
@@ -176,7 +182,13 @@ export async function inboxRoutes(
       tx
         .select({ n: sql<number>`count(*)::int` })
         .from(conversations)
-        .where(and(eq(conversations.status, "abierta"), sql`${conversations.unreadCount} > 0`)),
+        .where(
+          and(
+            eq(conversations.status, "abierta"),
+            isNull(conversations.archivedAt),
+            sql`${conversations.unreadCount} > 0`,
+          ),
+        ),
     );
     return { conversations: r?.n ?? 0 };
   });
@@ -186,9 +198,15 @@ export async function inboxRoutes(
     if (!q.success) return reply.code(400).send({ error: "datos_invalidos" });
     const { filter, q: search, before } = q.data;
     const conds = [
-      filter === "cerradas"
-        ? eq(conversations.status, "cerrada")
-        : eq(conversations.status, "abierta"),
+      // Las archivadas solo se ven en su filtro (estén abiertas o cerradas).
+      filter === "archivadas"
+        ? isNotNull(conversations.archivedAt)
+        : and(
+            isNull(conversations.archivedAt),
+            filter === "cerradas"
+              ? eq(conversations.status, "cerrada")
+              : eq(conversations.status, "abierta"),
+          ),
       filter === "mias" ? eq(conversations.assignedUserId, req.ctx.userId) : undefined,
       filter === "sin_asignar" ? isNull(conversations.assignedUserId) : undefined,
       filter === "pausadas" ? eq(conversations.botPaused, true) : undefined,

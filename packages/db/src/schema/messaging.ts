@@ -130,9 +130,17 @@ export const conversations = pgTable(
     leadStageAt: timestamp("lead_stage_at", { withTimezone: true }).notNull().defaultNow(),
     /** Motivo cuando el lead se pierde (precio, sin cobertura, no responde…). */
     lostReason: text("lost_reason"),
+    /**
+     * Archivada: el lead terminó (cerrado 72 h / perdido 48 h) y salió de la bandeja y del
+     * tablero, pero se conserva. Si el cliente vuelve a escribir, se desarchiva.
+     */
+    archivedAt: timestamp("archived_at", { withTimezone: true }),
+    /** Cuándo se borraron sus mensajes (6 meses archivada); queda el resumen del lead. */
+    purgedAt: timestamp("purged_at", { withTimezone: true }),
     ...timestamps,
   },
   (t) => [
+    index("conversations_tenant_archived_idx").on(t.tenantId, t.archivedAt),
     index("conversations_tenant_lead_idx").on(t.tenantId, t.leadStage, t.leadStageAt),
     uniqueIndex("conversations_contact_channel_uq").on(t.tenantId, t.contactId, t.channelId),
     index("conversations_tenant_last_idx").on(t.tenantId, t.lastMessageAt),

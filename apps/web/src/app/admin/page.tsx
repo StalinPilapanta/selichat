@@ -6,7 +6,7 @@ import {
   PAYMENT_METHODS,
   type PaymentMethod,
 } from "@chatea/shared";
-import { Bot, Loader2, MessageCircle, Search, Truck, X } from "lucide-react";
+import { Bot, Loader2, MessageCircle, Search, Trash2, Truck, X } from "lucide-react";
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { ErrorText } from "@/components/ui";
@@ -299,6 +299,8 @@ export default function AdminHome() {
           </table>
         </div>
       </section>
+
+      <OrphanAccounts />
 
       {open && <StorePanel store={open} onClose={() => setOpenId(null)} onChanged={load} />}
     </div>
@@ -598,8 +600,198 @@ function StorePanel({
             Guardar notas
           </button>
         </Section>
+
+        <DeleteStore
+          store={store}
+          onDeleted={async () => {
+            onClose();
+            await onChanged();
+          }}
+        />
       </aside>
     </div>
+  );
+}
+
+type Impact = {
+  name: string;
+  members: number;
+  orders: number;
+  conversations: number;
+  contacts: number;
+  products: number;
+  channels: number;
+};
+
+/** Borrar la tienda: muestra lo que se pierde y pide escribir su nombre exacto. */
+function DeleteStore({ store, onDeleted }: { store: Store; onDeleted: () => Promise<void> }) {
+  const [impact, setImpact] = useState<Impact | null>(null);
+  const [confirm, setConfirm] = useState("");
+  const [deleteOwner, setDeleteOwner] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  const start = async () => {
+    setError("");
+    try {
+      setImpact(await api<Impact>(`/api/admin/stores/${store.id}/impact`));
+    } catch (e) {
+      setError(errorMessage(e));
+    }
+  };
+  const remove = async () => {
+    setBusy(true);
+    setError("");
+    try {
+      await api(`/api/admin/stores/${store.id}`, {
+        method: "DELETE",
+        body: { confirm, deleteOwner },
+      });
+      await onDeleted();
+    } catch (e) {
+      setError(errorMessage(e));
+      setBusy(false);
+    }
+  };
+  const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+
+  return (
+    <section className="mt-6 space-y-2 rounded-2xl border border-red-200 p-4 dark:border-red-900/60">
+      <h3 className="flex items-center gap-2 text-sm font-semibold text-red-700 dark:text-red-400">
+        <Trash2 className="size-4" /> Eliminar tienda
+      </h3>
+      {!impact ? (
+        <>
+          <p className="text-sm text-zinc-500">
+            Borra la tienda y todo lo suyo. No se puede deshacer.
+          </p>
+          <button type="button" className="btn-ghost text-red-700" onClick={start}>
+            Eliminar tienda…
+          </button>
+        </>
+      ) : (
+        <>
+          <p className="text-sm">Se borrará para siempre:</p>
+          <ul className="list-disc pl-5 text-sm text-zinc-600 dark:text-zinc-300">
+            <li>{plural(impact.orders, "pedido", "pedidos")}</li>
+            <li>
+              {plural(impact.conversations, "conversación", "conversaciones")} y{" "}
+              {plural(impact.contacts, "contacto", "contactos")}
+            </li>
+            <li>{plural(impact.products, "producto", "productos")}</li>
+            <li>
+              {plural(impact.channels, "canal de WhatsApp", "canales de WhatsApp")} (los de QR se
+              desconectan)
+            </li>
+            <li>Integraciones, cobros, archivos subidos y su equipo ({impact.members})</li>
+          </ul>
+          <label className="flex items-start gap-2 text-sm">
+            <input
+              type="checkbox"
+              className="mt-1"
+              checked={deleteOwner}
+              onChange={(e) => setDeleteOwner(e.target.checked)}
+            />
+            <span>
+              Borrar también la cuenta del dueño
+              {store.owner?.email ? ` (${store.owner.email})` : ""}, si no pertenece a otra tienda.
+            </span>
+          </label>
+          <label className="label" htmlFor="confirm-delete">
+            Escribe <b>{impact.name}</b> para confirmar
+          </label>
+          <input
+            id="confirm-delete"
+            className="input"
+            autoComplete="off"
+            value={confirm}
+            onChange={(e) => setConfirm(e.target.value)}
+          />
+          <div className="flex gap-2">
+            <button
+              type="button"
+              className="btn-danger"
+              disabled={busy || confirm.trim() !== impact.name.trim()}
+              onClick={remove}
+            >
+              {busy ? <Loader2 className="size-4 animate-spin" /> : <Trash2 className="size-4" />}
+              Eliminar para siempre
+            </button>
+            <button
+              type="button"
+              className="btn-quiet"
+              disabled={busy}
+              onClick={() => {
+                setImpact(null);
+                setConfirm("");
+              }}
+            >
+              Cancelar
+            </button>
+          </div>
+        </>
+      )}
+      <ErrorText>{error}</ErrorText>
+    </section>
+  );
+}
+
+type Orphan = { id: string; name: string; email: string; createdAt: string };
+
+/** Cuentas registradas que no crearon ni pertenecen a ninguna tienda. */
+function OrphanAccounts() {
+  const [list, setList] = useState<Orphan[] | null>(null);
+  const [error, setError] = useState("");
+  const load = useCallback(async () => {
+    try {
+      setList(await api<Orphan[]>("/api/admin/users/orphans"));
+    } catch (e) {
+      setError(errorMessage(e));
+    }
+  }, []);
+  useEffect(() => {
+    load();
+  }, [load]);
+  const remove = async (o: Orphan) => {
+    if (!window.confirm(`¿Borrar la cuenta ${o.email}? No se puede deshacer.`)) return;
+    setError("");
+    try {
+      await api(`/api/admin/users/${o.id}`, { method: "DELETE" });
+      await load();
+    } catch (e) {
+      setError(errorMessage(e));
+    }
+  };
+  if (!list?.length && !error) return null;
+  return (
+    <section className="space-y-3">
+      <div>
+        <h2 className="text-lg font-semibold">Cuentas sin tienda</h2>
+        <p className="text-sm text-zinc-500">
+          Se registraron pero no crearon una tienda ni fueron invitadas a una.
+        </p>
+      </div>
+      <ErrorText>{error}</ErrorText>
+      <ul className="divide-y divide-zinc-200 rounded-2xl border border-zinc-200 bg-white dark:divide-zinc-800 dark:border-zinc-800 dark:bg-zinc-900">
+        {(list ?? []).map((o) => (
+          <li key={o.id} className="flex items-center gap-3 px-4 py-2.5 text-sm">
+            <div className="min-w-0 flex-1">
+              <p className="truncate font-medium">{o.email}</p>
+              <p className="text-xs text-zinc-500">
+                {o.name || "Sin nombre"} · se registró el {fmtDate(o.createdAt)}
+              </p>
+            </div>
+            <button
+              type="button"
+              className="btn-quiet btn-sm text-red-700"
+              onClick={() => remove(o)}
+            >
+              <Trash2 /> Borrar
+            </button>
+          </li>
+        ))}
+      </ul>
+    </section>
   );
 }
 

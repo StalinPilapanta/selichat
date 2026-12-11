@@ -20,6 +20,12 @@ export type ConversationRow = {
   handoffReason: string | null;
   /** Etapa del lead (embudo). */
   leadStage?: string;
+  /** Motivo de la pérdida (si se perdió). */
+  lostReason?: string | null;
+  /** Archivada: el lead terminó y salió de la bandeja; se conserva. */
+  archivedAt?: string | null;
+  /** Archivada hace más de 6 meses: sus mensajes se borraron (queda el resumen). */
+  purgedAt?: string | null;
   contact: {
     id: string;
     phone: string;

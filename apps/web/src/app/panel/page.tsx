@@ -13,18 +13,12 @@ import {
   Users,
 } from "lucide-react";
 import Link from "next/link";
-import { useEffect, useRef, useState } from "react";
-import {
-  DateRangePicker,
-  type DayRange,
-  isDay,
-  presetRange,
-  RANGE_PRESETS,
-  type RangePreset,
-} from "@/components/DateRangePicker";
+import { useEffect, useState } from "react";
+import { DateRangePicker } from "@/components/DateRangePicker";
 import { ErrorText, PageHeader } from "@/components/ui";
 import { api, errorMessage } from "@/lib/api";
 import { useActiveOrganization, useSession } from "@/lib/auth-client";
+import { useDayRange } from "@/lib/day-range";
 
 type Dashboard = {
   currency: string;
@@ -286,24 +280,6 @@ function Attention({ a }: { a: Dashboard["attention"] }) {
   );
 }
 
-/** Rango del Inicio: un atajo («Hoy» sigue siendo hoy mañana) o fechas fijas. */
-type Choice = { preset: RangePreset } | DayRange;
-const RANGE_KEY = "selichat:rangoInicio";
-
-/** Lo que se pidió por la dirección (?desde=&hasta=) o lo último que se eligió; si no, hoy. */
-function initialChoice(): Choice {
-  try {
-    const q = new URLSearchParams(window.location.search);
-    const desde = q.get("desde");
-    const hasta = q.get("hasta") ?? desde;
-    if (isDay(desde) && isDay(hasta)) return { from: desde, to: hasta };
-    const saved = JSON.parse(localStorage.getItem(RANGE_KEY) ?? "null") as Choice | null;
-    if (saved && "preset" in saved && saved.preset in RANGE_PRESETS) return saved;
-    if (saved && "from" in saved && isDay(saved.from) && isDay(saved.to)) return saved;
-  } catch {}
-  return { preset: "hoy" };
-}
-
 /** «hoy», «ayer», «del 01/12 al 10/12»… para los textos del Inicio. */
 function periodLabel(r: Dashboard["range"]) {
   const dm = (x: string) => `${x.slice(8, 10)}/${x.slice(5, 7)}`;
@@ -320,28 +296,18 @@ export default function Page() {
   const { data: org } = useActiveOrganization();
   const [d, setD] = useState<Dashboard | null>(null);
   const [error, setError] = useState("");
-  const [choice, setChoice] = useState<Choice | null>(null);
+  const { range, setRange } = useDayRange("selichat:rangoInicio", "hoy");
   const [loading, setLoading] = useState(false);
-
-  useEffect(() => setChoice(initialChoice()), []);
-
-  // «Hoy» de la tienda (lo trae la API): con él se arman los atajos como «Últimos 7 días».
-  const todayRef = useRef<string | null>(null);
+  const from = range?.from;
+  const to = range?.to;
 
   useEffect(() => {
-    if (!choice) return;
+    if (!from || !to) return;
     let alive = true;
-    const load = async (): Promise<void> => {
-      const today = todayRef.current;
-      // Sin «hoy» todavía, un atajo distinto de «Hoy» pide primero sin fechas (= hoy).
-      const r = "preset" in choice ? (today ? presetRange(choice.preset, today) : null) : choice;
+    const load = async () => {
       setLoading(true);
       try {
-        const x = await api<Dashboard>(
-          `/api/dashboard${r ? `?desde=${r.from}&hasta=${r.to}` : ""}`,
-        );
-        todayRef.current = x.range.today;
-        if (!r && "preset" in choice && choice.preset !== "hoy") return load();
+        const x = await api<Dashboard>(`/api/dashboard?desde=${from}&hasta=${to}`);
         if (alive) {
           setD(x);
           setError("");
@@ -358,23 +324,8 @@ export default function Page() {
       alive = false;
       clearInterval(t);
     };
-  }, [choice]);
+  }, [from, to]);
 
-  const pickRange = (r: DayRange, preset: RangePreset | null) => {
-    const next: Choice = preset ? { preset } : r;
-    setChoice(next);
-    try {
-      localStorage.setItem(RANGE_KEY, JSON.stringify(next));
-      const url = new URL(window.location.href);
-      url.searchParams.delete("desde");
-      url.searchParams.delete("hasta");
-      if (!preset) {
-        url.searchParams.set("desde", r.from);
-        url.searchParams.set("hasta", r.to);
-      }
-      window.history.replaceState(null, "", url);
-    } catch {}
-  };
   const rangeLabel = d ? periodLabel(d.range) : "";
 
   const money = formatMoney(d?.currency ?? "USD");
@@ -391,7 +342,7 @@ export default function Page() {
               <DateRangePicker
                 value={{ from: d.range.from, to: d.range.to }}
                 today={d.range.today}
-                onChange={pickRange}
+                onChange={setRange}
               />
             )}
             <Link href="/panel/pedidos?nuevo=1" className="btn">

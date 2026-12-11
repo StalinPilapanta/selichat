@@ -5,7 +5,7 @@
  */
 import { type Database, schema, withTenant } from "@chatea/db";
 import { LEAD_HIDE_HOURS, LEAD_STAGE_KEYS, type LeadStage, LOST_REASON_KEYS } from "@chatea/shared";
-import { and, desc, eq, gte, ilike, inArray, or, sql } from "drizzle-orm";
+import { and, desc, eq, gte, ilike, inArray, isNull, or, sql } from "drizzle-orm";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import type { Auth } from "../auth.js";
@@ -78,6 +78,7 @@ export async function leadRoutes(
         .leftJoin(user, eq(user.id, conversations.assignedUserId))
         .where(
           and(
+            isNull(conversations.archivedAt),
             or(
               inArray(conversations.leadStage, ["interesado", "datos", "ganado", "en_agencia"]),
               and(

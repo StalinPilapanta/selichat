@@ -11,10 +11,12 @@ import { KanbanSquare, List, MessageCircle, Package, Plus, Store, Upload, X } fr
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useCallback, useEffect, useState } from "react";
+import { DateRangePicker, type DayRange } from "@/components/DateRangePicker";
 import { AgencyView } from "@/components/orders/AgencyView";
 import { OrderFormPanel, orderFormInitial } from "@/components/orders/OrderForm";
 import { ErrorText, PageHeader } from "@/components/ui";
 import { api, errorMessage } from "@/lib/api";
+import { useDayRange } from "@/lib/day-range";
 import { useStoreMode } from "@/lib/store-mode";
 
 type Customer = {
@@ -72,6 +74,9 @@ const COLUMNS: { title: string; stages: OrderStage[] }[] = [
   { title: "Entregado", stages: ["entregado"] },
   { title: "Devuelto / cancelado", stages: ["devolucion", "cancelado"] },
 ];
+
+/** Columnas de pedidos terminados: en el tablero solo muestran las fechas elegidas. */
+const FINAL_COLUMNS = new Set(["Entregado", "Devuelto / cancelado"]);
 
 /** Inventario propio: pedidos apartados o por despachar (no van a Dropi). */
 const OWN_COLUMN = {
@@ -575,29 +580,15 @@ function columnTotal(list: Order[]) {
 
 // ---------- Vista Lista ----------
 
-type Period = "hoy" | "7" | "30" | "rango";
-const PERIODS: [Exclude<Period, "rango">, string][] = [
-  ["hoy", "Hoy"],
-  ["7", "7 días"],
-  ["30", "30 días"],
-];
-/** Fecha local YYYY-MM-DD para los campos de fecha. */
-const ymd = (d: Date) =>
-  `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-/** Rango [desde, hasta) en hora local; «hasta» incluye el día elegido completo. */
-function rangeOf(p: Period, from: string, to: string): { desde: Date; hasta: Date } | null {
-  const start = new Date();
-  start.setHours(0, 0, 0, 0);
-  if (p === "hoy") return { desde: start, hasta: new Date(start.getTime() + 86_400_000) };
-  if (p !== "rango") {
-    const d = new Date(start);
-    d.setDate(d.getDate() - Number(p) + 1);
-    return { desde: d, hasta: new Date(start.getTime() + 86_400_000) };
-  }
-  if (!from || !to || from > to) return null;
-  const end = new Date(`${to}T00:00:00`);
-  end.setDate(end.getDate() + 1);
-  return { desde: new Date(`${from}T00:00:00`), hasta: end };
+/**
+ * Consulta de /api/orders: con búsqueda, todo el historial; si no, los días elegidos (en el
+ * tablero, lo que sigue en curso siempre y lo terminado solo de esos días). null = esperar.
+ */
+function ordersQuery(vista: "tablero" | "lista", range: DayRange | null, search: string) {
+  const q = search.trim();
+  if (q.length >= 2) return `q=${encodeURIComponent(q)}`;
+  if (!range) return null;
+  return `vista=${vista}&desdeDia=${range.from}&hastaDia=${range.to}`;
 }
 
 /**
@@ -610,7 +601,13 @@ function OrdersList({
   version,
   onOpen,
   columns,
+  range,
+  search,
 }: {
+  /** Días elegidos arriba (los mismos del tablero): pedidos creados en esos días. */
+  range: DayRange | null;
+  /** Búsqueda (2+ letras): en todo el historial, sin importar las fechas. */
+  search: string;
   /** Columnas del tablero (con inventario propio suma la de apartados). */
   columns: { title: string; stages: OrderStage[] }[];
   /** Buscador y etapa que vienen de la página (los mismos del tablero). */
@@ -620,23 +617,16 @@ function OrdersList({
   onOpen: (id: string) => void;
 }) {
   const [tab, setTab] = useState<string>("Todos");
-  const [period, setPeriod] = useState<Period>("30");
-  const [from, setFrom] = useState(() => ymd(new Date(Date.now() - 29 * 86_400_000)));
-  const [to, setTo] = useState(() => ymd(new Date()));
   const [product, setProduct] = useState("");
   const [orders, setOrders] = useState<Order[] | null>(null);
   const [error, setError] = useState("");
 
-  const range = rangeOf(period, from, to);
-  const desde = range?.desde.toISOString();
-  const hasta = range?.hasta.toISOString();
+  const query = ordersQuery("lista", range, search);
   // biome-ignore lint/correctness/useExhaustiveDependencies: version fuerza la recarga
   useEffect(() => {
-    if (!desde || !hasta) return;
+    if (!query) return;
     let alive = true;
-    api<Order[]>(
-      `/api/orders?desde=${encodeURIComponent(desde)}&hasta=${encodeURIComponent(hasta)}`,
-    )
+    api<Order[]>(`/api/orders?${query}`)
       .then((r) => {
         if (!alive) return;
         setOrders(r);
@@ -646,7 +636,7 @@ function OrdersList({
     return () => {
       alive = false;
     };
-  }, [desde, hasta, version]);
+  }, [query, version]);
 
   const all = orders ?? [];
   const productNames = [...new Set(all.flatMap((o) => o.items.map((i) => i.name)))].sort();
@@ -667,45 +657,6 @@ function OrdersList({
   return (
     <div className="space-y-3">
       <div className="flex flex-wrap items-center gap-2 text-sm">
-        <div className="flex rounded-xl border border-zinc-200 p-0.5 dark:border-zinc-800">
-          {([...PERIODS, ["rango", "Fechas"]] as [Period, string][]).map(([k, label]) => (
-            <button
-              key={k}
-              type="button"
-              aria-pressed={period === k}
-              onClick={() => setPeriod(k)}
-              className={`rounded-lg px-2.5 py-1 ${
-                period === k
-                  ? "bg-brand-600 text-brand-ink"
-                  : "text-zinc-600 hover:bg-zinc-100 dark:text-zinc-400 dark:hover:bg-zinc-800"
-              }`}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
-        {period === "rango" && (
-          <span className="flex items-center gap-1.5">
-            <input
-              type="date"
-              className="input w-auto"
-              aria-label="Desde"
-              value={from}
-              max={to}
-              onChange={(e) => setFrom(e.target.value)}
-            />
-            <span className="text-zinc-500">a</span>
-            <input
-              type="date"
-              className="input w-auto"
-              aria-label="Hasta"
-              value={to}
-              min={from}
-              max={ymd(new Date())}
-              onChange={(e) => setTo(e.target.value)}
-            />
-          </span>
-        )}
         <select
           className="input w-auto"
           aria-label="Producto"
@@ -719,28 +670,17 @@ function OrdersList({
             </option>
           ))}
         </select>
-        {(period !== "30" || product) && (
-          <button
-            type="button"
-            className="btn-ghost"
-            onClick={() => {
-              setPeriod("30");
-              setProduct("");
-            }}
-          >
-            Quitar filtros
+        {product && (
+          <button type="button" className="btn-ghost" onClick={() => setProduct("")}>
+            Quitar producto
           </button>
         )}
       </div>
-      {period === "rango" && !range && (
-        <p className="text-sm text-amber-700 dark:text-amber-400">
-          Elige una fecha de inicio anterior a la fecha final.
-        </p>
-      )}
       <ErrorText>{error}</ErrorText>
       {all.length >= 1000 && (
         <p className="text-sm text-amber-700 dark:text-amber-400">
-          Se muestran los 1000 pedidos más recientes del rango. Acorta las fechas para ver el resto.
+          Se muestran los 1000 pedidos más recientes de estas fechas. Acorta el rango para ver el
+          resto.
         </p>
       )}
 
@@ -879,6 +819,15 @@ function OrdersPage() {
   const [error, setError] = useState("");
   const [open, setOpen] = useState<string | null>(null);
   const [q, setQ] = useState("");
+  // La búsqueda va al servidor (todo el historial) un momento después de dejar de escribir.
+  const [search, setSearch] = useState("");
+  useEffect(() => {
+    const t = setTimeout(() => setSearch(q), 400);
+    return () => clearTimeout(t);
+  }, [q]);
+  /** Fechas del tablero y la lista; se recuerdan en este equipo. */
+  const { range, today, setRange } = useDayRange("selichat:rangoPedidos", "30d");
+  const query = ordersQuery("tablero", range, search);
   const [creating, setCreating] = useState(false);
   /** Etapas a mostrar cuando se llega desde el Inicio (?etapa=novedad,en_oficina). */
   const [only, setOnly] = useState<OrderStage[] | null>(null);
@@ -927,15 +876,18 @@ function OrdersPage() {
 
   /** Sube en cada recarga para que la vista Lista vuelva a pedir sus pedidos. */
   const [version, setVersion] = useState(0);
+  const [loaded, setLoaded] = useState(false);
   const load = useCallback(async () => {
     setVersion((v) => v + 1);
+    if (!query) return;
     try {
-      setOrders(await api<Order[]>("/api/orders"));
+      setOrders(await api<Order[]>(`/api/orders?${query}`));
+      setLoaded(true);
       setError("");
     } catch (e) {
       setError(errorMessage(e));
     }
-  }, []);
+  }, [query]);
   useEffect(() => {
     load();
     const t = setInterval(load, 30_000);
@@ -950,6 +902,7 @@ function OrdersPage() {
         .join(" ")
         .toLowerCase()
         .includes(needle));
+  const searching = search.trim().length >= 2;
   const shown = orders.filter(matches);
   const pending = orders.filter((o) => LOCAL_STAGES.includes(o.stage)).length;
   const { own } = useStoreMode();
@@ -999,9 +952,14 @@ function OrdersPage() {
         <input
           className="input max-w-xs"
           placeholder="Buscar por nombre, teléfono, ciudad o #Dropi"
+          title="Busca en todos los pedidos, sin importar las fechas"
           value={q}
           onChange={(e) => setQ(e.target.value)}
         />
+        {view !== "agencia" && range && today && !searching && (
+          <DateRangePicker value={range} today={today} onChange={setRange} />
+        )}
+        {searching && <span className="text-xs text-zinc-500">Buscando en todas las fechas</span>}
         <button type="button" className="btn-ghost" onClick={load}>
           Actualizar
         </button>
@@ -1020,15 +978,23 @@ function OrdersPage() {
         )}
       </div>
       <ErrorText>{error}</ErrorText>
-      {!orders.length && !error && (
+      {loaded && !orders.length && !error && view === "tablero" && (searching || range) && (
         <p className="text-sm text-zinc-500">
-          Aún no hay pedidos. Se crean cuando un cliente confirma con la IA, desde la bandeja con
-          «Crear pedido» o aquí con «Nuevo pedido».
+          {searching
+            ? "Ningún pedido coincide con la búsqueda."
+            : "No hay pedidos en curso ni terminados en estas fechas."}
         </p>
       )}
       {view === "agencia" && <AgencyView version={version} onOpen={setOpen} />}
-      {orders.length > 0 && view === "lista" && (
-        <OrdersList match={matches} version={version} onOpen={setOpen} columns={columns} />
+      {view === "lista" && (
+        <OrdersList
+          match={matches}
+          version={version}
+          onOpen={setOpen}
+          columns={columns}
+          range={range}
+          search={search}
+        />
       )}
       {orders.length > 0 && view === "tablero" && (
         <div className="flex gap-3 overflow-x-auto pb-4">
@@ -1038,7 +1004,18 @@ function OrdersPage() {
               <section key={col.title} className="w-64 shrink-0">
                 <h2 className="mb-2 text-sm font-medium">
                   <span className="flex items-center justify-between">
-                    {col.title}
+                    <span
+                      title={
+                        FINAL_COLUMNS.has(col.title) && !searching
+                          ? "Solo los que terminaron en las fechas elegidas"
+                          : undefined
+                      }
+                    >
+                      {col.title}
+                      {FINAL_COLUMNS.has(col.title) && !searching && (
+                        <span className="ml-1 text-xs font-normal text-zinc-500">· fechas</span>
+                      )}
+                    </span>
                     <span className="text-xs text-zinc-500">{list.length}</span>
                   </span>
                   {list.length > 0 && (

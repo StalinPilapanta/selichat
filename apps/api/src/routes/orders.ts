@@ -77,6 +77,11 @@ const OAUTH_TTL = 15 * 60_000;
 /** Pedidos por consulta: el tablero trae los más recientes; la Lista, los del rango de fechas. */
 const ORDERS_LIMIT = 500;
 const ORDERS_RANGE_LIMIT = 1000;
+/** Para buscar sin tildes en la base (mismo largo en ambas). */
+const ACCENTS = "áéíóúüñàèìòùâêîôûäëïö";
+const PLAIN = "aeiouunaeiouaeiouaeio";
+const isDay = (v: unknown): v is string =>
+  typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v) && !Number.isNaN(Date.parse(v));
 
 const dropiBody = z.object({
   /** Vacío = mantener el token guardado. */
@@ -534,40 +539,90 @@ export async function orderRoutes(
   /**
    * Pedidos de la tienda (los creados en Selichat; de Dropi solo se sincroniza su estado).
    * `desde`/`hasta` (fechas ISO) acotan por fecha de creación para la vista Lista.
+   *
+   * Con días de la tienda (`desdeDia`/`hastaDia`, AAAA-MM-DD):
+   *  - vista=lista: los creados en esos días.
+   *  - vista=tablero: todos los que siguen en curso (sin importar la fecha) y, de los
+   *    terminados (entregado, devolución, cancelado), los que terminaron en esos días.
+   * `q` (2+ letras) busca por nombre, teléfono, ciudad o #Dropi en todo el historial.
    */
-  app.get<{ Querystring: { stage?: string; desde?: string; hasta?: string } }>(
-    "/api/orders",
-    { preHandler: anyMember },
-    async (req) => {
-      const stages = (req.query.stage ?? "")
-        .split(",")
-        .filter((s): s is OrderStage => ORDER_STAGE_KEYS.includes(s as OrderStage));
-      const dateOf = (v?: string) => {
-        const t = v ? Date.parse(v) : Number.NaN;
-        return Number.isNaN(t) ? null : new Date(t);
-      };
-      const from = dateOf(req.query.desde);
-      const to = dateOf(req.query.hasta);
-      return withTenant(db, req.ctx.tenantId, async (tx) => {
-        // Inventario propio: los apartados vencidos se cancelan y liberan su stock.
-        const store = await loadStore(tx);
-        if (store.mode === "propio") await expireHolds(tx, store);
-        return tx
-          .select(selectOrder)
-          .from(orders)
-          .leftJoin(contacts, eq(contacts.id, orders.contactId))
-          .where(
-            and(
-              stages.length ? inArray(orders.stage, stages) : undefined,
-              from ? gte(orders.createdAt, from) : undefined,
-              to ? lt(orders.createdAt, to) : undefined,
-            ),
-          )
-          .orderBy(desc(orders.createdAt))
-          .limit(from ? ORDERS_RANGE_LIMIT : ORDERS_LIMIT);
-      });
-    },
-  );
+  app.get<{
+    Querystring: {
+      stage?: string;
+      desde?: string;
+      hasta?: string;
+      desdeDia?: string;
+      hastaDia?: string;
+      vista?: string;
+      q?: string;
+    };
+  }>("/api/orders", { preHandler: anyMember }, async (req) => {
+    const stages = (req.query.stage ?? "")
+      .split(",")
+      .filter((s): s is OrderStage => ORDER_STAGE_KEYS.includes(s as OrderStage));
+    const dateOf = (v?: string) => {
+      const t = v ? Date.parse(v) : Number.NaN;
+      return Number.isNaN(t) ? null : new Date(t);
+    };
+    const from = dateOf(req.query.desde);
+    const to = dateOf(req.query.hasta);
+    const needle = (req.query.q ?? "").trim().slice(0, 80);
+    const hasDays = isDay(req.query.desdeDia) && isDay(req.query.hastaDia);
+    return withTenant(db, req.ctx.tenantId, async (tx) => {
+      // Inventario propio: los apartados vencidos se cancelan y liberan su stock.
+      const store = await loadStore(tx);
+      if (store.mode === "propio") await expireHolds(tx, store);
+      let byDay: ReturnType<typeof sql> | undefined;
+      if (needle.length < 2 && hasDays) {
+        const [st] = await tx.select({ tz: tenantSettings.timezone }).from(tenantSettings);
+        const tz = st?.tz || "America/Guayaquil";
+        const [a, b] =
+          String(req.query.desdeDia) <= String(req.query.hastaDia)
+            ? [req.query.desdeDia, req.query.hastaDia]
+            : [req.query.hastaDia, req.query.desdeDia];
+        const inDays = (col: unknown) =>
+          sql`(${col} >= ((${a}::date)::timestamp at time zone ${tz}) and ${col} < ((${b}::date + 1)::timestamp at time zone ${tz}))`;
+        byDay =
+          req.query.vista === "tablero"
+            ? sql`(${orders.stage} not in ('entregado', 'devolucion', 'cancelado') or ${inDays(
+                sql`coalesce((select max(e.created_at) from order_events e where e.order_id = ${orders.id} and e.stage = ${orders.stage}), ${orders.updatedAt})`,
+              )})`
+            : inDays(orders.createdAt);
+      }
+      // Sin mayúsculas ni tildes: «jose» encuentra a «José».
+      const plain = needle
+        .toLowerCase()
+        .normalize("NFD")
+        .replace(/[\u0300-\u036f]/g, "");
+      const like = `%${plain.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+      // Teléfono escrito como 0991…, +593 991… o con espacios: se guarda sin el 0 ni el 593.
+      const digits = /^[+\d\s()-]+$/.test(needle) ? needle.replace(/\D/g, "") : "";
+      const phone = digits.replace(/^(593|0)/, "");
+      const search =
+        needle.length >= 2
+          ? sql`(translate(lower(concat_ws(' ', ${orders.customer}->>'nombre', ${orders.customer}->>'apellido', ${orders.customer}->>'telefono', ${orders.customer}->>'ciudad', ${orders.dropiOrderId}, ${contacts.phone})), ${ACCENTS}, ${PLAIN}) like ${like}${
+              phone.length >= 4
+                ? sql` or concat_ws(' ', ${orders.customer}->>'telefono', ${contacts.phone}) like ${`%${phone}%`}`
+                : sql``
+            })`
+          : undefined;
+      return tx
+        .select(selectOrder)
+        .from(orders)
+        .leftJoin(contacts, eq(contacts.id, orders.contactId))
+        .where(
+          and(
+            stages.length ? inArray(orders.stage, stages) : undefined,
+            search,
+            search ? undefined : byDay,
+            !search && !byDay && from ? gte(orders.createdAt, from) : undefined,
+            !search && !byDay && to ? lt(orders.createdAt, to) : undefined,
+          ),
+        )
+        .orderBy(desc(orders.createdAt))
+        .limit(search ? 200 : from || byDay ? ORDERS_RANGE_LIMIT : ORDERS_LIMIT);
+    });
+  });
 
   /** Cotiza el envío con los datos del formulario (antes de crear o de subir el pedido). */
   app.post("/api/orders/quote", { preHandler: anyMember }, async (req, reply) => {

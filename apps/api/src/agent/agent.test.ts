@@ -453,9 +453,9 @@ describe.skipIf(!hasDb)("agente de ventas (webhook → IA → WhatsApp)", () => 
       // Lead interesado que no vuelve a escribir: a las 48 h pasa a perdido («No responde»)…
       const [fc] = (await h.call(o.cookie, "GET", "/api/conversations")).json();
       await h.call(o.cookie, "PATCH", `/api/leads/${fc.id}`, { stage: "interesado" });
-      await runLeadHousekeeping(db, later(47 * 60));
+      await runLeadHousekeeping(db, later(47 * 60), [o.org.id]);
       expect((await h.call(o.cookie, "GET", "/api/leads")).json()[0].stage).toBe("interesado");
-      await runLeadHousekeeping(db, later(49 * 60));
+      await runLeadHousekeeping(db, later(49 * 60), [o.org.id]);
       expect((await h.call(o.cookie, "GET", "/api/leads")).json()[0]).toMatchObject({
         stage: "perdido",
         lostReason: "no_responde",
@@ -466,17 +466,20 @@ describe.skipIf(!hasDb)("agente de ventas (webhook → IA → WhatsApp)", () => 
       expect(back.stage === "interesado" || back.stage === "datos").toBe(true);
       expect(back.lostReason).toBeNull();
 
-      // Perdido: a las 48 h el lead se borra (la conversación); antes, no.
+      // Perdido: a las 48 h se borra la conversación (no se archiva); antes, no.
       await h.call(o.cookie, "PATCH", `/api/leads/${back.id}`, {
         stage: "perdido",
         lostReason: "precio",
       });
-      await runLeadHousekeeping(db, later(47 * 60));
+      await runLeadHousekeeping(db, later(47 * 60), [o.org.id]);
       expect((await h.call(o.cookie, "GET", "/api/leads")).json()).toHaveLength(1);
-      const r = await runLeadHousekeeping(db, later(49 * 60));
+      const r = await runLeadHousekeeping(db, later(49 * 60), [o.org.id]);
       expect(r.deleted).toBeGreaterThanOrEqual(1);
       expect((await h.call(o.cookie, "GET", "/api/leads")).json()).toHaveLength(0);
       expect((await h.call(o.cookie, "GET", "/api/conversations")).json()).toHaveLength(0);
+      expect(
+        (await h.call(o.cookie, "GET", "/api/conversations?filter=archivadas")).json(),
+      ).toHaveLength(0);
     } finally {
       await pg.end();
     }
