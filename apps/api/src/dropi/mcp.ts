@@ -678,11 +678,15 @@ export class DropiMcpClient implements DropiApi {
   /** Huella digital global de Dropi (compras del teléfono en todas las tiendas). */
   async fingerprint(phone: string): Promise<DropiFingerprint> {
     // La huella cambia poco: se guarda 6 h por teléfono (la ficha la pide al abrir cada chat).
-    const hit = fingerprintCache.get(`${this.key}|${phone}`);
+    // Por número nacional: «593991…», «0991…» y «991…» comparten la misma entrada.
+    const digits = phone.replace(/\D/g, "");
+    const dial = DROPI_COUNTRIES[this.country].dial;
+    const id = digits.startsWith(dial) ? digits.slice(dial.length) : digits.replace(/^0/, "");
+    const hit = fingerprintCache.get(`${this.key}|${id}`);
     if (hit && Date.now() - hit.at < 6 * 3600_000) return hit.fp;
     const fp = await this.lookupFingerprint(phone);
     if (fingerprintCache.size > 5000) fingerprintCache.clear();
-    fingerprintCache.set(`${this.key}|${phone}`, { at: Date.now(), fp });
+    fingerprintCache.set(`${this.key}|${id}`, { at: Date.now(), fp });
     return fp;
   }
 

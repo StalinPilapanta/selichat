@@ -144,7 +144,7 @@ export function saleMessage(o: OrderRow, ctx: { tienda: string; webUrl: string }
     `🔔 <b>NUEVA VENTA</b>${ctx.tienda ? ` · ${esc(ctx.tienda)}` : ""}`,
     "",
     `👤 <b>${esc(nombre)}</b>`,
-    c.telefono ? `📲 ${esc(c.telefono)}` : "",
+    c.telefono ? `📲 ${esc(localPhone(c.telefono))}` : "",
     `🛍️ ${esc(productos || "—")}`,
     `💵 <b>${total}</b> · ${cobro}`,
     `📍 ${esc([c.ciudad, c.provincia].filter(Boolean).join(", ") || "—")}`,
@@ -265,6 +265,12 @@ export async function notifyTenantSales(deps: TelegramDeps, tenantId: string, no
 }
 
 /** Pasada por las tiendas con el aviso activo. */
+/** Ecuador sin el 593 (pedidos guardados antes de normalizar el teléfono). */
+const localPhone = (t: string) => {
+  const d = t.replace(/\D/g, "");
+  return d.startsWith("593") && d.length === 12 ? d.slice(3) : t;
+};
+
 /** Hora local a partir de la cual sale el resumen diario de pedidos en agencia. */
 const AGENCY_SUMMARY_HOUR = 8;
 
@@ -280,7 +286,7 @@ export function agencyMessage(list: AgencyOrder[], ctx: { tienda: string; webUrl
     "",
     ...top.map(
       (o) =>
-        `${mark(o)} <b>${o.days ?? "?"} d</b> · ${esc(o.name)} · ${esc(o.phone)} · ${esc(o.agencyName)} · ${esc(PICKUP_STATUS[o.status])}`,
+        `${mark(o)} <b>${o.days ?? "?"} d</b> · ${esc(o.name)} · ${esc(localPhone(o.phone))} · ${esc(o.agencyName)} · ${esc(PICKUP_STATUS[o.status])}`,
     ),
   ];
   if (list.length > top.length) lines.push(`… y ${list.length - top.length} más.`);

@@ -37,6 +37,7 @@ import { noticeVars } from "../orders/notify.js";
 import {
   applyDropiWebhook,
   buyerHistory,
+  countryOf,
   createManualOrder,
   createOrderFromConversation,
   type DropiConfig,
@@ -859,10 +860,16 @@ export async function orderRoutes(
             error: "ya_en_dropi",
             message: "El pedido ya está en Dropi: cámbialo o cancélalo desde Dropi.",
           } as const;
+        // El teléfono se guarda nacional (sin 593 ni 0), igual que al crear el pedido.
+        const customer = p.customer ? { ...p.customer } : undefined;
+        if (customer?.telefono) {
+          const [st] = await tx.select({ country: tenantSettings.country }).from(tenantSettings);
+          customer.telefono = nationalPhone(customer.telefono, countryOf(st));
+        }
         await tx
           .update(orders)
           .set({
-            ...(p.customer ? { customer: { ...o.customer, ...p.customer } } : {}),
+            ...(customer ? { customer: { ...o.customer, ...customer } } : {}),
             ...(p.notes !== undefined ? { notes: p.notes } : {}),
             ...(p.rateType ? { rateType: p.rateType } : {}),
             ...(p.cancel ? { stage: "cancelado" } : {}),

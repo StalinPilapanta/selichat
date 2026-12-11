@@ -1040,6 +1040,8 @@ describe.skipIf(!hasDb)("pedidos y Dropi (IA confirma → Dropi → webhook)", (
     const order = list[0];
     expect(order).toMatchObject({ stage: "por_confirmar", total: "49.99", source: "ia" });
     expect(order.customer).toMatchObject({ nombre: "Ana", apellido: "Pérez", ciudad: "QUITO" });
+    // El WhatsApp llega con 593: el pedido guarda el número nacional, como Dropi.
+    expect(order.customer.telefono).toBe("991112233");
     const sent = dropiOrders.at(-1);
     expect(order.dropiOrderId).toBe(String(555 + dropiOrders.length));
     expect(sent).toMatchObject({

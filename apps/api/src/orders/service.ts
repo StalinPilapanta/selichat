@@ -654,7 +654,11 @@ export async function createOrderFromConversation(
     const total = built.total + shipping;
     const customer: OrderCustomer = {
       ...splitName(st.nombre ?? row.contact.name ?? row.contact.profileName ?? ""),
-      telefono: (st.telefono ?? "").replace(/\D/g, "") || row.contact.phone,
+      // Sin indicativo ni 0 (EC: 997294495), como lo guarda Dropi: el WhatsApp llega con 593.
+      telefono: nationalPhone(
+        (st.telefono ?? "").replace(/\D/g, "") || row.contact.phone,
+        countryOf(settings),
+      ),
       provincia: st.provincia ?? "",
       ciudad: st.ciudad ?? "",
       // Retiro en agencia: la dirección del pedido es la de la agencia (formato de guía).

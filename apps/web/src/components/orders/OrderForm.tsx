@@ -316,7 +316,8 @@ export function orderFormInitial(o: SavedOrder): OrderFormInitial {
     customer: {
       nombre: c.nombre ?? "",
       apellido: c.apellido ?? "",
-      telefono: c.telefono ?? "",
+      // Pedidos guardados con el WhatsApp tal cual (593…): sin el código de país.
+      telefono: (c.telefono ?? "").replace(/^\+?593(\d{9})$/, "$1"),
       provincia: c.provincia ?? "",
       ciudad: c.ciudad ?? "",
       direccion: c.direccion ?? "",
