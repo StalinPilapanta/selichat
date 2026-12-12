@@ -1,13 +1,46 @@
 "use client";
 /**
- * Integraciones → Telegram: aviso de cada venta nueva (IA, tienda web o asesor) a uno o
- * varios chats de Telegram, como el aviso de ventas del bot de Chatea Pro.
+ * Integraciones → Telegram: avisos a uno o varios chats de Telegram — cada venta nueva (IA,
+ * tienda web o asesor), cancelaciones, paso a humano, quejas, novedades de envío y el resumen
+ * del día. Cada aviso se puede apagar por separado.
  */
 import { CheckCircle2, Plus, Search, Send, Trash2, XCircle } from "lucide-react";
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import { ErrorText, PageHeader } from "@/components/ui";
 import { api, errorMessage } from "@/lib/api";
+
+const ALERTS = [
+  {
+    key: "ventas",
+    label: "Ventas nuevas",
+    hint: "Cada pedido de la IA, la tienda web o un asesor.",
+  },
+  {
+    key: "cancelaciones",
+    label: "El cliente quiere cancelar",
+    hint: "La IA se pausa y te pasa el chat para gestionar la cancelación.",
+  },
+  {
+    key: "humano",
+    label: "Chat pasado a un asesor",
+    hint: "El cliente pide una persona o la IA no sabe qué responder.",
+  },
+  { key: "quejas", label: "Quejas y reclamos", hint: "El cliente está molesto o hace un reclamo." },
+  {
+    key: "novedades",
+    label: "Novedades de envío (Dropi)",
+    hint: "Dirección no encontrada, cliente ausente, rechazo… para resolverla a tiempo.",
+  },
+  {
+    key: "resumen",
+    label: "Resumen del día (20:00)",
+    hint: "Ventas, leads nuevos, chats por atender y novedades abiertas.",
+  },
+] as const;
+type AlertKey = (typeof ALERTS)[number]["key"];
+type Alerts = Record<AlertKey, boolean>;
+const ALL_ON = Object.fromEntries(ALERTS.map((a) => [a.key, true])) as Alerts;
 
 type Info = {
   connected: boolean;
@@ -16,8 +49,10 @@ type Info = {
   botName: string | null;
   tokenHint: string | null;
   activatedAt: string | null;
+  alerts?: Partial<Alerts>;
   recent: {
     orderId: string;
+    tipo?: string;
     ok: boolean;
     message: string;
     createdAt: string;
@@ -37,6 +72,7 @@ export default function TelegramPage() {
   const [chatIds, setChatIds] = useState<string[]>([]);
   const [newChat, setNewChat] = useState("");
   const [enabled, setEnabled] = useState(true);
+  const [alerts, setAlerts] = useState<Alerts>(ALL_ON);
   const [found, setFound] = useState<Chat[] | null>(null);
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
@@ -48,6 +84,7 @@ export default function TelegramPage() {
       setInfo(i);
       setChatIds(i.chatIds);
       setEnabled(i.connected ? i.enabled : true);
+      setAlerts({ ...ALL_ON, ...i.alerts });
     } catch (e) {
       setError(errorMessage(e));
     }
@@ -112,6 +149,7 @@ export default function TelegramPage() {
           ...(token.trim() ? { botToken: token.trim() } : {}),
           chatIds: pending(),
           enabled,
+          alerts,
         },
       });
       setToken("");
@@ -119,7 +157,7 @@ export default function TelegramPage() {
       await load();
       setNote(
         r.enabled
-          ? `Guardado ✓ Cada venta nueva llegará por Telegram${r.botName ? ` desde @${r.botName}` : ""}.`
+          ? `Guardado ✓ Los avisos llegarán por Telegram${r.botName ? ` desde @${r.botName}` : ""}.`
           : "Guardado. Los avisos están apagados.",
       );
     });
@@ -148,8 +186,8 @@ export default function TelegramPage() {
       </div>
       <PageHeader
         icon={Send}
-        title="Telegram: aviso de ventas"
-        description="Cada venta nueva —cerrada por la IA, de tu tienda web o creada por un asesor— te llega al momento a Telegram con el cliente, el producto, el total y la ciudad."
+        title="Telegram: avisos de tu tienda"
+        description="Entérate al momento de cada venta, de los clientes que quieren cancelar o se quejan, de los chats que pasan a un asesor y de las novedades de envío, más un resumen del día."
         actions={
           <span
             className={`rounded-full px-2.5 py-1 text-xs font-medium ${
@@ -277,14 +315,34 @@ export default function TelegramPage() {
             )}
           </div>
 
-          <label className="flex items-center gap-2 text-sm">
+          <label className="flex items-center gap-2 text-sm font-medium">
             <input
               type="checkbox"
               checked={enabled}
               onChange={(e) => setEnabled(e.target.checked)}
             />
-            Avisar cada venta nueva
+            Avisos activos
           </label>
+          <fieldset className="space-y-2 pl-6" disabled={!enabled}>
+            <legend className="sr-only">Qué avisos recibir</legend>
+            {ALERTS.map((a) => (
+              <label
+                key={a.key}
+                className={`flex items-start gap-2 text-sm ${enabled ? "" : "opacity-50"}`}
+              >
+                <input
+                  type="checkbox"
+                  className="mt-0.5"
+                  checked={alerts[a.key]}
+                  onChange={(e) => setAlerts((v) => ({ ...v, [a.key]: e.target.checked }))}
+                />
+                <span>
+                  {a.label}
+                  <span className="block text-xs text-zinc-500">{a.hint}</span>
+                </span>
+              </label>
+            ))}
+          </fieldset>
           {info.activatedAt && info.enabled && (
             <p className="text-xs text-zinc-500">
               Activo desde {when(info.activatedAt)}: las ventas anteriores no se avisan.
@@ -338,7 +396,8 @@ export default function TelegramPage() {
                       {r.customer || "Pedido"}
                     </Link>{" "}
                     <span className="text-zinc-500">
-                      · {Number(r.total).toFixed(2)} {r.currency} · {when(r.createdAt)}
+                      {r.tipo === "novedad" ? " · Novedad" : ""} · {Number(r.total).toFixed(2)}{" "}
+                      {r.currency} · {when(r.createdAt)}
                     </span>
                     {!r.ok && <p className="text-xs text-red-600">{r.message}</p>}
                   </div>

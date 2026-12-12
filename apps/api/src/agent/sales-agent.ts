@@ -49,6 +49,7 @@ import {
 } from "../whatsapp/service.js";
 import {
   CONFIRMED_LABEL,
+  type HandoffMotivo,
   loadAgentPrompt,
   renderFunnelText,
   runAgentTurn,
@@ -84,6 +85,13 @@ export interface AgentDeps {
   log?: { warn: (o: object, m: string) => void; error: (o: object, m: string) => void };
   /** Pausa con «escribiendo…» entre burbujas (ms por carácter, con tope); 0 en pruebas. */
   typingPaceMs?: number;
+  /** La IA pasó la conversación a un humano (aviso por Telegram). */
+  onHandoff?: (e: {
+    tenantId: string;
+    conversationId: string;
+    reason: string;
+    motivo: HandoffMotivo;
+  }) => Promise<unknown>;
 }
 
 /** Meta muestra «escribiendo…» hasta 25 s: se renueva mientras la IA piensa. */
@@ -338,7 +346,7 @@ async function salesTurn(
                   }),
               }
             : {}),
-          handoff: (reason) => handoff(deps, tenantId, conversationId, reason),
+          handoff: (reason, motivo) => handoff(deps, tenantId, conversationId, reason, motivo),
           ...(dropi
             ? {
                 checkCity: (ciudad: string, provincia?: string) =>
@@ -575,7 +583,13 @@ async function onConfirmed(
   }
 }
 
-async function handoff(deps: AgentDeps, tenantId: string, conversationId: string, reason: string) {
+async function handoff(
+  deps: AgentDeps,
+  tenantId: string,
+  conversationId: string,
+  reason: string,
+  motivo: HandoffMotivo = "otro",
+) {
   await withTenant(deps.db, tenantId, (tx) =>
     tx
       .update(conversations)
@@ -588,6 +602,16 @@ async function handoff(deps: AgentDeps, tenantId: string, conversationId: string
   );
   deps.bus.publish(tenantId, { type: "conversation", conversationId });
   deps.bus.publish(tenantId, { type: "handoff", conversationId, reason: reason.slice(0, 140) });
+  // Aviso por Telegram (cancelación, queja o paso a humano): no frena la respuesta de la IA.
+  if (deps.onHandoff)
+    Promise.resolve()
+      .then(() => deps.onHandoff?.({ tenantId, conversationId, reason, motivo }))
+      .catch((err) =>
+        deps.log?.error(
+          { conversationId, err: (err as Error).message },
+          "falló el aviso de Telegram",
+        ),
+      );
 }
 
 async function recordRun(

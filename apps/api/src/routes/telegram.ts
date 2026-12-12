@@ -1,5 +1,6 @@
 /**
- * Integraciones → Telegram: aviso de cada venta nueva a uno o varios chats de Telegram.
+ * Integraciones → Telegram: avisos a uno o varios chats de Telegram (ventas, cancelaciones,
+ * paso a humano, quejas, novedades de envío y resumen diario; cada uno se puede apagar).
  * El token del bot se guarda cifrado y nunca vuelve al panel (solo enmascarado).
  */
 import { type Database, schema, withTenant } from "@chatea/db";
@@ -10,6 +11,7 @@ import { z } from "zod";
 import type { Auth } from "../auth.js";
 import { requireTenant } from "../plugins/tenant.js";
 import {
+  ALERT_KINDS,
   KIND,
   loadTelegram,
   sendToChats,
@@ -32,6 +34,10 @@ const body = z.object({
   botToken: z.string().trim().max(100).optional(),
   chatIds: z.array(chatId).max(10),
   enabled: z.boolean(),
+  /** Avisos uno por uno (lo que no venga se mantiene como estaba). */
+  alerts: z
+    .object(Object.fromEntries(ALERT_KINDS.map((k) => [k, z.boolean().optional()])))
+    .optional(),
 });
 const testBody = z.object({
   botToken: z.string().trim().max(100).optional(),
@@ -72,8 +78,10 @@ export async function telegramRoutes(
       botName: cfg?.botName ?? null,
       tokenHint: cfg?.botToken ? maskSecret(cfg.botToken) : null,
       activatedAt: cfg?.activatedAt ?? null,
+      alerts: cfg?.alerts ?? Object.fromEntries(ALERT_KINDS.map((k) => [k, true])),
       recent: recent.map((r) => ({
         orderId: r.orderId,
+        tipo: (r.payload as { tipo?: string } | null)?.tipo ?? "venta",
         ok: (r.payload as { enviado?: boolean } | null)?.enviado === true,
         message: r.message,
         createdAt: r.createdAt,
@@ -131,6 +139,11 @@ export async function telegramRoutes(
           : new Date().toISOString()
         : null,
       botName,
+      agencyDay: prev?.agencyDay,
+      summaryDay: prev?.summaryDay,
+      alerts: Object.fromEntries(
+        ALERT_KINDS.map((k) => [k, parsed.data.alerts?.[k] ?? prev?.alerts[k] ?? true]),
+      ) as TelegramConfig["alerts"],
     };
     const configEnc = writeTelegram(cfg, encryptionKey);
     await withTenant(db, tenantId, async (tx) => {
@@ -167,7 +180,9 @@ export async function telegramRoutes(
     try {
       const r = await sendToChats(
         { botToken, chatIds },
-        `✅ <b>Selichat conectado</b>${tienda ? ` · ${tienda}` : ""}\nAquí te avisaremos cada venta nueva.`,
+        `✅ <b>Selichat conectado</b>${tienda ? ` · ${tienda}` : ""}\n` +
+          "Aquí te avisaremos las ventas, cancelaciones, chats que pasan a un asesor, quejas, " +
+          "novedades de envío y el resumen del día.",
         opts.fetchImpl,
       );
       return { ok: true, sent: r.ok, errors: r.errors };

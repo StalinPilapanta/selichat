@@ -31,7 +31,28 @@ export interface TelegramConfig {
   botName?: string;
   /** Último día (AAAA-MM-DD local) en que se envió el resumen de pedidos en agencia. */
   agencyDay?: string;
+  /** Último día (AAAA-MM-DD local) en que se envió el resumen diario de ventas y leads. */
+  summaryDay?: string;
+  /** Qué avisos se mandan (los que faltan van activos). */
+  alerts: TelegramAlerts;
 }
+
+/** Avisos que se pueden prender o apagar uno por uno en el panel. */
+export const ALERT_KINDS = [
+  "ventas",
+  "cancelaciones",
+  "humano",
+  "quejas",
+  "novedades",
+  "resumen",
+] as const;
+export type AlertKind = (typeof ALERT_KINDS)[number];
+export type TelegramAlerts = Record<AlertKind, boolean>;
+
+const readAlerts = (raw: unknown): TelegramAlerts => {
+  const r = (raw && typeof raw === "object" ? raw : {}) as Partial<Record<AlertKind, unknown>>;
+  return Object.fromEntries(ALERT_KINDS.map((k) => [k, r[k] !== false])) as TelegramAlerts;
+};
 
 export interface TelegramDeps {
   db: Database;
@@ -65,6 +86,8 @@ export const readTelegram = (enc: string, key: string): TelegramConfig => {
     activatedAt: raw.activatedAt ?? null,
     botName: raw.botName,
     agencyDay: raw.agencyDay,
+    summaryDay: raw.summaryDay,
+    alerts: readAlerts(raw.alerts),
   };
 };
 export const writeTelegram = (cfg: TelegramConfig, key: string) =>
@@ -107,7 +130,7 @@ export async function telegramCall<T = unknown>(
   return data.result as T;
 }
 
-const esc = (s: unknown) =>
+export const esc = (s: unknown) =>
   String(s ?? "")
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
@@ -208,8 +231,9 @@ export async function storeName(db: Database, tenantId: string) {
 /** Avisa las ventas nuevas de una tienda. */
 export async function notifyTenantSales(deps: TelegramDeps, tenantId: string, now = new Date()) {
   const cfg = await loadTelegram(deps, tenantId).catch(() => null);
-  if (!cfg?.enabled || !cfg.botToken || !cfg.chatIds.length || !cfg.activatedAt)
+  if (!cfg?.enabled || !cfg.alerts.ventas || !cfg.botToken || !cfg.chatIds.length)
     return { sent: 0, failed: 0 };
+  if (!cfg.activatedAt) return { sent: 0, failed: 0 };
   const since = new Date(Math.max(Date.parse(cfg.activatedAt), now.getTime() - MAX_AGE_MS));
   const rows = await withTenant(deps.db, tenantId, (tx) =>
     tx
@@ -219,10 +243,13 @@ export async function notifyTenantSales(deps: TelegramDeps, tenantId: string, no
         and(
           gte(orders.createdAt, since),
           ne(orders.stage, "cancelado"),
+          // Solo cuentan los avisos de venta (los de novedad llevan payload.tipo).
           sql`not exists (select 1 from ${orderEvents} e where e.order_id = ${orders.id}
-                and e.source = 'telegram' and e.payload->>'enviado' = 'true')`,
+                and e.source = 'telegram' and coalesce(e.payload->>'tipo', 'venta') = 'venta'
+                and e.payload->>'enviado' = 'true')`,
           sql`(select count(*) from ${orderEvents} e where e.order_id = ${orders.id}
-                and e.source = 'telegram') < ${MAX_ATTEMPTS}`,
+                and e.source = 'telegram'
+                and coalesce(e.payload->>'tipo', 'venta') = 'venta') < ${MAX_ATTEMPTS}`,
         ),
       )
       .orderBy(desc(orders.createdAt))
@@ -264,12 +291,32 @@ export async function notifyTenantSales(deps: TelegramDeps, tenantId: string, no
   return { sent, failed };
 }
 
-/** Pasada por las tiendas con el aviso activo. */
 /** Ecuador sin el 593 (pedidos guardados antes de normalizar el teléfono). */
-const localPhone = (t: string) => {
+export const localPhone = (t: string) => {
   const d = t.replace(/\D/g, "");
   return d.startsWith("593") && d.length === 12 ? d.slice(3) : t;
 };
+
+export async function tenantTimezone(db: Database, tenantId: string) {
+  const [st] = await withTenant(db, tenantId, (tx) =>
+    tx.select({ timezone: tenantSettings.timezone }).from(tenantSettings).limit(1),
+  );
+  return st?.timezone ?? "America/Guayaquil";
+}
+
+/** Día (AAAA-MM-DD) y hora (0-23) en la zona horaria de la tienda. */
+export function localClock(timeZone: string, now: Date) {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    hourCycle: "h23",
+  }).formatToParts(now);
+  const get = (t: string) => parts.find((x) => x.type === t)?.value ?? "";
+  return { day: `${get("year")}-${get("month")}-${get("day")}`, hour: Number(get("hour")) };
+}
 
 /** Hora local a partir de la cual sale el resumen diario de pedidos en agencia. */
 const AGENCY_SUMMARY_HOUR = 8;
@@ -304,21 +351,8 @@ export function agencyMessage(list: AgencyOrder[], ctx: { tienda: string; webUrl
 export async function notifyAgencySummary(deps: TelegramDeps, tenantId: string, now = new Date()) {
   const cfg = await loadTelegram(deps, tenantId);
   if (!cfg?.enabled || !cfg.botToken || !cfg.chatIds.length) return false;
-  const [st] = await withTenant(deps.db, tenantId, (tx) =>
-    tx.select({ timezone: tenantSettings.timezone }).from(tenantSettings).limit(1),
-  );
-  const timeZone = st?.timezone ?? "America/Guayaquil";
-  const parts = new Intl.DateTimeFormat("en-CA", {
-    timeZone,
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    hourCycle: "h23",
-  }).formatToParts(now);
-  const get = (t: string) => parts.find((x) => x.type === t)?.value ?? "";
-  const day = `${get("year")}-${get("month")}-${get("day")}`;
-  if (Number(get("hour")) < AGENCY_SUMMARY_HOUR || cfg.agencyDay === day) return false;
+  const { day, hour } = localClock(await tenantTimezone(deps.db, tenantId), now);
+  if (hour < AGENCY_SUMMARY_HOUR || cfg.agencyDay === day) return false;
 
   const list = await withTenant(deps.db, tenantId, (tx) => listAgencyOrders(tx, now.getTime()));
   let sent = false;
@@ -327,24 +361,22 @@ export async function notifyAgencySummary(deps: TelegramDeps, tenantId: string, 
     await sendToChats(cfg, agencyMessage(list, { tienda, webUrl: deps.webUrl }), deps.fetchImpl);
     sent = true;
   }
-  await withTenant(deps.db, tenantId, (tx) =>
-    tx
-      .update(integrations)
-      .set({ configEnc: writeTelegram({ ...cfg, agencyDay: day }, deps.encryptionKey) })
-      .where(eq(integrations.kind, KIND)),
-  );
+  await patchTelegram(deps, tenantId, { agencyDay: day });
   return sent;
 }
 
-export async function runTelegramSales(deps: TelegramDeps, now = new Date()) {
-  const tenants = await deps.db.select({ id: telegramTenants.tenantId }).from(telegramTenants);
-  let sent = 0;
-  let failed = 0;
-  for (const { id } of tenants) {
-    const r = await notifyTenantSales(deps, id, now).catch(() => ({ sent: 0, failed: 1 }));
-    await notifyAgencySummary(deps, id, now).catch(() => false);
-    sent += r.sent;
-    failed += r.failed;
-  }
-  return { sent, failed };
+/** Guarda cambios en la configuración releyéndola (no pisa lo que cambió en el panel). */
+export async function patchTelegram(
+  deps: Pick<TelegramDeps, "db" | "encryptionKey">,
+  tenantId: string,
+  patch: Partial<TelegramConfig>,
+) {
+  const cfg = await loadTelegram(deps, tenantId);
+  if (!cfg) return;
+  await withTenant(deps.db, tenantId, (tx) =>
+    tx
+      .update(integrations)
+      .set({ configEnc: writeTelegram({ ...cfg, ...patch }, deps.encryptionKey) })
+      .where(eq(integrations.kind, KIND)),
+  );
 }
