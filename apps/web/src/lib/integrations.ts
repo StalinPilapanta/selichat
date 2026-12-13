@@ -57,7 +57,8 @@ export const INTEGRATIONS: IntegrationInfo[] = [
     key: "telegram",
     icon: Send,
     name: "Telegram",
-    description: "Te avisa por Telegram cada venta nueva: cliente, producto, total y ciudad.",
+    description:
+      "Avisos por Telegram: ventas, cancelaciones, chats para un asesor, quejas, novedades de envío y resumen diario.",
     href: "/panel/integraciones/telegram",
   },
   {

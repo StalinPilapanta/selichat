@@ -41,7 +41,7 @@ import { whatsappRoutes } from "./routes/whatsapp.js";
 import { whatsappQrRoutes } from "./routes/whatsapp-qr.js";
 import { runLeadHousekeeping } from "./services/leads.js";
 import { runCatalogSnapshots } from "./spy/service.js";
-import { runTelegramSales } from "./telegram/sales.js";
+import { notifyHandoff, runTelegramSales } from "./telegram/alerts.js";
 
 export interface AppDeps extends ImportDeps {
   resolveModel?: ModelResolver;
@@ -167,6 +167,17 @@ export async function buildApp(env: Env, deps: AppDeps = {}) {
           geocoder,
           log: app.log,
           typingPaceMs: env.NODE_ENV === "test" ? 0 : 25,
+          // Cancelación, queja o paso a humano → aviso por Telegram (si la tienda lo activó).
+          onHandoff: (e) =>
+            notifyHandoff(
+              {
+                db,
+                encryptionKey: env.ENCRYPTION_KEY,
+                webUrl: env.WEB_URL,
+                fetchImpl: deps.telegramFetch,
+              },
+              e,
+            ),
         },
         tenantId,
         conversationId,
@@ -239,7 +250,7 @@ export async function buildApp(env: Env, deps: AppDeps = {}) {
   spyTimer?.unref();
   const spyFirst = env.NODE_ENV !== "test" ? setTimeout(snapshotNow, 60_000) : null;
   spyFirst?.unref();
-  // Avisos de venta por Telegram (Integraciones → Telegram): cada 20 s, una pasada a la vez.
+  // Avisos por Telegram (ventas, novedades y resúmenes): cada 20 s, una pasada a la vez.
   const telegramDeps = {
     db,
     encryptionKey: env.ENCRYPTION_KEY,

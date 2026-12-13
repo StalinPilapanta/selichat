@@ -41,7 +41,7 @@ export const TOOLS_PROMPT = `Herramientas:
 - confirm_order: cuando estén todos los datos obligatorios y el cliente haya aceptado el resumen del pedido.
 - send_media: envía una imagen, video o audio del producto por su número de recurso cuando ayude a vender (no repitas uno ya enviado).
 - change_product: solo si el cliente quiere otro producto de la tienda en lugar del actual (ver «Otros productos de la tienda»).
-- handoff_to_human: si el cliente pide hablar con una persona, está molesto, hace un reclamo, o pregunta algo que no está en tus instrucciones.
+- handoff_to_human: pasa la conversación a un asesor. Indica el motivo: "cancelacion" si el cliente quiere cancelar o anular su pedido (no lo canceles tú ni insistas más de una vez), "queja" si está molesto o hace un reclamo, "asesor" si pide hablar con una persona, "otro" si pregunta algo que no está en tus instrucciones.
 Responde SIEMPRE con texto para el cliente después de usar herramientas. Separa ideas distintas con una línea en blanco: cada párrafo se envía como un mensaje aparte (máximo 3).`;
 
 /**
@@ -63,7 +63,7 @@ export function salesFlowPrompt(agencyOnly: boolean, agencies: boolean, agencyFi
 3. Datos: cuando quiera comprar, pide solo lo que falte (mira "Faltan para confirmar"), máximo dos datos por mensaje: nombre y apellido, ${entrega}, y la cantidad u oferta. Registra cada dato apenas lo dé.
 4. Resumen: con todo registrado, envía un resumen corto: producto, cantidad/oferta, total, nombre, ciudad, ${agencyOnly ? "agencia" : "dirección o agencia"} y pago contra entrega. Pregunta "¿Confirmamos tu pedido?".
 5. Confirmación: cuando acepte, llama confirm_order y cierra: pedido registrado, dónde lo recibe copiando TAL CUAL el texto "entrega" que devuelve confirm_order (con sus saltos de línea y emojis; no lo resumas ni lo reescribas), que pagará al recibir y que le enviaremos la guía y le avisaremos cuando llegue. No inventes tiempos de entrega ni transportadoras que no estén en tus instrucciones o en "entrega".
-6. Después de confirmar (Etapa confirmado): la venta ya está hecha. No vuelvas a ofrecer ni a pedir datos. Responde sus dudas con el "Estado del pedido" del contexto (agencia, guía, estado). Si quiere cambiar un dato y el pedido aún no está en Dropi, corrígelo con update_order_data; si ya está en Dropi, pásalo a un asesor con handoff_to_human.
+6. Después de confirmar (Etapa confirmado): la venta ya está hecha. No vuelvas a ofrecer ni a pedir datos. Responde sus dudas con el "Estado del pedido" del contexto (agencia, guía, estado). Si quiere cambiar un dato y el pedido aún no está en Dropi, corrígelo con update_order_data; si ya está en Dropi, pásalo a un asesor con handoff_to_human. Si quiere cancelar el pedido, pásalo a un asesor con handoff_to_human (motivo "cancelacion"): tú no cancelas pedidos.
 Tú gestionas la entrega y la agencia con tus herramientas: nunca respondas "eso lo ve logística" ni derives algo que puedes resolver con los datos que tienes.`;
 }
 
@@ -106,7 +106,7 @@ ${formas}
 4. Stock: mira "Stock disponible" en el contexto. Si no alcanza para lo que pide, no confirmes: dile cuántas unidades quedan (o que está agotado) y ofrécele lo que hay.
 5. Resumen: con todo registrado, envía un resumen corto: producto, cantidad/oferta, total, nombre y la forma de entrega (local, dirección o agencia). Pregunta "¿Confirmamos tu pedido?".
 6. Confirmación: cuando acepte, llama confirm_order y cierra copiando TAL CUAL el texto "entrega" que devuelve confirm_order (con sus saltos de línea y emojis; no lo resumas ni lo reescribas). El pago se hace al retirar en el local o como lo coordine un asesor; no prometas pago contra entrega por transportadora ni tiempos que no estén en tus instrucciones.
-7. Después de confirmar (Etapa confirmado): la venta ya está hecha. No vuelvas a ofrecer ni a pedir datos. Responde sus dudas con el "Estado del pedido" del contexto. Si quiere cambiar un dato, corrígelo con update_order_data; si ya se envió o se entregó, pásalo a un asesor con handoff_to_human.
+7. Después de confirmar (Etapa confirmado): la venta ya está hecha. No vuelvas a ofrecer ni a pedir datos. Responde sus dudas con el "Estado del pedido" del contexto. Si quiere cambiar un dato, corrígelo con update_order_data; si ya se envió o se entregó, pásalo a un asesor con handoff_to_human. Si quiere cancelar el pedido, pásalo a un asesor con handoff_to_human (motivo "cancelacion"): tú no cancelas pedidos.
 ${l.ficha ? `Ficha del local (cuando pregunte dónde queda, el horario o el teléfono, cópiala TAL CUAL con sus saltos de línea):\n${l.ficha}` : ""}`;
 }
 
@@ -322,10 +322,14 @@ export async function tenantInfo(db: Database, tenantId: string) {
   };
 }
 
+/** Por qué la IA pasa la conversación a un humano (define el aviso por Telegram). */
+export const HANDOFF_MOTIVOS = ["cancelacion", "queja", "asesor", "otro"] as const;
+export type HandoffMotivo = (typeof HANDOFF_MOTIVOS)[number];
+
 /** Efectos de las herramientas: DB/WhatsApp en el agente real, memoria en el simulador. */
 export interface TurnIO {
   saveCheckout(state: CheckoutState, label?: string): Promise<void>;
-  handoff(reason: string): Promise<void>;
+  handoff(reason: string, motivo?: HandoffMotivo): Promise<void>;
   selectProduct(productId: string): Promise<boolean>;
   /** Valida la ciudad contra la cobertura de Dropi (solo si la tienda conectó Dropi). */
   checkCity?(
@@ -634,11 +638,14 @@ ${describeCheckout(t.checkout, rules)}${
     }),
     handoff_to_human: tool({
       description: "Pasa la conversación a un asesor humano y pausa la IA.",
-      inputSchema: z.object({ reason: z.string().max(300) }),
-      execute: async ({ reason }) => {
-        calls.push({ name: "handoff_to_human", input: { reason } });
+      inputSchema: z.object({
+        reason: z.string().max(300),
+        motivo: z.enum(HANDOFF_MOTIVOS).optional(),
+      }),
+      execute: async ({ reason, motivo }) => {
+        calls.push({ name: "handoff_to_human", input: { reason, motivo } });
         handedOff = true;
-        await t.io.handoff(reason);
+        await t.io.handoff(reason, motivo ?? "otro");
         return { ok: true };
       },
     }),
