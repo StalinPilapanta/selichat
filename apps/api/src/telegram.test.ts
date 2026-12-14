@@ -1,6 +1,15 @@
+import { createDb, schema, withTenant } from "@chatea/db";
+import { eq } from "drizzle-orm";
 import type { FastifyInstance } from "fastify";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { cancelMessage, dailySummaryMessage, handoffMessage } from "./telegram/alerts.js";
+import { directorio } from "./carriers/agencias-geo.js";
+import { agencyWhatsapp } from "./carriers/agency-info.js";
+import {
+  cancelMessage,
+  dailySummaryMessage,
+  handoffMessage,
+  pickupMessage,
+} from "./telegram/alerts.js";
 import { client, hasDb, testApp } from "./test-helpers.js";
 
 /** Telegram simulado: guarda lo enviado; token «bad» no es válido; chat «403» bloqueó al bot. */
@@ -167,6 +176,81 @@ describe.skipIf(!hasDb)("avisos de venta por Telegram", () => {
     await pass?.();
     expect(tg.sent.length).toBe(n);
   });
+
+  it("«ya retiró» marcado por un asesor avisa al momento, una sola vez", async () => {
+    const { db, client: pg } = createDb(process.env.DATABASE_URL ?? "", { max: 1 });
+    try {
+      const o = await h.owner("retiro-tg");
+      const product = await h.call(o.cookie, "POST", "/api/products", {
+        name: "Mega Red",
+        price: "27.99",
+        currency: "USD",
+      });
+      const created = await h.call(o.cookie, "POST", "/api/orders", {
+        customer: {
+          nombre: "Ana",
+          apellido: "Pérez",
+          telefono: "0991112233",
+          ciudad: "QUITO",
+          direccion: "Av. Amazonas 123",
+        },
+        items: [{ productId: product.json().id, quantity: 1 }],
+        rateType: "CON RECAUDO",
+      });
+      const id = created.json().order.id as string;
+      // Telegram se activa después de la venta: esa venta no se avisa.
+      await new Promise((r) => setTimeout(r, 20));
+      await h.call(o.cookie, "PUT", "/api/integrations/telegram", {
+        botToken: "123:ok",
+        chatIds: ["555111"],
+        enabled: true,
+        alerts: { resumen: false },
+      });
+      // Una agencia del directorio con celular.
+      const ag = directorio().find((a) => agencyWhatsapp(a.telefono));
+      if (!ag) throw new Error("sin agencia con celular");
+      await withTenant(db, o.org.id, async (tx) => {
+        const [row] = await tx.select().from(schema.orders).where(eq(schema.orders.id, id));
+        await tx
+          .update(schema.orders)
+          .set({
+            stage: "en_oficina",
+            trackingCode: "1234567890",
+            customer: {
+              ...row?.customer,
+              agencia: `${ag.nombre}---${ag.sector}---${ag.direccion}`,
+            },
+          })
+          .where(eq(schema.orders.id, id));
+        await tx.insert(schema.orderEvents).values({
+          orderId: id,
+          source: "dropi",
+          stage: "en_oficina",
+          createdAt: new Date(Date.now() - 2 * 86400_000),
+        });
+      });
+      const before = tg.sent.length;
+      const put = () => h.call(o.cookie, "PUT", `/api/orders/${id}/pickup`, { status: "retirado" });
+      expect((await put()).statusCode).toBe(200);
+      await new Promise((r) => setTimeout(r, 100));
+      const sent = tg.sent.slice(before);
+      expect(sent).toHaveLength(1);
+      expect(sent[0]?.text).toContain("YA RETIRÓ");
+      expect(sent[0]?.text).toContain("Lo marcó un asesor");
+      expect(sent[0]?.text).toContain(`https://wa.me/${agencyWhatsapp(ag.telefono)}?text=`);
+      // Volver a marcarlo no repite el aviso.
+      await put();
+      await new Promise((r) => setTimeout(r, 100));
+      expect(tg.sent.length).toBe(before + 1);
+      // Se apaga para que esta tienda no se cuele en los avisos de otras pruebas.
+      await h.call(o.cookie, "PUT", "/api/integrations/telegram", {
+        chatIds: ["555111"],
+        enabled: false,
+      });
+    } finally {
+      await pg.end();
+    }
+  });
 });
 
 describe("avisos de gestión por Telegram (textos)", () => {
@@ -199,6 +283,62 @@ describe("avisos de gestión por Telegram (textos)", () => {
     const h = handoffMessage({ ...base, motivo: "asesor", reason: "", pedido: null });
     expect(h).toContain("PIDE HABLAR CON UN ASESOR");
     expect(h).not.toContain("Ver pedido");
+  });
+
+  it("solo los celulares de la agencia tienen enlace de WhatsApp", () => {
+    expect(agencyWhatsapp("0998995647")).toBe("593998995647");
+    expect(agencyWhatsapp("09-92182721")).toBe("593992182721");
+    expect(agencyWhatsapp("+593 99 899 5647")).toBe("593998995647");
+    expect(agencyWhatsapp("03-3732000 EXT 3300")).toBeNull();
+    expect(agencyWhatsapp("03-2423040")).toBeNull();
+    expect(agencyWhatsapp("")).toBeNull();
+  });
+
+  it("«ya retiró» trae la guía, el cobro y el mensaje listo para la agencia", () => {
+    const order = {
+      id: "ped-7",
+      conversationId: "conv-7",
+      customer: { nombre: "Ana", apellido: "Pérez", telefono: "0991112233" },
+      items: [{ quantity: 1, name: "Mega Red", variant: null }],
+      total: "27.99",
+      rateType: "CON RECAUDO",
+      trackingCode: "1234567890",
+      carrier: "SERVIENTREGA",
+    } as unknown as Parameters<typeof pickupMessage>[0];
+    const base = {
+      tienda: "Mi Tienda",
+      webUrl: "https://selichat.test",
+      source: "ia" as const,
+      fecha: "14/12",
+    };
+    const t = pickupMessage(order, {
+      ...base,
+      kind: "retirado",
+      agencia: { nombre: "Servientrega Ambato Centro", whatsapp: "593998995647" },
+    });
+    expect(t).toContain("YA RETIRÓ · FALTA QUE SERVIENTREGA LO ACTUALICE</b> · Mi Tienda");
+    expect(t).toContain("<b>Ana Pérez</b>");
+    expect(t).toContain("Guía 1234567890");
+    expect(t).toContain("contra entrega");
+    expect(t).toContain("Servientrega Ambato Centro");
+    expect(t).toContain("Lo dijo el cliente en el chat");
+    expect(t).toContain('href="https://selichat.test/panel/inbox?c=conv-7"');
+    expect(t).toContain("https://wa.me/593998995647?text=");
+    expect(decodeURIComponent(t)).toContain(
+      "el cliente Ana Pérez retiró el paquete con guía N° 1234567890 el 14/12",
+    );
+    // Agencia sin celular: sin enlace y lo avisa.
+    const fijo = pickupMessage(order, {
+      ...base,
+      kind: "retirado",
+      agencia: { nombre: "Servientrega Tena", whatsapp: null },
+    });
+    expect(fijo).not.toContain("wa.me");
+    expect(fijo).toContain("no tiene WhatsApp registrado");
+    // La foto del comprobante llega como otro aviso.
+    const foto = pickupMessage(order, { ...base, kind: "foto", agencia: null });
+    expect(foto).toContain("COMPROBANTE DE RETIRO");
+    expect(foto).toContain("envió la foto de su retiro");
   });
 
   it("el pedido cancelado dice quién lo canceló y enlaza la conversación", () => {

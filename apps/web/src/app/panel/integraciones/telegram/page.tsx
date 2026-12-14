@@ -33,6 +33,11 @@ const ALERTS = [
   },
   { key: "quejas", label: "Quejas y reclamos", hint: "El cliente está molesto o hace un reclamo." },
   {
+    key: "retiros",
+    label: "Ya retiró, falta Servientrega",
+    hint: "El cliente dice que retiró en la agencia (o manda el comprobante) pero Servientrega aún no lo registra. Trae el enlace para escribirle a la agencia.",
+  },
+  {
     key: "novedades",
     label: "Novedades de envío (Dropi)",
     hint: "Dirección no encontrada, cliente ausente, rechazo… para resolverla a tiempo.",

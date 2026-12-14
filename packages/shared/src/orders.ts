@@ -478,11 +478,30 @@ export const PICKUP_STATUS = {
   avisado: "Avisado, sin respuesta",
   confirmo: "Confirmó que retira",
   no_contesta: "No contesta",
+  retirado: "Ya retiró · falta Servientrega",
   no_quiere: "Ya no lo quiere",
 } as const;
 export type PickupStatus = keyof typeof PICKUP_STATUS;
-/** Los que anota una persona. */
-export const PICKUP_MANUAL: PickupStatus[] = ["confirmo", "no_contesta", "no_quiere"];
+/** Los que anota una persona (la IA también marca «retirado» cuando el cliente lo dice). */
+export const PICKUP_MANUAL: PickupStatus[] = ["confirmo", "no_contesta", "retirado", "no_quiere"];
+/**
+ * Con estos el recordatorio diario de retiro deja de salir: el cliente ya lo retiró (falta que
+ * Servientrega lo registre) o ya no lo quiere.
+ */
+export const PICKUP_STOPS_REMINDER: PickupStatus[] = ["retirado", "no_quiere"];
+
+/**
+ * ¿La gestión anotada es de esta estadía en la agencia? (una anterior a la llegada no cuenta:
+ * el pedido pudo volver a la agencia).
+ */
+export function pickupForStay<T extends { at: string }>(
+  pickup: T | null | undefined,
+  arrivedAt: Date | string | null | undefined,
+): T | null {
+  if (!pickup) return null;
+  if (!arrivedAt) return pickup;
+  return new Date(pickup.at).getTime() >= new Date(arrivedAt).getTime() - 60_000 ? pickup : null;
+}
 
 /** Días completos desde que llegó a la agencia y cuántos quedan antes de la devolución. */
 export function agencyDays(arrivedAt: Date | string | null | undefined, now = Date.now()) {

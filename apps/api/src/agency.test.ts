@@ -5,6 +5,7 @@ import type { FastifyInstance } from "fastify";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { AgencyOrder } from "./orders/agency.js";
 import { agencySummary } from "./orders/agency.js";
+import { pickupStopsReminder } from "./orders/notify.js";
 import { agencyMessage } from "./telegram/sales.js";
 import { client, hasDb, testApp } from "./test-helpers.js";
 
@@ -30,6 +31,8 @@ const row = (over: Partial<AgencyOrder>): AgencyOrder => ({
   status: "sin_contactar",
   note: "",
   promisedFor: null,
+  photoMessageId: null,
+  agencyWhatsapp: null,
   notices: 0,
   lastNoticeAt: null,
   reply: null,
@@ -53,12 +56,15 @@ describe("pedidos en agencia: reglas", () => {
       row({ id: "c", days: 1, left: 6, cashOnDelivery: false, total: "40.00" }),
       // Ya no lo quiere: no cuenta como riesgo ni como valor por cobrar.
       row({ id: "d", days: 6, left: 1, status: "no_quiere", total: "99.00" }),
+      // Ya retiró (falta Servientrega): no es riesgo, pero su cobro sigue pendiente.
+      row({ id: "e", days: 6, left: 1, status: "retirado", total: "50.00" }),
     ];
     expect(agencySummary(list)).toEqual({
-      total: 4,
+      total: 5,
       atRisk: 1,
       uncontacted: 1,
-      toCollect: "65.99",
+      pickedUp: 1,
+      toCollect: "115.99",
       returnDays: 7,
     });
     const msg = agencyMessage(list, { tienda: "Mi <Tienda>", webUrl: "https://s.test" });
@@ -165,6 +171,40 @@ describe.skipIf(!hasDb)("pedidos en agencia: vista y gestión", () => {
     expect(bad.statusCode).toBe(400);
     await h.call(o.cookie, "PUT", `/api/orders/${viejo}/pickup`, { status: null });
     expect((await get()).orders[0]?.status).toBe("sin_contactar");
+
+    // Ya retiró: se marca, queda en el historial y el recordatorio diario se detiene.
+    const row0 = async () => {
+      const [r] = await withTenant(db, o.org.id, (tx) =>
+        tx.select().from(schema.orders).where(eq(schema.orders.id, viejo)),
+      );
+      if (!r) throw new Error("sin pedido");
+      return r;
+    };
+    expect(await pickupStopsReminder({ db }, o.org.id, await row0())).toBe(false);
+    const ret = await h.call(o.cookie, "PUT", `/api/orders/${viejo}/pickup`, {
+      status: "retirado",
+    });
+    expect(ret.statusCode, ret.body).toBe(200);
+    v = await get();
+    expect(v.orders[0]).toMatchObject({ status: "retirado", photoMessageId: null });
+    expect(v.summary).toMatchObject({ pickedUp: 1, atRisk: 0 });
+    expect(await pickupStopsReminder({ db }, o.org.id, await row0())).toBe(true);
+    const events = (await h.call(o.cookie, "GET", `/api/orders/${viejo}`)).json().events;
+    expect(events.map((e: { message: string }) => e.message).join("\n")).toContain(
+      "ya retiró, falta que Servientrega lo registre",
+    );
+    // Si fue un error, otra gestión reactiva el recordatorio.
+    await h.call(o.cookie, "PUT", `/api/orders/${viejo}/pickup`, { status: "confirmo" });
+    expect(await pickupStopsReminder({ db }, o.org.id, await row0())).toBe(false);
+    // Una gestión de una estadía anterior en la agencia no detiene nada.
+    await withTenant(db, o.org.id, (tx) =>
+      tx
+        .update(schema.orders)
+        .set({ pickup: { status: "retirado", at: new Date(Date.now() - 30 * DAY).toISOString() } })
+        .where(eq(schema.orders.id, viejo)),
+    );
+    expect(await pickupStopsReminder({ db }, o.org.id, await row0())).toBe(false);
+    await h.call(o.cookie, "PUT", `/api/orders/${viejo}/pickup`, { status: null });
 
     // Sin avisos configurados el recordatorio no sale y lo dice.
     const remind = await h.call(o.cookie, "POST", `/api/orders/${viejo}/pickup/remind`, {});

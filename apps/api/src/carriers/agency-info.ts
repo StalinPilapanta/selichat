@@ -45,6 +45,12 @@ export function prettyPhone(raw: string | null | undefined): string {
   return s.replace(/\s*EXT\.?\s*/i, " ext. ").replace(/\s+/g, " ");
 }
 
+/** WhatsApp de la agencia: solo celulares de Ecuador (09…), que son los que tienen WhatsApp. */
+export function agencyWhatsapp(telefono: string | null | undefined): string | null {
+  const m = /(?:^|\D)(?:593|0)?(9\d{8})(?!\d)/.exec(String(telefono ?? "").replace(/[\s-]/g, ""));
+  return m ? `593${m[1]}` : null;
+}
+
 export const mapUrl = (a: Pick<GeoAgency, "lat" | "lon">) =>
   a.lat != null && a.lon != null ? `https://maps.google.com/?q=${a.lat},${a.lon}` : "";
 

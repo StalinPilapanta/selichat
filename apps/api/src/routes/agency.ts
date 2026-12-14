@@ -8,7 +8,7 @@ import { eq } from "drizzle-orm";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import type { Auth } from "../auth.js";
-import { agencySummary, listAgencyOrders } from "../orders/agency.js";
+import { agencySummary, listAgencyOrders, markPickedUp } from "../orders/agency.js";
 import { requireTenant } from "../plugins/tenant.js";
 
 const { orders, orderEvents } = schema;
@@ -29,6 +29,7 @@ const pickupBody = z.object({
 const LABEL: Record<string, string> = {
   confirmo: "confirmó que retira",
   no_contesta: "no contesta",
+  retirado: "ya retiró, falta que Servientrega lo registre",
   no_quiere: "ya no lo quiere",
 };
 
@@ -39,6 +40,13 @@ export async function agencyRoutes(
     db: Database;
     /** Envía ahora el recordatorio de retiro; devuelve si salió. */
     remind: (tenantId: string, orderId: string) => Promise<boolean>;
+    /** Aviso por Telegram de «ya retiró» marcado por un asesor. */
+    onPickup?: (e: {
+      tenantId: string;
+      orderId: string;
+      kind: "retirado" | "foto";
+      source: "humano";
+    }) => Promise<unknown>;
   },
 ) {
   const { auth, db } = opts;
@@ -58,6 +66,28 @@ export async function agencyRoutes(
       const body = pickupBody.safeParse(req.body);
       if (!body.success) return reply.code(400).send({ error: "datos_invalidos" });
       const b = body.data;
+      if (b.status === "retirado") {
+        const r = await withTenant(db, req.ctx.tenantId, (tx) =>
+          markPickedUp(
+            tx,
+            { orderId: req.params.id },
+            { source: "humano", by: req.ctx.userId, note: b.note },
+          ),
+        );
+        if (!r) return reply.code(404).send({ error: "no_existe" });
+        if (r.alert === "retirado")
+          opts
+            .onPickup?.({
+              tenantId: req.ctx.tenantId,
+              orderId: r.orderId,
+              kind: "retirado",
+              source: "humano",
+            })
+            .catch((err) =>
+              req.log.error({ err: (err as Error).message }, "falló el aviso de retiro"),
+            );
+        return { ok: true };
+      }
       const ok = await withTenant(db, req.ctx.tenantId, async (tx) => {
         const [o] = await tx
           .select({ id: orders.id, stage: orders.stage })

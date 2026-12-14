@@ -23,6 +23,9 @@ import {
   type NoticeKind,
   type OrderNotices,
   type OrderStage,
+  PICKUP_STOPS_REMINDER,
+  type PickupStatus,
+  pickupForStay,
   renderNotice,
 } from "@chatea/shared";
 import { and, desc, eq, inArray, sql } from "drizzle-orm";
@@ -437,6 +440,31 @@ export async function remindPickupNow(deps: NotifyDeps, tenantId: string, orderI
   return send(deps, tenantId, o, "recordatorio", ctx, `manual-${Date.now()}`);
 }
 
+/**
+ * El cliente ya retiró (falta que Servientrega lo registre) o ya no lo quiere: no se le
+ * recuerda más. Solo cuenta la gestión anotada en esta estadía en la agencia.
+ */
+export async function pickupStopsReminder(
+  deps: Pick<NotifyDeps, "db">,
+  tenantId: string,
+  o: OrderRow,
+) {
+  if (!o.pickup || !PICKUP_STOPS_REMINDER.includes(o.pickup.status as PickupStatus)) return false;
+  const [first] = await withTenant(deps.db, tenantId, (tx) =>
+    tx
+      .select({ at: sql<Date | null>`min(${orderEvents.createdAt})` })
+      .from(orderEvents)
+      .where(
+        and(
+          eq(orderEvents.orderId, o.id),
+          eq(orderEvents.stage, "en_oficina"),
+          eq(orderEvents.source, "dropi"),
+        ),
+      ),
+  );
+  return pickupForStay(o.pickup, first?.at ?? null) !== null;
+}
+
 /** Cuándo salió (o se intentó) por última vez un aviso del pedido. */
 async function lastNoticeAt(deps: NotifyDeps, tenantId: string, orderId: string, kind: NoticeKind) {
   const [e] = await withTenant(deps.db, tenantId, (tx) =>
@@ -482,7 +510,11 @@ export async function runOrderNotices(deps: NotifyDeps, now = new Date()) {
       const since = await stageSince(deps, tenantId, o);
       const age = now.getTime() - since.getTime();
       if (age <= RECENT_MS && (await send(deps, tenantId, o, kind, ctx))) sent++;
-      if (kind === "retiro" && ctx.notices.events.recordatorio.enabled) {
+      if (
+        kind === "retiro" &&
+        ctx.notices.events.recordatorio.enabled &&
+        !(await pickupStopsReminder(deps, tenantId, o))
+      ) {
         const today = localDay(now, ctx.timezone);
         const arrival = await lastNoticeAt(deps, tenantId, o.id, "retiro");
         const due = pickupReminderDue({

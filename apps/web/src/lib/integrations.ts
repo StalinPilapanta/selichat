@@ -58,7 +58,7 @@ export const INTEGRATIONS: IntegrationInfo[] = [
     icon: Send,
     name: "Telegram",
     description:
-      "Avisos por Telegram: ventas, pedidos cancelados, clientes que quieren cancelar, chats para un asesor, quejas, novedades de envío y resumen diario.",
+      "Avisos por Telegram: ventas, pedidos cancelados, clientes que quieren cancelar, chats para un asesor, quejas, retiros que Servientrega no registró, novedades de envío y resumen diario.",
     href: "/panel/integraciones/telegram",
   },
   {

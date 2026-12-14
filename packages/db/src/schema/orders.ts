@@ -76,8 +76,10 @@ export interface OrderRisk {
  */
 /** Seguimiento del retiro en agencia: qué dijo el cliente y quién lo anotó. */
 export interface OrderPickup {
-  /** avisado | confirmo | no_contesta | no_quiere */
+  /** confirmo | no_contesta | retirado | no_quiere */
   status: string;
+  /** Mensaje del chat con la foto del comprobante de retiro (cuando la envió el cliente). */
+  photoMessageId?: string | null;
   note?: string;
   /** Día en que dijo que retira (AAAA-MM-DD). */
   promisedFor?: string | null;

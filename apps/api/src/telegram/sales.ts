@@ -45,6 +45,7 @@ export const ALERT_KINDS = [
   "humano",
   "quejas",
   "novedades",
+  "retiros",
   "resumen",
 ] as const;
 export type AlertKind = (typeof ALERT_KINDS)[number];

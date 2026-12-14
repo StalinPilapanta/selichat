@@ -182,7 +182,7 @@ export async function telegramRoutes(
         { botToken, chatIds },
         `✅ <b>Selichat conectado</b>${tienda ? ` · ${tienda}` : ""}\n` +
           "Aquí te avisaremos las ventas, pedidos cancelados, chats que pasan a un asesor, quejas, " +
-          "novedades de envío y el resumen del día.",
+          "retiros que Servientrega no registró, novedades de envío y el resumen del día.",
         opts.fetchImpl,
       );
       return { ok: true, sent: r.ok, errors: r.errors };

@@ -4,15 +4,16 @@
  * confirmó, no contesta…), el último aviso enviado y lo último que respondió el cliente.
  */
 import { schema, type Tx } from "@chatea/db";
-import { AGENCY_RETURN_DAYS, agencyDays, type PickupStatus } from "@chatea/shared";
-import { eq, sql } from "drizzle-orm";
+import { AGENCY_RETURN_DAYS, agencyDays, type PickupStatus, pickupForStay } from "@chatea/shared";
+import { and, desc, eq, gte, inArray, sql } from "drizzle-orm";
 import {
   agencyBlockFromRegistro,
   agencyFromRegistro,
   agencyName,
+  agencyWhatsapp,
 } from "../carriers/agency-info.js";
 
-const { orders, contacts } = schema;
+const { orders, orderEvents, contacts, messages } = schema;
 
 /** Llegada a la agencia: el primer estado «en agencia» que reportó Dropi. */
 const arrivedAt = sql<
@@ -52,6 +53,10 @@ export interface AgencyOrder {
   status: PickupStatus;
   note: string;
   promisedFor: string | null;
+  /** Ya retiró: mensaje del chat con la foto del comprobante (si la mandó). */
+  photoMessageId: string | null;
+  /** WhatsApp de la agencia (solo celulares) para pedirle que registre el retiro. */
+  agencyWhatsapp: string | null;
   notices: number;
   lastNoticeAt: string | null;
   /** Respuesta del cliente posterior al último aviso (si la hubo). */
@@ -79,10 +84,7 @@ export async function listAgencyOrders(tx: Tx, now = Date.now()): Promise<Agency
     const { days, left } = agencyDays(arrived, now);
     const ag = agencyFromRegistro(o.customer.agencia);
     // La gestión anotada vale si es de esta estadía en la agencia.
-    const pickup =
-      o.pickup && new Date(o.pickup.at).getTime() >= new Date(arrived).getTime() - 60_000
-        ? o.pickup
-        : null;
+    const pickup = pickupForStay(o.pickup, arrived);
     const reply =
       r.lastReply && (!r.lastNoticeAt || new Date(r.lastReply.at) > new Date(r.lastNoticeAt))
         ? r.lastReply
@@ -107,6 +109,8 @@ export async function listAgencyOrders(tx: Tx, now = Date.now()): Promise<Agency
       status: (pickup?.status as PickupStatus) ?? (r.noticeCount > 0 ? "avisado" : "sin_contactar"),
       note: pickup?.note ?? "",
       promisedFor: pickup?.promisedFor ?? null,
+      photoMessageId: pickup?.photoMessageId ?? null,
+      agencyWhatsapp: ag ? agencyWhatsapp(ag.telefono) : null,
       notices: r.noticeCount,
       lastNoticeAt: r.lastNoticeAt,
       reply,
@@ -119,15 +123,116 @@ export async function listAgencyOrders(tx: Tx, now = Date.now()): Promise<Agency
 /** Números de arriba de la vista y del resumen de Telegram. */
 export function agencySummary(list: AgencyOrder[]) {
   const pending = list.filter((o) => o.status !== "no_quiere");
+  // Ya retiró: no se devuelve, pero su cobro sigue pendiente hasta que Servientrega lo registre.
+  const waiting = pending.filter((o) => o.status !== "retirado");
   return {
     total: list.length,
     /** Se devuelven en 2 días o menos. */
-    atRisk: pending.filter((o) => (o.left ?? AGENCY_RETURN_DAYS) <= 2).length,
+    atRisk: waiting.filter((o) => (o.left ?? AGENCY_RETURN_DAYS) <= 2).length,
     uncontacted: list.filter((o) => o.status === "sin_contactar").length,
+    /** Ya retiraron y falta que Servientrega lo registre. */
+    pickedUp: list.filter((o) => o.status === "retirado").length,
     toCollect: pending
       .filter((o) => o.cashOnDelivery)
       .reduce((s, o) => s + Number(o.total), 0)
       .toFixed(2),
     returnDays: AGENCY_RETURN_DAYS,
   };
+}
+
+/** Llegada a la agencia de un pedido (primer «en agencia» que reportó Dropi). */
+async function arrivedAtOf(tx: Tx, orderId: string) {
+  const [r] = await tx
+    .select({
+      at: sql<
+        string | null
+      >`(select min(e.created_at) from order_events e where e.order_id = ${orderId} and e.stage = 'en_oficina' and e.source = 'dropi')`,
+    })
+    .from(orders)
+    .where(eq(orders.id, orderId));
+  return r?.at ?? null;
+}
+
+export interface PickupReport {
+  orderId: string;
+  /** Qué avisar: «retirado» (recién lo dijo) o «foto» (mandó el comprobante); null = nada nuevo. */
+  alert: "retirado" | "foto" | null;
+}
+
+/**
+ * El cliente ya retiró el pedido en la agencia pero Servientrega no lo registró: se marca
+ * «retirado» (se detiene el recordatorio) y, si mandó la foto del comprobante, se guarda qué
+ * mensaje del chat la tiene. Lo usan la IA (desde el chat) y el asesor (botón «Ya retiró»).
+ */
+export async function markPickedUp(
+  tx: Tx,
+  where: { orderId: string } | { conversationId: string },
+  opts: { source: "ia" | "humano"; by?: string | null; note?: string; withPhoto?: boolean },
+  now = new Date(),
+): Promise<PickupReport | null> {
+  const [o] = await tx
+    .select()
+    .from(orders)
+    .where(
+      "orderId" in where
+        ? eq(orders.id, where.orderId)
+        : and(eq(orders.conversationId, where.conversationId), eq(orders.stage, "en_oficina")),
+    )
+    .orderBy(desc(orders.createdAt))
+    .limit(1);
+  if (!o) return null;
+  const current = pickupForStay(o.pickup, await arrivedAtOf(tx, o.id));
+  const already = current?.status === "retirado";
+
+  // Foto del comprobante: la última imagen que mandó el cliente en los últimos 30 min.
+  let photoMessageId = already ? (current?.photoMessageId ?? null) : null;
+  let newPhoto = false;
+  if (opts.withPhoto && !photoMessageId && o.conversationId) {
+    const [img] = await tx
+      .select({ id: messages.id })
+      .from(messages)
+      .where(
+        and(
+          eq(messages.conversationId, o.conversationId),
+          eq(messages.direction, "in"),
+          inArray(messages.type, ["image", "document"]),
+          gte(messages.sentAt, new Date(now.getTime() - 30 * 60_000)),
+        ),
+      )
+      .orderBy(desc(messages.sentAt))
+      .limit(1);
+    if (img) {
+      photoMessageId = img.id;
+      newPhoto = true;
+    }
+  }
+  if (already && !newPhoto && opts.note === undefined) return { orderId: o.id, alert: null };
+
+  await tx
+    .update(orders)
+    .set({
+      pickup: {
+        status: "retirado",
+        note: opts.note ?? current?.note ?? "",
+        promisedFor: null,
+        photoMessageId,
+        by: already ? (current?.by ?? null) : (opts.by ?? null),
+        at: already && current ? current.at : now.toISOString(),
+      },
+    })
+    .where(eq(orders.id, o.id));
+  await tx.insert(orderEvents).values({
+    orderId: o.id,
+    source: opts.source,
+    stage: o.stage,
+    message: !already
+      ? opts.source === "ia"
+        ? "El cliente dice que ya retiró el pedido en la agencia (falta que Servientrega lo registre)."
+        : "Gestión de retiro: ya retiró, falta que Servientrega lo registre."
+      : newPhoto
+        ? "El cliente envió la foto del comprobante de retiro."
+        : "Gestión de retiro actualizada.",
+    payload: { gestion: "retirado", by: opts.by ?? opts.source, photoMessageId },
+  });
+  return { orderId: o.id, alert: !already ? "retirado" : newPhoto ? "foto" : null };
 }

@@ -41,7 +41,7 @@ import { whatsappRoutes } from "./routes/whatsapp.js";
 import { whatsappQrRoutes } from "./routes/whatsapp-qr.js";
 import { runLeadHousekeeping } from "./services/leads.js";
 import { runCatalogSnapshots } from "./spy/service.js";
-import { notifyHandoff, runTelegramSales } from "./telegram/alerts.js";
+import { notifyHandoff, notifyPickup, runTelegramSales } from "./telegram/alerts.js";
 
 export interface AppDeps extends ImportDeps {
   resolveModel?: ModelResolver;
@@ -167,6 +167,17 @@ export async function buildApp(env: Env, deps: AppDeps = {}) {
           geocoder,
           log: app.log,
           typingPaceMs: env.NODE_ENV === "test" ? 0 : 25,
+          // «Ya retiró» o foto del comprobante → aviso por Telegram (si la tienda lo activó).
+          onPickup: (e) =>
+            notifyPickup(
+              {
+                db,
+                encryptionKey: env.ENCRYPTION_KEY,
+                webUrl: env.WEB_URL,
+                fetchImpl: deps.telegramFetch,
+              },
+              e,
+            ),
           // Cancelación, queja o paso a humano → aviso por Telegram (si la tienda lo activó).
           onHandoff: (e) =>
             notifyHandoff(
@@ -311,6 +322,7 @@ export async function buildApp(env: Env, deps: AppDeps = {}) {
     auth,
     db,
     remind: (tenantId, orderId) => remindPickupNow(notifyDeps, tenantId, orderId),
+    onPickup: (e) => notifyPickup(telegramDeps, e),
   });
   await app.register(inboxRoutes, { auth, db, bus, wa, uploadDir: env.UPLOAD_DIR });
   await app.register(leadRoutes, { auth, db, bus });

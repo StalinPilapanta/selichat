@@ -27,6 +27,7 @@ import {
   findAgenciesNear,
   resolveAgency,
 } from "../carriers/servientrega.js";
+import { markPickedUp } from "../orders/agency.js";
 import {
   createOrderFromConversation,
   type DropiDeps,
@@ -85,6 +86,13 @@ export interface AgentDeps {
   log?: { warn: (o: object, m: string) => void; error: (o: object, m: string) => void };
   /** Pausa con «escribiendo…» entre burbujas (ms por carácter, con tope); 0 en pruebas. */
   typingPaceMs?: number;
+  /** El cliente dijo que ya retiró en la agencia o mandó el comprobante (aviso por Telegram). */
+  onPickup?: (e: {
+    tenantId: string;
+    orderId: string;
+    kind: "retirado" | "foto";
+    source: "ia";
+  }) => Promise<unknown>;
   /** La IA pasó la conversación a un humano (aviso por Telegram). */
   onHandoff?: (e: {
     tenantId: string;
@@ -350,6 +358,26 @@ async function salesTurn(
               }
             : {}),
           handoff: (reason, motivo) => handoff(deps, tenantId, conversationId, reason, motivo),
+          reportPickup: async (withPhoto) => {
+            const r = await withTenant(db, tenantId, (tx) =>
+              markPickedUp(tx, { conversationId }, { source: "ia", withPhoto }),
+            );
+            if (!r) return { ok: false, reason: "El pedido no está en la agencia." };
+            if (r.alert) {
+              deps.bus.publish(tenantId, { type: "conversation", conversationId });
+              const kind = r.alert;
+              if (deps.onPickup)
+                Promise.resolve()
+                  .then(() => deps.onPickup?.({ tenantId, orderId: r.orderId, kind, source: "ia" }))
+                  .catch((err) =>
+                    deps.log?.error(
+                      { conversationId, err: (err as Error).message },
+                      "falló el aviso de retiro por Telegram",
+                    ),
+                  );
+            }
+            return { ok: true };
+          },
           ...(dropi
             ? {
                 checkCity: (ciudad: string, provincia?: string) =>

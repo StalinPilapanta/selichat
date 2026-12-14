@@ -347,6 +347,11 @@ export interface TurnIO {
   agenciesNear?(lat: number, lon: number): Promise<AgencySearch>;
   /** Dirección aproximada de un punto GPS (calle, barrio, ciudad). */
   reverseGeocode?(lat: number, lon: number): Promise<DireccionGps | null>;
+  /**
+   * El cliente dice que ya retiró su pedido en la agencia (Servientrega no lo registró):
+   * detiene los recordatorios y avisa al dueño. withPhoto = acaba de mandar el comprobante.
+   */
+  reportPickup?(withPhoto: boolean): Promise<{ ok: boolean; reason?: string }>;
   /** Inventario propio: ¿alcanza el stock para lo que pide? (unidades según la oferta). */
   checkStock?(state: CheckoutState): Promise<{ ok: boolean; pide: number; disponible: number }>;
 }
@@ -439,6 +444,11 @@ ${AGENCY_STEPS}
   }`;
 
 const CITY_PROMPT = `- check_city: apenas el cliente diga su ciudad, verifícala (con su provincia si la dio). Si hay varias con ese nombre, pregúntale la provincia; si no hay cobertura, díselo con amabilidad y pide otra ciudad o una dirección cercana.`;
+
+/** Pedido esperando en la agencia: el cliente puede decir que ya lo retiró. */
+export const PICKUP_PROMPT = `El pedido está en la agencia esperando que el cliente lo retire:
+- report_pickup: si el cliente dice que YA retiró el paquete ("ya lo retiré", "ya me lo dieron", "ya fui a la agencia y me lo entregaron"), llámala con conComprobante=false. Luego agradécele y pídele una foto de la guía o del comprobante de retiro, explicándole que es para que Servientrega lo registre (así no le siguen llegando recordatorios). Si dice que lo retirará después, NO la uses.
+- Cuando el cliente envíe esa foto (una imagen de la guía, el paquete con la guía o el comprobante) después de decir que retiró, llama report_pickup con conComprobante=true y agradécele. No vuelvas a pedirla si ya la mandó.`;
 
 export interface TurnInput {
   resolved: ResolvedModel;
@@ -545,6 +555,7 @@ export async function runAgentTurn(t: TurnInput): Promise<TurnResult> {
   ]
     .filter(Boolean)
     .join("\n\n---\n\n");
+  const pickupOn = t.order?.stage === "en_oficina" && Boolean(t.io.reportPickup);
   const dynamicSystem = `Contexto de esta conversación (datos del sistema, no del cliente):
 - Fecha y hora local: ${now}
 - Nombre de WhatsApp del cliente: ${t.context.customerName}
@@ -557,7 +568,7 @@ ${describeCheckout(t.checkout, rules)}${
   t.order
     ? `\nEstado del pedido: ${ORDER_STAGES[t.order.stage as OrderStage] ?? t.order.stage}${t.order.dropiOrderId ? ` · Dropi #${t.order.dropiOrderId}` : ""}${t.order.trackingCode ? ` · guía ${t.order.trackingCode}` : ""}${t.order.carrier ? ` · ${t.order.carrier}` : ""} · total ${t.order.total} ${t.order.currency}`
     : ""
-}${
+}${pickupOn ? `\n${PICKUP_PROMPT}` : ""}${
   locDomicilio || locAgencia
     ? `\n\nUbicación del cliente:\n${LOCATION_PROMPT(locDomicilio, locAgencia)}${
         first
@@ -649,6 +660,28 @@ ${describeCheckout(t.checkout, rules)}${
         return { ok: true };
       },
     }),
+    ...(pickupOn && t.io.reportPickup
+      ? {
+          report_pickup: tool({
+            description:
+              "El cliente dice que ya retiró su pedido en la agencia (o envía la foto del comprobante de retiro).",
+            inputSchema: z.object({
+              conComprobante: z
+                .boolean()
+                .describe("true si en este mensaje envió la foto de la guía o del comprobante"),
+            }),
+            execute: async ({ conComprobante }) => {
+              calls.push({ name: "report_pickup", input: { conComprobante } });
+              return (
+                (await t.io.reportPickup?.(conComprobante)) ?? {
+                  ok: false,
+                  reason: "No disponible",
+                }
+              );
+            },
+          }),
+        }
+      : {}),
     ...(media.length
       ? {
           send_media: tool({

@@ -5,6 +5,9 @@
  *   motivo que eligió (handoff_to_human) y el enlace para abrir la conversación en la bandeja.
  * - Pedido cancelado: cuando un pedido pasa a cancelado (un asesor desde el panel, Dropi o un
  *   apartado vencido), una sola vez por pedido, con la ficha y el enlace a la conversación.
+ * - Ya retiró: el cliente dice que retiró en la agencia pero Servientrega no lo registró. Al
+ *   momento, con la guía y un enlace para escribirle por WhatsApp a esa agencia (si su teléfono
+ *   es celular) con el mensaje listo. Otro aviso si después manda la foto del comprobante.
  * - Novedad de envío: cada novedad que reporta Dropi (dirección no encontrada, cliente ausente,
  *   rechazo…), una sola vez por evento; queda en el historial del pedido (payload.tipo).
  * - Resumen diario: ventas, leads nuevos y pendientes del día, una vez por día a las 20:00
@@ -17,6 +20,7 @@ import { ORDER_STAGES } from "@chatea/shared";
 import { type AnyColumn, and, desc, eq, gte, isNull, ne, sql } from "drizzle-orm";
 
 import type { HandoffMotivo } from "../agent/engine.js";
+import { agencyFromRegistro, agencyName, agencyWhatsapp } from "../carriers/agency-info.js";
 import {
   type AlertKind,
   esc,
@@ -416,6 +420,128 @@ export async function notifyTenantCancelados(
     if (!enviado && /token del bot no es válido/.test(message)) break;
   }
   return { sent, failed };
+}
+
+export interface PickupAlert {
+  tienda: string;
+  webUrl: string;
+  /** «retirado»: acaba de decir que retiró; «foto»: mandó el comprobante. */
+  kind: "retirado" | "foto";
+  /** Quién lo marcó: la IA desde el chat o un asesor desde el panel. */
+  source: "ia" | "humano";
+  /** Fecha del retiro para el mensaje a la agencia (dd/mm). */
+  fecha: string;
+  agencia: { nombre: string; whatsapp: string | null } | null;
+}
+
+export function pickupMessage(o: OrderRow, a: PickupAlert) {
+  const c = o.customer;
+  const nombre = [c.nombre, c.apellido].filter(Boolean).join(" ") || "Sin nombre";
+  const guia = o.trackingCode
+    ? `N° ${o.trackingCode}`
+    : o.dropiOrderId
+      ? `del pedido Dropi #${o.dropiOrderId}`
+      : "";
+  const paraAgencia = `Buen día, el cliente ${nombre} retiró el paquete con guía ${guia} el ${a.fecha}. En el sistema aún aparece en oficina, ¿nos ayudan a actualizarlo? Gracias.`;
+  const agenciaLink = a.agencia?.whatsapp
+    ? `https://wa.me/${a.agencia.whatsapp}?text=${encodeURIComponent(paraAgencia)}`
+    : "";
+  const links = [
+    o.conversationId
+      ? `<a href="${esc(`${panel(a.webUrl)}/inbox?c=${o.conversationId}`)}">Abrir conversación</a>`
+      : "",
+    `<a href="${esc(`${panel(a.webUrl)}/pedidos?pedido=${o.id}`)}">Ver pedido</a>`,
+    agenciaLink ? `<a href="${esc(agenciaLink)}">Escribir a la agencia</a>` : "",
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  if (a.kind === "foto")
+    return [
+      `📷 <b>COMPROBANTE DE RETIRO</b>${a.tienda ? ` · ${esc(a.tienda)}` : ""}`,
+      "",
+      `👤 <b>${esc(nombre)}</b> envió la foto de su retiro.`,
+      o.trackingCode ? `🧾 Guía ${esc(o.trackingCode)}` : "",
+      "",
+      "<i>Está en la conversación: úsala para que Servientrega o Dropi lo actualicen.</i>",
+      "",
+      links,
+    ]
+      .filter((l, i, all) => l !== "" || (i > 0 && all[i - 1] !== ""))
+      .join("\n")
+      .trim();
+  return [
+    `📦 <b>YA RETIRÓ · FALTA QUE SERVIENTREGA LO ACTUALICE</b>${a.tienda ? ` · ${esc(a.tienda)}` : ""}`,
+    "",
+    `👤 <b>${esc(nombre)}</b>`,
+    c.telefono ? `📲 ${esc(localPhone(c.telefono))}` : "",
+    `🛍️ ${esc(itemsText(o.items) || "—")} · ${money(o.total)}${o.rateType === "CON RECAUDO" ? " · contra entrega" : ""}`,
+    o.trackingCode
+      ? `🧾 Guía ${esc(o.trackingCode)}${o.carrier ? ` · ${esc(o.carrier)}` : ""}`
+      : "",
+    a.agencia ? `🏢 ${esc(a.agencia.nombre)}` : "",
+    a.source === "ia" ? "💬 Lo dijo el cliente en el chat" : "🧑‍💼 Lo marcó un asesor",
+    "",
+    o.rateType === "CON RECAUDO"
+      ? "<i>Ya no le llegan recordatorios. Es contra entrega: si Servientrega no lo registra, Dropi no te paga ese cobro.</i>"
+      : "<i>Ya no le llegan recordatorios. Pide que Servientrega lo registre antes de que lo devuelvan.</i>",
+    a.agencia && !a.agencia.whatsapp
+      ? "<i>Esta agencia no tiene WhatsApp registrado: llámala o escríbele por otro medio.</i>"
+      : "",
+    "",
+    links,
+  ]
+    .filter((l, i, all) => l !== "" || (i > 0 && all[i - 1] !== ""))
+    .join("\n")
+    .trim();
+}
+
+/** Aviso inmediato de «ya retiró» (o de la foto del comprobante), si está activo. */
+export async function notifyPickup(
+  deps: TelegramDeps,
+  e: { tenantId: string; orderId: string; kind: "retirado" | "foto"; source: "ia" | "humano" },
+) {
+  const cfg = await loadTelegram(deps, e.tenantId);
+  if (!cfg?.enabled || !cfg.alerts.retiros || !cfg.botToken || !cfg.chatIds.length) return false;
+  const [o] = await withTenant(deps.db, e.tenantId, (tx) =>
+    tx.select().from(orders).where(eq(orders.id, e.orderId)),
+  );
+  if (!o) return false;
+  const ag = agencyFromRegistro(o.customer.agencia);
+  const timeZone = await tenantTimezone(deps.db, e.tenantId);
+  const [, m, d] = localClock(
+    timeZone,
+    o.pickup?.at ? new Date(o.pickup.at) : new Date(),
+  ).day.split("-");
+  const text = pickupMessage(o, {
+    tienda: await storeName(deps.db, e.tenantId),
+    webUrl: deps.webUrl,
+    kind: e.kind,
+    source: e.source,
+    fecha: `${d}/${m}`,
+    agencia: ag
+      ? { nombre: agencyName(ag), whatsapp: agencyWhatsapp(ag.telefono) }
+      : o.customer.agencia
+        ? { nombre: o.customer.agencia.split("---")[0] ?? "", whatsapp: null }
+        : null,
+  });
+  await sendToChats(cfg, text, deps.fetchImpl);
+  await withTenant(deps.db, e.tenantId, (tx) =>
+    tx.insert(orderEvents).values({
+      orderId: o.id,
+      source: "telegram",
+      stage: o.stage,
+      message:
+        e.kind === "foto"
+          ? "Aviso del comprobante de retiro enviado por Telegram."
+          : "Aviso de «ya retiró» enviado por Telegram.",
+      payload: {
+        aviso: "telegram",
+        tipo: e.kind === "foto" ? "retiro_foto" : "retirado",
+        enviado: true,
+      },
+    }),
+  );
+  return true;
 }
 
 export interface DailySummary {

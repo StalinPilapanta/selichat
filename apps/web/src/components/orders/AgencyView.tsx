@@ -5,7 +5,7 @@
  * Sirve para trabajar a quienes no retiran antes de que la agencia devuelva el paquete.
  */
 import { displayPhone, PICKUP_STATUS, type PickupStatus } from "@chatea/shared";
-import { Bell, MessageCircle, NotebookPen, Phone } from "lucide-react";
+import { Bell, MessageCircle, NotebookPen, PackageCheck, Phone, Store } from "lucide-react";
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import { ErrorText } from "@/components/ui";
@@ -30,6 +30,8 @@ type AgencyOrder = {
   status: PickupStatus;
   note: string;
   promisedFor: string | null;
+  photoMessageId: string | null;
+  agencyWhatsapp: string | null;
   notices: number;
   lastNoticeAt: string | null;
   reply: { body: string; at: string } | null;
@@ -38,6 +40,7 @@ type Summary = {
   total: number;
   atRisk: number;
   uncontacted: number;
+  pickedUp: number;
   toCollect: string;
   returnDays: number;
 };
@@ -47,9 +50,21 @@ const STATUS_STYLE: Record<PickupStatus, string> = {
   avisado: "bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-200",
   confirmo: "bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-200",
   no_contesta: "bg-red-100 text-red-800 dark:bg-red-950 dark:text-red-200",
+  retirado: "bg-sky-100 text-sky-800 dark:bg-sky-950 dark:text-sky-200",
   no_quiere: "bg-red-100 text-red-800 dark:bg-red-950 dark:text-red-200",
 };
-const MANUAL: PickupStatus[] = ["confirmo", "no_contesta", "no_quiere"];
+const MANUAL: PickupStatus[] = ["confirmo", "no_contesta", "retirado", "no_quiere"];
+
+/** Enlace de WhatsApp a la agencia con el mensaje listo para que registre el retiro. */
+function agencyLink(o: AgencyOrder) {
+  if (!o.agencyWhatsapp) return "";
+  const guia = o.trackingCode ? `N° ${o.trackingCode}` : "de su pedido";
+  const fecha = new Intl.DateTimeFormat("es", { day: "2-digit", month: "2-digit" }).format(
+    new Date(),
+  );
+  const text = `Buen día, el cliente ${o.name} retiró el paquete con guía ${guia} el ${fecha}. En el sistema aún aparece en oficina, ¿nos ayudan a actualizarlo? Gracias.`;
+  return `https://wa.me/${o.agencyWhatsapp}?text=${encodeURIComponent(text)}`;
+}
 
 const when = (d: string) =>
   new Intl.DateTimeFormat("es", { dateStyle: "short", timeStyle: "short" }).format(new Date(d));
@@ -192,6 +207,21 @@ function Row({
         ? "text-amber-600 dark:text-amber-400"
         : "";
 
+  async function pickedUp() {
+    if (!confirm(`¿${o.name} ya retiró el pedido? Se dejan de enviar recordatorios.`)) return;
+    setBusy(true);
+    setError("");
+    setNote("");
+    try {
+      await api(`/api/orders/${o.id}/pickup`, { method: "PUT", body: { status: "retirado" } });
+      onChange();
+    } catch (e) {
+      setError(errorMessage(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function remind() {
     setBusy(true);
     setError("");
@@ -244,6 +274,12 @@ function Row({
             {PICKUP_STATUS[o.status]}
             {o.status === "confirmo" && o.promisedFor ? ` · ${day(o.promisedFor)}` : ""}
           </span>
+          {o.status === "retirado" && (
+            <div className="text-xs text-zinc-600 dark:text-zinc-400">
+              {o.photoMessageId ? "📷 Envió el comprobante" : "Sin foto del comprobante"} · no se le
+              envían recordatorios
+            </div>
+          )}
           {o.note && <div className="text-xs text-zinc-600 dark:text-zinc-400">{o.note}</div>}
           {o.reply && (
             <div
@@ -265,9 +301,35 @@ function Row({
               <MessageCircle className="size-3.5" /> Abrir chat
             </Link>
           )}
-          <button type="button" className="btn-secondary btn-sm" disabled={busy} onClick={remind}>
-            <Bell className="size-3.5" /> {busy ? "Enviando…" : "Recordar ya"}
-          </button>
+          {o.status === "retirado" ? (
+            agencyLink(o) ? (
+              <a
+                href={agencyLink(o)}
+                target="_blank"
+                rel="noreferrer"
+                className="btn-secondary btn-sm"
+                title="Abre WhatsApp con el mensaje listo para la agencia"
+              >
+                <Store className="size-3.5" /> Escribir a la agencia
+              </a>
+            ) : (
+              <span className="text-xs text-zinc-500">La agencia no tiene WhatsApp</span>
+            )
+          ) : (
+            <>
+              <button
+                type="button"
+                className="btn-secondary btn-sm"
+                disabled={busy}
+                onClick={remind}
+              >
+                <Bell className="size-3.5" /> {busy ? "Enviando…" : "Recordar ya"}
+              </button>
+              <button type="button" className="btn-ghost btn-sm" disabled={busy} onClick={pickedUp}>
+                <PackageCheck className="size-3.5" /> Ya retiró
+              </button>
+            </>
+          )}
           <a
             href={`tel:+${(o.contactPhone ?? o.phone).replace(/\D/g, "")}`}
             className="btn-ghost btn-sm"
@@ -325,7 +387,7 @@ export function AgencyView({
 
   return (
     <div className="space-y-4">
-      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+      <div className="grid gap-3 sm:grid-cols-3 lg:grid-cols-5">
         <Stat label="En agencia" value={String(summary.total)} />
         <Stat
           label="Se devuelven en 2 días o menos"
@@ -333,6 +395,11 @@ export function AgencyView({
           tone={summary.atRisk ? "text-red-600 dark:text-red-400" : ""}
         />
         <Stat label="Sin contactar" value={String(summary.uncontacted)} />
+        <Stat
+          label="Retiraron · falta Servientrega"
+          value={String(summary.pickedUp ?? 0)}
+          tone={summary.pickedUp ? "text-sky-600 dark:text-sky-400" : ""}
+        />
         <Stat label="Valor por cobrar" value={`$${summary.toCollect}`} />
       </div>
       <p className="text-xs text-zinc-500">
