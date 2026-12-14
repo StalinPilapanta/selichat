@@ -17,6 +17,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
+import { Linkify } from "./Linkify";
 import type { Message, TeamMember } from "./types";
 
 /** WhatsApp deja editar 15 min y eliminar para todos ~2 días (igual que el API). */
@@ -84,7 +85,11 @@ function Body({ m }: { m: Message }) {
               className={`rounded-xl ${m.type === "sticker" ? "h-28 w-28" : "max-h-72 max-w-full"} object-contain`}
             />
           </a>
-          {m.body && <p className="mt-1.5 whitespace-pre-wrap">{m.body}</p>}
+          {m.body && (
+            <p className="mt-1.5 whitespace-pre-wrap">
+              <Linkify text={m.body} />
+            </p>
+          )}
         </>
       );
     case "video":
@@ -92,7 +97,11 @@ function Body({ m }: { m: Message }) {
         <>
           {/* biome-ignore lint/a11y/useMediaCaption: videos de clientes sin subtítulos */}
           <video src={src} controls className="max-h-72 max-w-full rounded-xl" />
-          {m.body && <p className="mt-1.5 whitespace-pre-wrap">{m.body}</p>}
+          {m.body && (
+            <p className="mt-1.5 whitespace-pre-wrap">
+              <Linkify text={m.body} />
+            </p>
+          )}
         </>
       );
     case "audio":
@@ -146,7 +155,9 @@ function Body({ m }: { m: Message }) {
             <LayoutTemplate className="size-3.5" />
             Plantilla {(m.data?.template as { name?: string })?.name}
           </div>
-          <p className="whitespace-pre-wrap">{m.body}</p>
+          <p className="whitespace-pre-wrap">
+            <Linkify text={m.body} />
+          </p>
         </>
       );
     case "reaction":
@@ -154,7 +165,11 @@ function Body({ m }: { m: Message }) {
     case "unsupported":
       return <span className="italic opacity-70">Mensaje no soportado por WhatsApp Cloud API</span>;
     default:
-      return <p className="whitespace-pre-wrap break-words">{m.body}</p>;
+      return (
+        <p className="whitespace-pre-wrap break-words">
+          <Linkify text={m.body} />
+        </p>
+      );
   }
 }
 
@@ -468,7 +483,9 @@ export function NoteBubble({ body, author, at }: { body: string; author: string;
         <div className="mb-0.5 text-[11px] font-semibold opacity-70">
           Nota interna · {author} · {fechaHora(at)}
         </div>
-        <p className="whitespace-pre-wrap">{body}</p>
+        <p className="whitespace-pre-wrap">
+          <Linkify text={body} />
+        </p>
       </div>
     </div>
   );

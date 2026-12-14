@@ -622,9 +622,13 @@ export class DropiMcpClient implements DropiApi {
   }
 
   private async findProduct(id: number, nameHint: string): Promise<DropiProductInfo | null> {
-    // list_products busca el texto literal dentro del nombre: se prueba el nombre y su 1ª palabra.
+    // list_products busca el texto (también el ID): primero el ID, que sirve para combos y
+    // adicionales cuyo nombre en Dropi no es el del producto de la tienda; luego el nombre y su
+    // 1ª palabra.
     const words = nameHint.trim().split(/\s+/);
-    const tries = [nameHint.trim(), words.find((w) => w.length >= 4) ?? ""].filter(Boolean);
+    const tries = [String(id), nameHint.trim(), words.find((w) => w.length >= 4) ?? ""].filter(
+      Boolean,
+    );
     for (const search of [...new Set(tries)]) {
       const list = items(
         await this.call("list_products", { search, get_stock: true, page_size: 50 }),

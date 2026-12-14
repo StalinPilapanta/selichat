@@ -1600,7 +1600,8 @@ describe.skipIf(!hasDb)("pedidos y Dropi (IA confirma → Dropi → webhook)", (
     expect(mcp.citySearches).toEqual(["a", "e", "i", "o", "u"]);
     // Antes de crear: duplicados por teléfono (últimos días), stock/costo y cotización.
     expect(mcp.listArgs[0]).toHaveProperty("from");
-    expect(mcp.productSearches[0]).toBe("Mega Red");
+    // Se busca por ID: sirve también para combos y adicionales con otro nombre en Dropi.
+    expect(mcp.productSearches[0]).toBe("777");
     expect(mcp.quotes[0]).toMatchObject({
       cash_on_delivery: true,
       destination_city: { id: 802 },
