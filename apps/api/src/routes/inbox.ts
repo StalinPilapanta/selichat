@@ -2,18 +2,23 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { type Database, schema, withTenant } from "@chatea/db";
 import { digitsOnly } from "@chatea/shared";
-import { and, desc, eq, ilike, isNotNull, isNull, lt, or, sql } from "drizzle-orm";
+import { and, desc, eq, getTableColumns, ilike, isNotNull, isNull, lt, or, sql } from "drizzle-orm";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import type { Auth } from "../auth.js";
 import { requireTenant } from "../plugins/tenant.js";
 import type { RealtimeBus } from "../realtime.js";
+import { previewOf } from "../whatsapp/parse.js";
 import {
   canWriteFreely,
+  deleteMessage,
   downloadChannelMedia,
+  editMessage,
   graphFor,
   isQr,
+  type MessageActionError,
   qrConversation,
+  type ReplyTarget,
   type SendInput,
   sendToConversation,
   type WaConfig,
@@ -33,6 +38,10 @@ const {
   quickReplies,
 } = schema;
 const isUuid = (v: string) => z.uuid().safeParse(v).success;
+
+/** Código HTTP de cada motivo por el que no se pudo editar o eliminar un mensaje. */
+const actionStatus = (e: MessageActionError) =>
+  e === "no_existe" ? 404 : e === "whatsapp_rechazo" ? 502 : e === "no_es_tuyo" ? 403 : 409;
 
 const listQuery = z.object({
   filter: z
@@ -54,9 +63,15 @@ const patchBody = z.object({
 });
 
 const sendBody = z.discriminatedUnion("kind", [
-  z.object({ kind: z.literal("text"), body: z.string().trim().min(1).max(4096) }),
+  z.object({
+    kind: z.literal("text"),
+    body: z.string().trim().min(1).max(4096),
+    /** Mensaje de la conversación al que se responde (cita). */
+    replyTo: z.uuid().optional(),
+  }),
   z.object({
     kind: z.literal("media"),
+    replyTo: z.uuid().optional(),
     mediaType: z.enum(["image", "video", "audio", "document"]),
     url: z.url(),
     caption: z.string().max(1024).optional(),
@@ -291,7 +306,19 @@ export async function inboxRoutes(
           : null;
       const rows = await withTenant(db, req.ctx.tenantId, (tx) =>
         tx
-          .select()
+          .select({
+            ...getTableColumns(messages),
+            // Mensaje citado (si responde a otro de esta conversación). La tabla va con nombre
+            // explícito: sin él, la subconsulta compararía las columnas de q consigo mismas.
+            quoted: sql<{
+              id: string;
+              direction: string;
+              author: string;
+              type: string;
+              body: string;
+              deleted: boolean;
+            } | null>`(select json_build_object('id', q.id, 'direction', q.direction, 'author', q.author, 'type', q.type, 'body', q.body, 'deleted', q.data->>'deletedAt' is not null) from messages q where q.conversation_id = "messages"."conversation_id" and q.wa_message_id = "messages"."reply_to_wa_id" limit 1)`,
+          })
           .from(messages)
           .where(
             and(
@@ -425,12 +452,34 @@ export async function inboxRoutes(
             .where(eq(conversations.id, c.id));
           if (!canWriteFreely(k?.qr, c.lastInboundAt))
             return { status: 409 as const, body: { error: "ventana_cerrada" } };
-          input = body.data;
+          const { replyTo: _r, ...rest } = body.data;
+          input = rest;
         }
-        const msg = await sendToConversation(tx, wa, c.id, input, {
-          kind: "humano",
-          userId: req.ctx.userId,
-        });
+        let replyTo: ReplyTarget | null = null;
+        if (body.data.kind !== "template" && body.data.replyTo) {
+          const [q] = await tx
+            .select()
+            .from(messages)
+            .where(and(eq(messages.id, body.data.replyTo), eq(messages.conversationId, c.id)));
+          if (!q?.waMessageId)
+            return {
+              status: 400 as const,
+              body: { error: "cita_invalida", message: "No se puede responder a ese mensaje." },
+            };
+          replyTo = {
+            waMessageId: q.waMessageId,
+            direction: q.direction,
+            text: q.body || previewOf(q.type, q.body),
+          };
+        }
+        const msg = await sendToConversation(
+          tx,
+          wa,
+          c.id,
+          input,
+          { kind: "humano", userId: req.ctx.userId },
+          replyTo,
+        );
         // Responder desde la bandeja = un humano tomó la conversación.
         if (msg)
           await tx
@@ -451,6 +500,47 @@ export async function inboxRoutes(
         });
       }
       return reply.code(result.status).send(result.body);
+    },
+  );
+
+  /** Editar el texto de un mensaje enviado (solo WhatsApp por QR, hasta 15 min). */
+  app.patch<{ Params: { id: string } }>(
+    "/api/messages/:id",
+    { preHandler: anyMember },
+    async (req, reply) => {
+      if (!isUuid(req.params.id)) return reply.code(404).send({ error: "no_existe" });
+      const body = z.object({ body: z.string().trim().min(1).max(4096) }).safeParse(req.body);
+      if (!body.success)
+        return reply.code(400).send({ error: "datos_invalidos", message: "Escribe el mensaje." });
+      const r = await withTenant(db, req.ctx.tenantId, (tx) =>
+        editMessage(tx, wa, req.params.id, body.data.body, req.ctx.userId),
+      );
+      if (!r.ok) return reply.code(actionStatus(r.error)).send(r);
+      bus.publish(req.ctx.tenantId, {
+        type: "message",
+        conversationId: r.message.conversationId,
+        messageId: r.message.id,
+      });
+      return r.message;
+    },
+  );
+
+  /** Eliminar un mensaje enviado (para todos por QR, hasta 2 días; o uno que falló). */
+  app.delete<{ Params: { id: string } }>(
+    "/api/messages/:id",
+    { preHandler: anyMember },
+    async (req, reply) => {
+      if (!isUuid(req.params.id)) return reply.code(404).send({ error: "no_existe" });
+      const r = await withTenant(db, req.ctx.tenantId, (tx) =>
+        deleteMessage(tx, wa, req.params.id, req.ctx.userId),
+      );
+      if (!r.ok) return reply.code(actionStatus(r.error)).send(r);
+      bus.publish(req.ctx.tenantId, {
+        type: "message",
+        conversationId: r.message.conversationId,
+        messageId: r.message.id,
+      });
+      return r.message;
     },
   );
 

@@ -92,6 +92,7 @@ describe.skipIf(!hasDb)("WhatsApp por QR: canal, webhook y envío", () => {
     calls: [] as { method: string; path: string; body: Record<string, unknown> }[],
     state: "connecting",
     fail: false,
+    rejectEdit: false,
   };
   const evolutionFetch = (async (url: string | URL, init?: RequestInit) => {
     const path = new URL(String(url)).pathname;
@@ -107,6 +108,8 @@ describe.skipIf(!hasDb)("WhatsApp por QR: canal, webhook y envío", () => {
     if (path.startsWith("/instance/connect/")) return json({ base64: "data:image/png;base64,QR2" });
     if (path.startsWith("/message/sendText/"))
       return json({ key: { id: `OUT${evo.calls.length}` } });
+    if (path.startsWith("/chat/updateMessage/") && evo.rejectEdit)
+      return json({ response: { message: ["Message not found"] } }, 400);
     return json({});
   }) as typeof fetch;
 
@@ -215,6 +218,113 @@ describe.skipIf(!hasDb)("WhatsApp por QR: canal, webhook y envío", () => {
     // Eliminar el canal cierra la sesión y borra la instancia.
     expect((await h.call(o.cookie, "DELETE", `/api/channels/${id}`)).statusCode).toBe(204);
     expect(evo.calls.some((c) => c.path === `/instance/delete/${instance}`)).toBe(true);
+  });
+
+  it("responder citando, editar y eliminar para todos por QR", async () => {
+    const o = await h.owner("qr-msg");
+    const created = await h.call(o.cookie, "POST", "/api/channels/qr", {
+      name: "Mi número",
+      acceptRisk: true,
+    });
+    const id = created.json().id as string;
+    const create = evo.calls.findLast((c) => c.path === "/instance/create");
+    if (!create) throw new Error("no se creó la instancia");
+    const instance = create.body.instanceName as string;
+    const secret = (create.body.webhook as { headers: Record<string, string> }).headers[
+      "x-selichat-secret"
+    ] as string;
+    const post = (payload: object) =>
+      app.inject({
+        method: "POST",
+        url: `/api/webhooks/evolution/${id}`,
+        headers: { "x-selichat-secret": secret },
+        payload,
+      });
+    await post({ event: "connection.update", instance, data: { state: "open" } });
+    await post({ ...upsert("Q1", { conversation: "¿Cuánto cuesta?" }), instance });
+    const convId = (await h.call(o.cookie, "GET", "/api/conversations")).json()[0].id as string;
+    const list = async () =>
+      (await h.call(o.cookie, "GET", `/api/conversations/${convId}/messages`)).json() as {
+        id: string;
+        body: string;
+        waMessageId: string | null;
+        quoted: { body: string } | null;
+        data: Record<string, unknown> | null;
+      }[];
+    const cliente = (await list()).find((m) => m.waMessageId === "Q1");
+
+    // Responder citando: Evolution recibe la clave y el texto del mensaje citado.
+    const sent = await h.call(o.cookie, "POST", `/api/conversations/${convId}/messages`, {
+      kind: "text",
+      body: "Cuesta $27.99",
+      replyTo: cliente?.id,
+    });
+    expect(sent.statusCode, sent.body).toBe(201);
+    expect(evo.calls.at(-1)?.body).toEqual({
+      number: "593991234567",
+      text: "Cuesta $27.99",
+      quoted: {
+        key: { id: "Q1", remoteJid: "593991234567@s.whatsapp.net", fromMe: false },
+        message: { conversation: "¿Cuánto cuesta?" },
+      },
+    });
+    const msgId = sent.json().id as string;
+    expect((await list()).find((m) => m.id === msgId)?.quoted?.body).toBe("¿Cuánto cuesta?");
+
+    // Editar: sale por Evolution y queda el texto original guardado.
+    const edit = await h.call(o.cookie, "PATCH", `/api/messages/${msgId}`, {
+      body: "Cuesta $25.99 hoy",
+    });
+    expect(edit.statusCode, edit.body).toBe(200);
+    expect(evo.calls.at(-1)).toMatchObject({
+      method: "POST",
+      path: `/chat/updateMessage/${instance}`,
+      body: {
+        number: "593991234567",
+        key: {
+          id: sent.json().waMessageId,
+          remoteJid: "593991234567@s.whatsapp.net",
+          fromMe: true,
+        },
+        text: "Cuesta $25.99 hoy",
+      },
+    });
+    expect(edit.json()).toMatchObject({
+      body: "Cuesta $25.99 hoy",
+      data: { originalBody: "Cuesta $27.99" },
+    });
+    expect(edit.json().data.editedAt).toBeTruthy();
+    const conv = (await h.call(o.cookie, "GET", `/api/conversations/${convId}`)).json();
+    expect(conv.lastMessagePreview).toBe("Cuesta $25.99 hoy");
+
+    // Si WhatsApp rechaza el cambio, el texto no cambia.
+    evo.rejectEdit = true;
+    const rejected = await h.call(o.cookie, "PATCH", `/api/messages/${msgId}`, { body: "otro" });
+    evo.rejectEdit = false;
+    expect(rejected.statusCode).toBe(502);
+    expect((await list()).find((m) => m.id === msgId)?.body).toBe("Cuesta $25.99 hoy");
+
+    // Eliminar para todos: sale por Evolution, queda marcado y la vista previa vuelve atrás.
+    const del = await h.call(o.cookie, "DELETE", `/api/messages/${msgId}`);
+    expect(del.statusCode, del.body).toBe(200);
+    expect(evo.calls.at(-1)).toMatchObject({
+      method: "DELETE",
+      path: `/chat/deleteMessageForEveryone/${instance}`,
+      body: { id: sent.json().waMessageId, remoteJid: "593991234567@s.whatsapp.net", fromMe: true },
+    });
+    expect(del.json().data.deletedAt).toBeTruthy();
+    const after = (await h.call(o.cookie, "GET", `/api/conversations/${convId}`)).json();
+    expect(after.lastMessagePreview).toBe("¿Cuánto cuesta?");
+    // Ya eliminado: no se edita ni se vuelve a eliminar.
+    expect(
+      (await h.call(o.cookie, "PATCH", `/api/messages/${msgId}`, { body: "x" })).json().error,
+    ).toBe("eliminado");
+    expect((await h.call(o.cookie, "DELETE", `/api/messages/${msgId}`)).json().error).toBe(
+      "eliminado",
+    );
+    // Otra tienda no puede tocarlo.
+    const other = await h.owner("qr-otra");
+    expect((await h.call(other.cookie, "DELETE", `/api/messages/${msgId}`)).statusCode).toBe(404);
   });
 
   it("si Evolution falla al crear, no queda un canal a medias", async () => {

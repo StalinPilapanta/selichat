@@ -65,6 +65,17 @@ export type Message = {
   status: string;
   error: { code?: number; title?: string; detail?: string } | null;
   sentAt: string;
+  waMessageId?: string | null;
+  replyToWaId?: string | null;
+  /** Mensaje citado (si responde a otro de la conversación). */
+  quoted?: {
+    id: string;
+    direction: "in" | "out";
+    author: string;
+    type: string;
+    body: string;
+    deleted: boolean;
+  } | null;
 };
 
 export type TeamMember = { id: string; name: string; email: string; role: string };

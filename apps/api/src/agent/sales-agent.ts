@@ -107,7 +107,10 @@ const historyQuery = (tx: Tx, conversationId: string) =>
       data: messages.data,
     })
     .from(messages)
-    .where(eq(messages.conversationId, conversationId))
+    // Los mensajes que el equipo eliminó no cuentan para la IA.
+    .where(
+      and(eq(messages.conversationId, conversationId), sql`${messages.data}->>'deletedAt' is null`),
+    )
     // Orden de llegada: el timestamp de Meta viene en segundos y desordena ráfagas.
     .orderBy(desc(messages.createdAt))
     .limit(HISTORY_LIMIT);

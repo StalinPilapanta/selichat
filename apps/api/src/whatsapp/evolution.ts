@@ -47,6 +47,15 @@ export type EvolutionSend =
       filename?: string;
     };
 
+/** Mensaje al que se responde (cita): id de WhatsApp, si lo envió la tienda y su texto. */
+export interface EvolutionQuote {
+  id: string;
+  fromMe: boolean;
+  text: string;
+}
+
+const jidOf = (number: string) => `${number.replace(/\D/g, "")}@s.whatsapp.net`;
+
 export class Evolution {
   constructor(private cfg: EvolutionConfig) {}
 
@@ -118,23 +127,56 @@ export class Evolution {
     await this.call("DELETE", `/instance/delete/${n}`).catch(() => null);
   }
 
-  async send(name: string, to: string, m: EvolutionSend): Promise<string> {
+  async send(name: string, to: string, m: EvolutionSend, reply?: EvolutionQuote): Promise<string> {
     const n = encodeURIComponent(name);
+    // Citar un mensaje: se manda la clave y el texto, así WhatsApp muestra la cita aunque
+    // Evolution ya no tenga ese mensaje guardado.
+    const quoted = reply
+      ? {
+          quoted: {
+            key: { id: reply.id, remoteJid: jidOf(to), fromMe: reply.fromMe },
+            message: { conversation: reply.text || "…" },
+          },
+        }
+      : {};
     const d =
       m.kind === "text"
-        ? await this.call("POST", `/message/sendText/${n}`, { number: to, text: m.text })
+        ? await this.call("POST", `/message/sendText/${n}`, { number: to, text: m.text, ...quoted })
         : m.mediaType === "audio"
-          ? await this.call("POST", `/message/sendWhatsAppAudio/${n}`, { number: to, audio: m.url })
+          ? await this.call("POST", `/message/sendWhatsAppAudio/${n}`, {
+              number: to,
+              audio: m.url,
+              ...quoted,
+            })
           : await this.call("POST", `/message/sendMedia/${n}`, {
               number: to,
               mediatype: m.mediaType,
               media: m.url,
               ...(m.caption ? { caption: m.caption } : {}),
               ...(m.filename ? { fileName: m.filename } : {}),
+              ...quoted,
             });
     const id = s(o(d.key).id);
     if (!id) throw new EvolutionError("WhatsApp no confirmó el envío del mensaje.");
     return id;
+  }
+
+  /** Edita el texto de un mensaje enviado (WhatsApp lo acepta hasta 15 min después). */
+  async edit(name: string, to: string, id: string, text: string) {
+    await this.call("POST", `/chat/updateMessage/${encodeURIComponent(name)}`, {
+      number: to,
+      key: { id, remoteJid: jidOf(to), fromMe: true },
+      text,
+    });
+  }
+
+  /** Elimina para todos un mensaje enviado (WhatsApp lo acepta hasta ~2 días después). */
+  async deleteForEveryone(name: string, to: string, id: string) {
+    await this.call("DELETE", `/chat/deleteMessageForEveryone/${encodeURIComponent(name)}`, {
+      id,
+      remoteJid: jidOf(to),
+      fromMe: true,
+    });
   }
 
   /** «Escribiendo…» durante unos segundos. */

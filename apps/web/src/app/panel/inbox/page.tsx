@@ -363,6 +363,9 @@ function Inbox() {
   const [live, setLive] = useState(false);
   const [error, setError] = useState("");
   const [showDetails, setShowDetails] = useState(false);
+  /** Mensaje que se responde (cita) o que se edita desde el cuadro de escribir. */
+  const [replyTo, setReplyTo] = useState<Message | null>(null);
+  const [editing, setEditing] = useState<Message | null>(null);
   const [now, setNow] = useState(() => Date.now());
   const bottom = useRef<HTMLDivElement>(null);
   /** Contenedor con scroll del chat (para saber si estás leyendo más arriba). */
@@ -504,6 +507,8 @@ function Inbox() {
 
   useEffect(() => {
     setConv(null);
+    setReplyTo(null);
+    setEditing(null);
     setMsgs([]);
     setNotes([]);
     setShowDetails(false);
@@ -538,6 +543,34 @@ function Inbox() {
       if (pending) clearTimeout(pending);
     };
   }, [loadList, loadConversation]);
+
+  /** Eliminar un mensaje enviado (para todos si es por QR). */
+  async function deleteMsg(m: Message) {
+    const sent = Boolean(m.waMessageId) && m.status !== "fallido";
+    const ok = confirm(
+      sent
+        ? "¿Eliminar este mensaje para todos? El cliente verá «Se eliminó este mensaje»."
+        : "¿Quitar este mensaje que no se envió?",
+    );
+    if (!ok || !conv) return;
+    try {
+      await api(`/api/messages/${m.id}`, { method: "DELETE" });
+      if (replyTo?.id === m.id) setReplyTo(null);
+      if (editing?.id === m.id) setEditing(null);
+      loadConversation(conv.id, false);
+    } catch (e) {
+      setError(errorMessage(e));
+    }
+  }
+
+  /** Lleva al mensaje citado y lo resalta un momento. */
+  function jumpTo(id: string) {
+    const el = document.getElementById(`msg-${id}`);
+    if (!el) return;
+    el.scrollIntoView({ behavior: "smooth", block: "center" });
+    el.classList.add("msg-flash");
+    setTimeout(() => el.classList.remove("msg-flash"), 1500);
+  }
 
   async function loadOlder() {
     const first = msgs[0];
@@ -770,7 +803,22 @@ function Inbox() {
                     return (
                       <div key={it.m.id}>
                         {day}
-                        <MessageBubble m={it.m} team={team} first={first} />
+                        <MessageBubble
+                          m={it.m}
+                          team={team}
+                          first={first}
+                          qr={Boolean(conv.qr)}
+                          onReply={(m) => {
+                            setEditing(null);
+                            setReplyTo(m);
+                          }}
+                          onEdit={(m) => {
+                            setReplyTo(null);
+                            setEditing(m);
+                          }}
+                          onDelete={deleteMsg}
+                          onJump={jumpTo}
+                        />
                       </div>
                     );
                   })}
@@ -778,7 +826,11 @@ function Inbox() {
                 </div>
                 <Composer
                   conv={conv}
-                  onSent={() => loadConversation(conv.id)}
+                  replyTo={replyTo}
+                  onCancelReply={() => setReplyTo(null)}
+                  editing={editing}
+                  onCancelEdit={() => setEditing(null)}
+                  onSent={() => loadConversation(conv.id, !editing)}
                   onNote={() => {
                     loadNotes(conv.id);
                     requestAnimationFrame(() => bottom.current?.scrollIntoView());

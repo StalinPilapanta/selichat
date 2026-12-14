@@ -325,6 +325,154 @@ async function applyStatus(tx: Tx, st: StatusUpdate) {
     .returning({ id: messages.id, conversationId: messages.conversationId });
 }
 
+/** Mensaje citado al responder. */
+export interface ReplyTarget {
+  waMessageId: string;
+  direction: string;
+  /** Texto (o descripción) del mensaje citado, para mostrar la cita. */
+  text: string;
+}
+
+/** WhatsApp acepta editar un mensaje hasta 15 min después de enviarlo. */
+export const EDIT_WINDOW_MS = 15 * 60_000;
+/** «Eliminar para todos»: WhatsApp lo acepta hasta ~2 días después (se deja margen). */
+export const DELETE_WINDOW_MS = 48 * 3600_000;
+
+export type MessageRow = typeof messages.$inferSelect;
+export type MessageActionError =
+  | "no_existe"
+  | "no_es_tuyo"
+  | "solo_qr"
+  | "solo_texto"
+  | "eliminado"
+  | "fuera_de_tiempo"
+  | "whatsapp_rechazo";
+
+const fail = (error: MessageActionError, message: string) =>
+  ({ ok: false, error, message }) as const;
+
+async function messageWithChannel(tx: Tx, messageId: string) {
+  const [row] = await tx
+    .select({ msg: messages, phone: contacts.phone, channel: channels })
+    .from(messages)
+    .innerJoin(conversations, eq(conversations.id, messages.conversationId))
+    .innerJoin(contacts, eq(contacts.id, conversations.contactId))
+    .innerJoin(channels, eq(channels.id, conversations.channelId))
+    .where(eq(messages.id, messageId));
+  return row ?? null;
+}
+
+const isDeleted = (m: MessageRow) => Boolean(m.data?.deletedAt);
+
+/**
+ * Edita el texto de un mensaje enviado. Solo por QR: la API oficial de Meta no permite editar
+ * mensajes. Se guarda el texto original la primera vez (data.originalBody).
+ */
+export async function editMessage(
+  tx: Tx,
+  cfg: WaConfig,
+  messageId: string,
+  text: string,
+  by: string,
+  now = new Date(),
+) {
+  const row = await messageWithChannel(tx, messageId);
+  if (!row) return fail("no_existe", "El mensaje no existe.");
+  const m = row.msg;
+  if (m.direction !== "out") return fail("no_es_tuyo", "Solo puedes editar mensajes enviados.");
+  if (isDeleted(m)) return fail("eliminado", "Ese mensaje ya fue eliminado.");
+  if (m.type !== "text") return fail("solo_texto", "Solo se pueden editar mensajes de texto.");
+  if (!isQr(row.channel))
+    return fail("solo_qr", "WhatsApp oficial (Meta) no permite editar mensajes enviados.");
+  if (!m.waMessageId || m.status === "fallido")
+    return fail("no_existe", "Ese mensaje no llegó a enviarse: elimínalo y envíalo de nuevo.");
+  if (now.getTime() - m.sentAt.getTime() > EDIT_WINDOW_MS)
+    return fail("fuera_de_tiempo", "WhatsApp solo deja editar durante 15 minutos.");
+  try {
+    await evolutionFor(cfg).edit(
+      row.channel.phoneNumberId,
+      normalizeRecipient(row.phone),
+      m.waMessageId,
+      text,
+    );
+  } catch (e) {
+    return fail("whatsapp_rechazo", `WhatsApp no aceptó el cambio: ${(e as Error).message}`);
+  }
+  const [saved] = await tx
+    .update(messages)
+    .set({
+      body: text,
+      data: {
+        ...(m.data ?? {}),
+        originalBody: m.data?.originalBody ?? m.body,
+        editedAt: now.toISOString(),
+        editedBy: by,
+      },
+    })
+    .where(eq(messages.id, m.id))
+    .returning();
+  await refreshPreview(tx, m.conversationId);
+  return { ok: true, message: saved as MessageRow } as const;
+}
+
+/**
+ * Elimina un mensaje enviado. Por QR se elimina para todos en WhatsApp; uno que falló (nunca
+ * llegó) se quita solo de la bandeja en cualquier canal. El mensaje queda en el historial
+ * marcado como eliminado (data.deletedAt) y la IA deja de tenerlo en cuenta.
+ */
+export async function deleteMessage(
+  tx: Tx,
+  cfg: WaConfig,
+  messageId: string,
+  by: string,
+  now = new Date(),
+) {
+  const row = await messageWithChannel(tx, messageId);
+  if (!row) return fail("no_existe", "El mensaje no existe.");
+  const m = row.msg;
+  if (m.direction !== "out") return fail("no_es_tuyo", "Solo puedes eliminar mensajes enviados.");
+  if (isDeleted(m)) return fail("eliminado", "Ese mensaje ya fue eliminado.");
+  const sent = Boolean(m.waMessageId) && m.status !== "fallido";
+  if (sent) {
+    if (!isQr(row.channel))
+      return fail("solo_qr", "WhatsApp oficial (Meta) no permite eliminar mensajes enviados.");
+    if (now.getTime() - m.sentAt.getTime() > DELETE_WINDOW_MS)
+      return fail("fuera_de_tiempo", "WhatsApp solo deja eliminar para todos durante 2 días.");
+    try {
+      await evolutionFor(cfg).deleteForEveryone(
+        row.channel.phoneNumberId,
+        normalizeRecipient(row.phone),
+        m.waMessageId as string,
+      );
+    } catch (e) {
+      return fail("whatsapp_rechazo", `WhatsApp no eliminó el mensaje: ${(e as Error).message}`);
+    }
+  }
+  const [saved] = await tx
+    .update(messages)
+    .set({ data: { ...(m.data ?? {}), deletedAt: now.toISOString(), deletedBy: by } })
+    .where(eq(messages.id, m.id))
+    .returning();
+  await refreshPreview(tx, m.conversationId);
+  return { ok: true, message: saved as MessageRow } as const;
+}
+
+/** Vista previa de la lista: el último mensaje que sigue en pie. */
+async function refreshPreview(tx: Tx, conversationId: string) {
+  const [last] = await tx
+    .select({ type: messages.type, body: messages.body })
+    .from(messages)
+    .where(
+      and(eq(messages.conversationId, conversationId), sql`${messages.data}->>'deletedAt' is null`),
+    )
+    .orderBy(desc(messages.sentAt))
+    .limit(1);
+  await tx
+    .update(conversations)
+    .set({ lastMessagePreview: last ? previewOf(last.type, last.body) : "" })
+    .where(eq(conversations.id, conversationId));
+}
+
 export type SendInput =
   | { kind: "text"; body: string }
   | {
@@ -398,6 +546,8 @@ export async function sendToConversation(
   conversationId: string,
   input: SendInput,
   author: { kind: "humano" | "ia" | "sistema"; userId?: string | null },
+  /** Mensaje al que responde (cita), con su id de WhatsApp. */
+  replyTo?: ReplyTarget | null,
 ) {
   const [row] = await tx
     .select({ conv: conversations, phone: contacts.phone, channel: channels })
@@ -435,6 +585,7 @@ export async function sendToConversation(
       body,
       media,
       data,
+      replyToWaId: replyTo?.waMessageId ?? null,
     })
     .returning();
   if (!msg) return null;
@@ -450,12 +601,16 @@ export async function sendToConversation(
         input.kind === "media"
           ? input
           : { kind: "text", text: input.kind === "text" ? input.body : input.preview },
+        replyTo
+          ? { id: replyTo.waMessageId, fromMe: replyTo.direction === "out", text: replyTo.text }
+          : undefined,
       );
     } else
       waMessageId = await graphFor(row.channel, cfg).send(
         row.channel.phoneNumberId,
         normalizeRecipient(row.phone),
         toPayload(input),
+        replyTo?.waMessageId,
       );
   } catch (e) {
     const g = e as {

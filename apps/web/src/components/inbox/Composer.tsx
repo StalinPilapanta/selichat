@@ -3,16 +3,19 @@
  * Caja de escritura: «Responder» o «Nota interna» (Alt+R / Alt+N), borrador por conversación,
  * respuestas rápidas con «/», adjuntar con el clip, arrastrando o pegando una imagen (se ve
  * antes de enviar y el texto va como descripción), y si pasaron las 24 h, el envío de una
- * plantilla aprobada.
+ * plantilla aprobada. También responde citando un mensaje y edita uno ya enviado (por QR).
  */
 import { windowRemainingMs } from "@chatea/shared";
 import {
+  Check,
   Clock,
   FileText,
   LayoutTemplate,
   Lock,
   Paperclip,
+  Pencil,
   Plus,
+  Reply,
   SendHorizontal,
   Trash2,
   X,
@@ -21,7 +24,8 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ErrorText } from "@/components/ui";
 import { api, errorMessage, uploadFile } from "@/lib/api";
-import type { ConversationDetail, QuickReply, Template, TemplateField } from "./types";
+import { quoteText } from "./MessageBubble";
+import type { ConversationDetail, Message, QuickReply, Template, TemplateField } from "./types";
 
 const ACCEPT =
   "image/jpeg,image/png,image/webp,video/mp4,audio/mpeg,audio/ogg,audio/mp4,application/pdf";
@@ -169,11 +173,21 @@ export function Composer({
   conv,
   onSent,
   onNote,
+  replyTo = null,
+  onCancelReply,
+  editing = null,
+  onCancelEdit,
 }: {
   conv: ConversationDetail;
   onSent: () => void;
   /** Se guardó una nota interna (para refrescar el hilo). */
   onNote?: () => void;
+  /** Mensaje que se está respondiendo (cita). */
+  replyTo?: Message | null;
+  onCancelReply?: () => void;
+  /** Mensaje enviado que se está editando. */
+  editing?: Message | null;
+  onCancelEdit?: () => void;
 }) {
   const [mode, setMode] = useState<"reply" | "note">("reply");
   const [text, setText] = useState("");
@@ -206,9 +220,35 @@ export function Composer({
       if (url) URL.revokeObjectURL(url);
     };
   }, [pending]);
+  /** Borrador que había antes de editar (vuelve al terminar o cancelar). */
+  const draftBeforeEdit = useRef<string | null>(null);
   useEffect(() => {
-    if (mode === "reply") writeDraft(conv.id, text);
-  }, [conv.id, text, mode]);
+    // Mientras se edita (o justo al terminar) el texto no es el borrador.
+    if (mode === "reply" && !editing && draftBeforeEdit.current === null) writeDraft(conv.id, text);
+  }, [conv.id, text, mode, editing]);
+
+  // Editar: el texto del mensaje pasa al cuadro; al terminar vuelve el borrador.
+  useEffect(() => {
+    if (editing) {
+      if (draftBeforeEdit.current === null) draftBeforeEdit.current = readDraft(conv.id);
+      setMode("reply");
+      setPending(null);
+      setText(editing.body);
+      setError("");
+      setTimeout(() => area.current?.focus(), 0);
+    } else if (draftBeforeEdit.current !== null) {
+      const draft = draftBeforeEdit.current;
+      draftBeforeEdit.current = null;
+      writeDraft(conv.id, draft);
+      setText(draft);
+    }
+  }, [editing, conv.id]);
+  useEffect(() => {
+    if (replyTo) {
+      setMode("reply");
+      setTimeout(() => area.current?.focus(), 0);
+    }
+  }, [replyTo]);
 
   const loadQuick = useCallback(() => {
     api<QuickReply[]>("/api/quick-replies")
@@ -348,7 +388,25 @@ export function Composer({
       }
       return;
     }
-    if (await send({ kind: "text", body })) setText("");
+    if (editing) {
+      if (body === editing.body.trim()) return onCancelEdit?.();
+      setBusy(true);
+      setError("");
+      try {
+        await api(`/api/messages/${editing.id}`, { method: "PATCH", body: { body } });
+        onCancelEdit?.();
+        onSent();
+      } catch (e) {
+        setError(errorMessage(e));
+      } finally {
+        setBusy(false);
+      }
+      return;
+    }
+    if (await send({ kind: "text", body, ...(replyTo ? { replyTo: replyTo.id } : {}) })) {
+      setText("");
+      onCancelReply?.();
+    }
   }
 
   async function sendFile(file: File) {
@@ -368,7 +426,9 @@ export function Composer({
         url: up.url,
         caption: up.kind === "audio" ? undefined : caption || undefined,
         filename: up.kind === "document" ? file.name : undefined,
+        ...(replyTo ? { replyTo: replyTo.id } : {}),
       });
+      if (ok) onCancelReply?.();
       if (ok && up.kind === "audio" && caption) await send({ kind: "text", body: caption });
       if (ok) setText("");
       return ok;
@@ -579,6 +639,35 @@ export function Composer({
         </div>
       )}
       <div className="mb-2">{tabs}</div>
+      {!note && (editing || replyTo) && (
+        <div className="mb-2 flex items-center gap-2 rounded-xl border-l-4 border-brand-500 bg-zinc-50 px-3 py-2 text-sm dark:bg-zinc-800/60">
+          {editing ? (
+            <Pencil className="size-4 shrink-0 text-brand-600" />
+          ) : (
+            <Reply className="size-4 shrink-0 text-brand-600" />
+          )}
+          <div className="min-w-0 flex-1">
+            <div className="text-xs font-semibold text-brand-700 dark:text-brand-300">
+              {editing
+                ? "Editando mensaje"
+                : `Respondiendo a ${replyTo?.direction === "in" ? "el cliente" : replyTo?.author === "ia" ? "la IA" : "tu mensaje"}`}
+            </div>
+            <div className="truncate text-xs text-zinc-600 dark:text-zinc-400">
+              {quoteText((editing ?? replyTo) as Message)}
+            </div>
+          </div>
+          <button
+            type="button"
+            className="btn-quiet btn-icon btn-sm"
+            aria-label={editing ? "Cancelar edición" : "Cancelar respuesta"}
+            title="Cancelar (Esc)"
+            disabled={busy}
+            onClick={() => (editing ? onCancelEdit?.() : onCancelReply?.())}
+          >
+            <X />
+          </button>
+        </div>
+      )}
       {pending && !note && (
         <div className="mb-2 flex items-start gap-3 rounded-2xl border border-zinc-200 bg-zinc-50 p-2 dark:border-zinc-800 dark:bg-zinc-950">
           {pending.url && pending.file.type.startsWith("image/") ? (
@@ -701,6 +790,12 @@ export function Composer({
               setPending(null);
               return;
             }
+            if (e.key === "Escape" && (editing || replyTo)) {
+              e.preventDefault();
+              if (editing) onCancelEdit?.();
+              else onCancelReply?.();
+              return;
+            }
             if (e.key === "Enter" && !e.shiftKey) {
               e.preventDefault();
               submit();
@@ -712,9 +807,9 @@ export function Composer({
           className={note ? "btn bg-amber-500 hover:bg-amber-600" : "btn btn-icon"}
           disabled={busy || (!text.trim() && !(pending && !note))}
           onClick={submit}
-          aria-label={note ? "Guardar nota" : "Enviar"}
+          aria-label={note ? "Guardar nota" : editing ? "Guardar cambio" : "Enviar"}
         >
-          {note ? "Guardar nota" : <SendHorizontal />}
+          {note ? "Guardar nota" : editing ? <Check /> : <SendHorizontal />}
         </button>
       </div>
       <ErrorText>{error}</ErrorText>

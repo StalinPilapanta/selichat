@@ -168,3 +168,17 @@ body {
     animation-duration: 0.01ms !important;
   }
 }
+
+/* Mensaje citado: se resalta un momento al saltar a él desde la cita. */
+.msg-flash > div {
+  animation: msg-flash 1.5s ease-out;
+}
+@keyframes msg-flash {
+  0%,
+  40% {
+    box-shadow: 0 0 0 3px var(--color-brand-400, #84cc16);
+  }
+  100% {
+    box-shadow: none;
+  }
+}

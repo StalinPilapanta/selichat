@@ -379,6 +379,66 @@ describe.skipIf(!hasDb)("WhatsApp + bandeja", () => {
     });
   });
 
+  it("responder citando por Meta; editar y eliminar no se puede (salvo quitar uno fallido)", async () => {
+    await webhook(inbound("wamid.IN9", "¿tienen envío a Quito?"));
+    const conv = (await h.call(owner.cookie, "GET", "/api/conversations")).json()[0];
+    const list = async () =>
+      (await h.call(owner.cookie, "GET", `/api/conversations/${conv.id}/messages`)).json() as {
+        id: string;
+        waMessageId: string | null;
+        quoted: { body: string; direction: string } | null;
+        data: Record<string, unknown> | null;
+      }[];
+    const cliente = (await list()).find((m) => m.waMessageId === "wamid.IN9");
+    expect(cliente).toBeTruthy();
+
+    const res = await h.call(owner.cookie, "POST", `/api/conversations/${conv.id}/messages`, {
+      kind: "text",
+      body: "Sí, llegamos a Quito",
+      replyTo: cliente?.id,
+    });
+    expect(res.statusCode, res.body).toBe(201);
+    expect(meta.sent.at(-1)?.body).toMatchObject({ context: { message_id: "wamid.IN9" } });
+    expect(res.json().replyToWaId).toBe("wamid.IN9");
+    const out = (await list()).find((m) => m.id === res.json().id);
+    expect(out?.quoted).toMatchObject({ body: "¿tienen envío a Quito?", direction: "in" });
+
+    // Citar un mensaje de otra conversación (o inexistente) no se permite.
+    const bad = await h.call(owner.cookie, "POST", `/api/conversations/${conv.id}/messages`, {
+      kind: "text",
+      body: "x",
+      replyTo: "00000000-0000-4000-8000-000000000000",
+    });
+    expect(bad.statusCode).toBe(400);
+
+    // La API oficial no permite editar ni eliminar mensajes enviados.
+    const edit = await h.call(owner.cookie, "PATCH", `/api/messages/${res.json().id}`, {
+      body: "Sí, a todo Quito",
+    });
+    expect(edit.statusCode).toBe(409);
+    expect(edit.json().error).toBe("solo_qr");
+    const del = await h.call(owner.cookie, "DELETE", `/api/messages/${res.json().id}`);
+    expect(del.json().error).toBe("solo_qr");
+    // Tampoco se puede tocar un mensaje del cliente.
+    const theirs = await h.call(owner.cookie, "DELETE", `/api/messages/${cliente?.id}`);
+    expect(theirs.statusCode).toBe(403);
+
+    // Uno que falló (nunca llegó) sí se quita de la bandeja, sin llamar a Meta.
+    meta.fail({ status: 400, code: 131026, message: "Message undeliverable" });
+    const failed = await h.call(owner.cookie, "POST", `/api/conversations/${conv.id}/messages`, {
+      kind: "text",
+      body: "mensaje con error",
+    });
+    expect(failed.json().status).toBe("fallido");
+    const calls = meta.sent.length;
+    const quitar = await h.call(owner.cookie, "DELETE", `/api/messages/${failed.json().id}`);
+    expect(quitar.statusCode, quitar.body).toBe(200);
+    expect(quitar.json().data.deletedAt).toBeTruthy();
+    expect(meta.sent.length).toBe(calls);
+    const again = await h.call(owner.cookie, "DELETE", `/api/messages/${failed.json().id}`);
+    expect(again.json().error).toBe("eliminado");
+  });
+
   it("crea plantillas en Meta con ejemplos obligatorios", async () => {
     const noEx = await h.call(owner.cookie, "POST", `/api/channels/${channel.id}/templates`, {
       name: "aviso_reparto",
