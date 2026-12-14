@@ -40,6 +40,7 @@ export interface TelegramConfig {
 /** Avisos que se pueden prender o apagar uno por uno en el panel. */
 export const ALERT_KINDS = [
   "ventas",
+  "cancelados",
   "cancelaciones",
   "humano",
   "quejas",

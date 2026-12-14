@@ -17,6 +17,11 @@ const ALERTS = [
     hint: "Cada pedido de la IA, la tienda web o un asesor.",
   },
   {
+    key: "cancelados",
+    label: "Pedido cancelado",
+    hint: "Un asesor lo canceló, Dropi lo marcó cancelado o venció un apartado.",
+  },
+  {
     key: "cancelaciones",
     label: "El cliente quiere cancelar",
     hint: "La IA se pausa y te pasa el chat para gestionar la cancelación.",
@@ -187,7 +192,7 @@ export default function TelegramPage() {
       <PageHeader
         icon={Send}
         title="Telegram: avisos de tu tienda"
-        description="Entérate al momento de cada venta, de los clientes que quieren cancelar o se quejan, de los chats que pasan a un asesor y de las novedades de envío, más un resumen del día."
+        description="Entérate al momento de cada venta y cada pedido cancelado, de los clientes que quieren cancelar o se quejan, de los chats que pasan a un asesor y de las novedades de envío, más un resumen del día."
         actions={
           <span
             className={`rounded-full px-2.5 py-1 text-xs font-medium ${

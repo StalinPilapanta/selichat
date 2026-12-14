@@ -1,6 +1,8 @@
 import { formatPhone } from "@chatea/shared";
 export type ConversationRow = {
   id: string;
+  /** Cursor de la lista (solo en /api/conversations). */
+  sortAt?: string;
   status: string;
   assignedUserId: string | null;
   botPaused: boolean;

@@ -1,6 +1,6 @@
 import type { FastifyInstance } from "fastify";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { dailySummaryMessage, handoffMessage } from "./telegram/alerts.js";
+import { cancelMessage, dailySummaryMessage, handoffMessage } from "./telegram/alerts.js";
 import { client, hasDb, testApp } from "./test-helpers.js";
 
 /** Telegram simulado: guarda lo enviado; token «bad» no es válido; chat «403» bloqueó al bot. */
@@ -141,6 +141,22 @@ describe.skipIf(!hasDb)("avisos de venta por Telegram", () => {
     expect(ev[0].message).toContain("Aviso de venta enviado por Telegram");
     expect(ev[0].message).toContain("403");
 
+    // Un asesor cancela el pedido: llega la ficha de cancelado, una sola vez.
+    const cancel = await h.call(o.cookie, "PATCH", `/api/orders/${order.json().order.id}`, {
+      cancel: true,
+    });
+    expect(cancel.statusCode, cancel.body).toBe(200);
+    const c0 = tg.sent.length;
+    await pass?.();
+    const cmsgs = tg.sent.slice(c0);
+    expect(cmsgs).toHaveLength(1);
+    expect(cmsgs[0]?.text).toContain("PEDIDO CANCELADO");
+    expect(cmsgs[0]?.text).toContain("<b>Ana Pérez</b>");
+    expect(cmsgs[0]?.text).toContain("Lo canceló un asesor");
+    expect(cmsgs[0]?.text).toContain(`/panel/pedidos?pedido=${order.json().order.id}`);
+    await pass?.();
+    expect(tg.sent.length).toBe(c0 + 1);
+
     // Apagado: las ventas nuevas no se avisan.
     await h.call(o.cookie, "PUT", "/api/integrations/telegram", {
       chatIds: ["555111"],
@@ -183,6 +199,27 @@ describe("avisos de gestión por Telegram (textos)", () => {
     const h = handoffMessage({ ...base, motivo: "asesor", reason: "", pedido: null });
     expect(h).toContain("PIDE HABLAR CON UN ASESOR");
     expect(h).not.toContain("Ver pedido");
+  });
+
+  it("el pedido cancelado dice quién lo canceló y enlaza la conversación", () => {
+    const order = {
+      id: "ped-9",
+      conversationId: "conv-9",
+      customer: { nombre: "Luis", apellido: "Mora", telefono: "0991112233", ciudad: "QUITO" },
+      items: [{ quantity: 2, name: "Mega Red", variant: null }],
+      total: "55.98",
+    } as unknown as Parameters<typeof cancelMessage>[0];
+    const t = cancelMessage(
+      order,
+      { source: "dropi", rawStatus: "CANCELADO", message: "CANCELADO · guía 123" },
+      { tienda: "Mi Tienda", webUrl: "https://selichat.test/" },
+    );
+    expect(t).toContain("PEDIDO CANCELADO</b> · Mi Tienda");
+    expect(t).toContain("<b>Luis Mora</b>");
+    expect(t).toContain("2× Mega Red · $55.98");
+    expect(t).toContain("Cancelado en Dropi");
+    expect(t).toContain('href="https://selichat.test/panel/inbox?c=conv-9"');
+    expect(t).toContain('href="https://selichat.test/panel/pedidos?pedido=ped-9"');
   });
 
   it("el resumen del día muestra ventas, leads y pendientes", () => {

@@ -39,7 +39,11 @@ const listQuery = z.object({
     .enum(["todas", "mias", "sin_asignar", "pausadas", "cerradas", "archivadas"])
     .default("todas"),
   q: z.string().trim().max(80).optional(),
+  /** Página siguiente: `sortAt` e `id` del último chat ya cargado. */
   before: z.iso.datetime().optional(),
+  beforeId: z.uuid().optional(),
+  /** Cuántos traer (al refrescar se piden todos los que ya están en pantalla). */
+  limit: z.coerce.number().int().min(1).max(500).default(50),
 });
 
 const patchBody = z.object({
@@ -196,7 +200,9 @@ export async function inboxRoutes(
   app.get("/api/conversations", { preHandler: anyMember }, async (req, reply) => {
     const q = listQuery.safeParse(req.query);
     if (!q.success) return reply.code(400).send({ error: "datos_invalidos" });
-    const { filter, q: search, before } = q.data;
+    const { filter, q: search, before, beforeId, limit } = q.data;
+    // Orden de la lista: último mensaje (o creación) y el id para desempatar.
+    const sortAt = sql`coalesce(${conversations.lastMessageAt}, ${conversations.createdAt})`;
     const conds = [
       // Las archivadas solo se ven en su filtro (estén abiertas o cerradas).
       filter === "archivadas"
@@ -210,7 +216,11 @@ export async function inboxRoutes(
       filter === "mias" ? eq(conversations.assignedUserId, req.ctx.userId) : undefined,
       filter === "sin_asignar" ? isNull(conversations.assignedUserId) : undefined,
       filter === "pausadas" ? eq(conversations.botPaused, true) : undefined,
-      before ? lt(conversations.lastMessageAt, new Date(before)) : undefined,
+      before
+        ? beforeId
+          ? sql`(${sortAt}, ${conversations.id}) < (${before}::timestamptz, ${beforeId}::uuid)`
+          : sql`${sortAt} < ${before}::timestamptz`
+        : undefined,
       search
         ? or(
             ilike(contacts.name, `%${search}%`),
@@ -221,12 +231,16 @@ export async function inboxRoutes(
     ].filter(Boolean);
     const rows = await withTenant(db, req.ctx.tenantId, (tx) =>
       tx
-        .select(convSelect)
+        .select({
+          ...convSelect,
+          // Cursor exacto (con microsegundos) para pedir la página siguiente sin saltar chats.
+          sortAt: sql<string>`to_char(${sortAt} at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`,
+        })
         .from(conversations)
         .innerJoin(contacts, eq(contacts.id, conversations.contactId))
         .where(and(...conds))
-        .orderBy(desc(sql`coalesce(${conversations.lastMessageAt}, ${conversations.createdAt})`))
-        .limit(50),
+        .orderBy(desc(sortAt), desc(conversations.id))
+        .limit(limit),
     );
     return rows.map((r) => ({ ...r, windowOpen: canWriteFreely(r.qr, r.lastInboundAt) }));
   });

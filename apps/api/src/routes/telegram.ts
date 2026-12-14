@@ -181,7 +181,7 @@ export async function telegramRoutes(
       const r = await sendToChats(
         { botToken, chatIds },
         `✅ <b>Selichat conectado</b>${tienda ? ` · ${tienda}` : ""}\n` +
-          "Aquí te avisaremos las ventas, cancelaciones, chats que pasan a un asesor, quejas, " +
+          "Aquí te avisaremos las ventas, pedidos cancelados, chats que pasan a un asesor, quejas, " +
           "novedades de envío y el resumen del día.",
         opts.fetchImpl,
       );

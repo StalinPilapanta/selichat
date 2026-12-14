@@ -39,6 +39,10 @@ import { EmptyState, ErrorText } from "@/components/ui";
 import { api, errorMessage } from "@/lib/api";
 import { useSession } from "@/lib/auth-client";
 
+/** Chats por página en la lista, y tope de los que se refrescan en tiempo real. */
+const LIST_PAGE = 50;
+const LIST_MAX = 500;
+
 const FILTERS = [
   { key: "todas", label: "Abiertas" },
   { key: "mias", label: "Mías" },
@@ -374,15 +378,71 @@ function Inbox() {
     return () => clearInterval(t);
   }, []);
 
+  /** Chats a pedir al refrescar: los que ya están en pantalla (vuelve a 50 al cambiar filtro). */
+  const listSize = useRef(LIST_PAGE);
+  const [listHasMore, setListHasMore] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const listEnd = useRef<HTMLDivElement>(null);
+  const listQuery = useCallback(() => {
+    const params = new URLSearchParams({ filter });
+    if (q.trim()) params.set("q", q.trim());
+    return params;
+  }, [filter, q]);
+
+  // Filtro o búsqueda nuevos: se empieza otra vez por la primera página.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: se reinicia cuando cambian
+  useEffect(() => {
+    listSize.current = LIST_PAGE;
+  }, [filter, q]);
+
   const loadList = useCallback(async () => {
     try {
-      const params = new URLSearchParams({ filter });
-      if (q.trim()) params.set("q", q.trim());
-      setList(await api<ConversationRow[]>(`/api/conversations?${params}`));
+      const params = listQuery();
+      const size = listSize.current;
+      params.set("limit", String(size));
+      const rows = await api<ConversationRow[]>(`/api/conversations?${params}`);
+      setList(rows);
+      setListHasMore(rows.length === size);
     } catch (e) {
       setError(errorMessage(e));
     }
-  }, [filter, q]);
+  }, [listQuery]);
+
+  /** Siguientes 50 chats (al llegar al final de la lista). */
+  const loadMoreList = useCallback(async () => {
+    const last = list?.at(-1);
+    if (!last?.sortAt || loadingMore || !listHasMore) return;
+    setLoadingMore(true);
+    try {
+      const params = listQuery();
+      params.set("before", last.sortAt);
+      params.set("beforeId", last.id);
+      params.set("limit", String(LIST_PAGE));
+      const rows = await api<ConversationRow[]>(`/api/conversations?${params}`);
+      setList((prev) => {
+        const seen = new Set((prev ?? []).map((c) => c.id));
+        const next = [...(prev ?? []), ...rows.filter((c) => !seen.has(c.id))];
+        listSize.current = Math.min(LIST_MAX, Math.max(LIST_PAGE, next.length));
+        return next;
+      });
+      setListHasMore(rows.length === LIST_PAGE && listSize.current < LIST_MAX);
+    } catch (e) {
+      setError(errorMessage(e));
+    } finally {
+      setLoadingMore(false);
+    }
+  }, [list, listQuery, loadingMore, listHasMore]);
+
+  // Al ver el final de la lista se piden los siguientes.
+  useEffect(() => {
+    const el = listEnd.current;
+    if (!el || !listHasMore) return;
+    const io = new IntersectionObserver((e) => e[0]?.isIntersecting && loadMoreList(), {
+      rootMargin: "200px",
+    });
+    io.observe(el);
+    return () => io.disconnect();
+  }, [listHasMore, loadMoreList]);
 
   const loadNotes = useCallback(async (id: string) => {
     const n = await api<Note[]>(`/api/conversations/${id}/notes`).catch(() => [] as Note[]);
@@ -586,6 +646,18 @@ function Inbox() {
               onSelect={() => select(c.id)}
             />
           ))}
+          {listHasMore && (
+            <div ref={listEnd} className="py-3 text-center">
+              <button
+                type="button"
+                className="btn-quiet text-xs"
+                disabled={loadingMore}
+                onClick={loadMoreList}
+              >
+                {loadingMore ? "Cargando…" : "Cargar más chats"}
+              </button>
+            </div>
+          )}
         </div>
       </aside>
 

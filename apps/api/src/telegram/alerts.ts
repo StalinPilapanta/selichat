@@ -3,6 +3,8 @@
  *
  * - Cancelación, queja o paso a humano: cuando la IA pasa la conversación a un asesor, con el
  *   motivo que eligió (handoff_to_human) y el enlace para abrir la conversación en la bandeja.
+ * - Pedido cancelado: cuando un pedido pasa a cancelado (un asesor desde el panel, Dropi o un
+ *   apartado vencido), una sola vez por pedido, con la ficha y el enlace a la conversación.
  * - Novedad de envío: cada novedad que reporta Dropi (dirección no encontrada, cliente ausente,
  *   rechazo…), una sola vez por evento; queda en el historial del pedido (payload.tipo).
  * - Resumen diario: ventas, leads nuevos y pendientes del día, una vez por día a las 20:00
@@ -294,6 +296,128 @@ export async function notifyTenantNovedades(
   return { sent, failed };
 }
 
+/** Quién canceló el pedido, según la fuente del evento. */
+const CANCEL_BY: Record<string, string> = {
+  humano: "🧑‍💼 Lo canceló un asesor desde el panel",
+  dropi: "📦 Cancelado en Dropi",
+  sistema: "⏰ Cancelado automáticamente",
+  ia: "🤖 Cancelado por la IA",
+};
+
+export function cancelMessage(
+  o: OrderRow,
+  ev: { source: string; rawStatus: string | null; message: string },
+  ctx: { tienda: string; webUrl: string },
+) {
+  const c = o.customer;
+  const nombre = [c.nombre, c.apellido].filter(Boolean).join(" ") || "Sin nombre";
+  const detalle = (ev.source === "dropi" ? ev.rawStatus || ev.message : ev.message).trim();
+  return [
+    `❌ <b>PEDIDO CANCELADO</b>${ctx.tienda ? ` · ${esc(ctx.tienda)}` : ""}`,
+    "",
+    `👤 <b>${esc(nombre)}</b>`,
+    c.telefono ? `📲 ${esc(localPhone(c.telefono))}` : "",
+    `🛍️ ${esc(itemsText(o.items) || "—")} · ${money(o.total)}`,
+    `📍 ${esc([c.ciudad, c.provincia].filter(Boolean).join(", ") || "—")}`,
+    CANCEL_BY[ev.source] ?? "🚫 Cancelado",
+    detalle ? `📝 ${esc(detalle.length > 300 ? `${detalle.slice(0, 300)}…` : detalle)}` : "",
+    "",
+    o.conversationId
+      ? "<i>Escríbele al cliente si quieres recuperar la venta.</i>"
+      : "<i>Este pedido no tiene chat en Selichat.</i>",
+    "",
+    [
+      o.conversationId
+        ? `<a href="${esc(`${panel(ctx.webUrl)}/inbox?c=${o.conversationId}`)}">Abrir conversación</a>`
+        : "",
+      `<a href="${esc(`${panel(ctx.webUrl)}/pedidos?pedido=${o.id}`)}">Ver pedido</a>`,
+    ]
+      .filter(Boolean)
+      .join(" · "),
+  ]
+    .filter((l, i, all) => l !== "" || (i > 0 && all[i - 1] !== ""))
+    .join("\n")
+    .trim();
+}
+
+/** Avisa los pedidos que pasaron a cancelado (una vez por pedido, venga de donde venga). */
+export async function notifyTenantCancelados(
+  deps: TelegramDeps,
+  tenantId: string,
+  now = new Date(),
+) {
+  const cfg = await loadTelegram(deps, tenantId).catch(() => null);
+  if (!cfg?.enabled || !cfg.alerts.cancelados || !cfg.botToken || !cfg.chatIds.length)
+    return { sent: 0, failed: 0 };
+  const since = new Date(
+    Math.max(Date.parse(cfg.activatedAt ?? "") || 0, now.getTime() - NOVEDAD_MAX_AGE_MS),
+  );
+  const rows = await withTenant(deps.db, tenantId, (tx) =>
+    tx
+      .select({
+        eventId: orderEvents.id,
+        source: orderEvents.source,
+        rawStatus: orderEvents.rawStatus,
+        message: orderEvents.message,
+        order: orders,
+      })
+      .from(orderEvents)
+      .innerJoin(orders, eq(orders.id, orderEvents.orderId))
+      .where(
+        and(
+          eq(orderEvents.stage, "cancelado"),
+          ne(orderEvents.source, "telegram"),
+          // Sigue cancelado (si lo reactivaron antes del aviso, ya no se avisa).
+          eq(orders.stage, "cancelado"),
+          gte(orderEvents.createdAt, since),
+          sql`not exists (select 1 from ${orderEvents} t where t.order_id = ${orders.id}
+                and t.source = 'telegram' and t.payload->>'tipo' = 'cancelado'
+                and t.payload->>'enviado' = 'true')`,
+          sql`(select count(*) from ${orderEvents} t where t.order_id = ${orders.id}
+                and t.source = 'telegram' and t.payload->>'tipo' = 'cancelado') < ${MAX_ATTEMPTS}`,
+        ),
+      )
+      // El primer evento de cancelación de cada pedido es el que dice quién lo canceló.
+      .orderBy(orderEvents.createdAt)
+      .limit(50),
+  );
+  if (!rows.length) return { sent: 0, failed: 0 };
+  const tienda = await storeName(deps.db, tenantId);
+  let sent = 0;
+  let failed = 0;
+  const seen = new Set<string>();
+  for (const r of rows) {
+    if (seen.has(r.order.id)) continue;
+    seen.add(r.order.id);
+    let enviado = true;
+    let message = "Aviso de pedido cancelado enviado por Telegram.";
+    try {
+      const res = await sendToChats(
+        cfg,
+        cancelMessage(r.order, r, { tienda, webUrl: deps.webUrl }),
+        deps.fetchImpl,
+      );
+      if (res.errors.length) message += ` No llegó a: ${res.errors.join(" · ")}`;
+      sent++;
+    } catch (e) {
+      enviado = false;
+      failed++;
+      message = `Falló el aviso de pedido cancelado por Telegram: ${(e as Error).message}`;
+    }
+    await withTenant(deps.db, tenantId, (tx) =>
+      tx.insert(orderEvents).values({
+        orderId: r.order.id,
+        source: "telegram",
+        stage: r.order.stage,
+        message: message.slice(0, 500),
+        payload: { aviso: "telegram", tipo: "cancelado", ref: r.eventId, enviado },
+      }),
+    );
+    if (!enviado && /token del bot no es válido/.test(message)) break;
+  }
+  return { sent, failed };
+}
+
 export interface DailySummary {
   ventas: number;
   total: number;
@@ -401,7 +525,7 @@ export async function notifyDailySummary(deps: TelegramDeps, tenantId: string, n
   return true;
 }
 
-/** Pasada por las tiendas con Telegram activo: ventas, novedades y resúmenes. */
+/** Pasada por las tiendas con Telegram activo: ventas, cancelados, novedades y resúmenes. */
 export async function runTelegramSales(deps: TelegramDeps, now = new Date()) {
   const tenants = await deps.db.select({ id: telegramTenants.tenantId }).from(telegramTenants);
   let sent = 0;
@@ -409,10 +533,11 @@ export async function runTelegramSales(deps: TelegramDeps, now = new Date()) {
   for (const { id } of tenants) {
     const r = await notifyTenantSales(deps, id, now).catch(() => ({ sent: 0, failed: 1 }));
     const n = await notifyTenantNovedades(deps, id, now).catch(() => ({ sent: 0, failed: 1 }));
+    const x = await notifyTenantCancelados(deps, id, now).catch(() => ({ sent: 0, failed: 1 }));
     await notifyAgencySummary(deps, id, now).catch(() => false);
     await notifyDailySummary(deps, id, now).catch(() => false);
-    sent += r.sent + n.sent;
-    failed += r.failed + n.failed;
+    sent += r.sent + n.sent + x.sent;
+    failed += r.failed + n.failed + x.failed;
   }
   return { sent, failed };
 }
