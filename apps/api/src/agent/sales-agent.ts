@@ -32,6 +32,7 @@ import {
   createOrderFromConversation,
   type DropiDeps,
   loadDropi,
+  lowDeliveryBuyer,
   quantityFor,
   resolvePlace,
   uploadOrder,
@@ -313,6 +314,7 @@ async function salesTurn(
             carrier: schema.orders.carrier,
             total: schema.orders.total,
             currency: schema.orders.currency,
+            compromiso: sql<boolean>`exists (select 1 from ${schema.orderEvents} e where e.order_id = ${schema.orders.id} and e.payload->>'tipo' = ${COMPROMISO})`,
           })
           .from(schema.orders)
           .where(eq(schema.orders.conversationId, conversationId))
@@ -358,6 +360,20 @@ async function salesTurn(
               }
             : {}),
           handoff: (reason, motivo) => handoff(deps, tenantId, conversationId, reason, motivo),
+          ...(dropi?.config.options.commitment.enabled
+            ? {
+                lowDelivery: async () => {
+                  const low = await lowDeliveryBuyer(
+                    dropi.client,
+                    contact.phone,
+                    dropi.config.options.commitment,
+                  );
+                  if (!low) return null;
+                  await markCommitment(db, tenantId, conversationId, low);
+                  return { entregas: low.deliveryRate };
+                },
+              }
+            : {}),
           reportPickup: async (withPhoto) => {
             const r = await withTenant(db, tenantId, (tx) =>
               markPickedUp(tx, { conversationId }, { source: "ia", withPhoto }),
@@ -565,6 +581,33 @@ async function saveCheckout(
     else if (state.etapa === "confirmado") await advanceLead(tx, conversationId, "ganado");
     else if (state.etapa === "cancelado")
       await advanceLead(tx, conversationId, "perdido", { lostReason: "cancelo" });
+  });
+}
+
+/** Tipo del evento del pedido que marca que se pidió compromiso de entrega. */
+const COMPROMISO = "compromiso";
+
+/** Deja en el historial del pedido que la IA pidió compromiso (y por qué). */
+async function markCommitment(
+  db: Database,
+  tenantId: string,
+  conversationId: string,
+  low: { deliveryRate: number; returnRate: number | null; label: string },
+) {
+  await withTenant(db, tenantId, async (tx) => {
+    const [o] = await tx
+      .select({ id: schema.orders.id })
+      .from(schema.orders)
+      .where(eq(schema.orders.conversationId, conversationId))
+      .orderBy(desc(schema.orders.createdAt))
+      .limit(1);
+    if (!o) return;
+    await tx.insert(schema.orderEvents).values({
+      orderId: o.id,
+      source: "ia",
+      message: `Huella con devoluciones: recibe el ${low.deliveryRate}% de sus pedidos${low.label ? ` (${low.label})` : ""}. La IA le pidió comprometerse a recibirlo.`,
+      payload: { tipo: COMPROMISO, ...low },
+    });
   });
 }
 

@@ -5,6 +5,7 @@
 import { type Database, schema, type Tx, withTenant } from "@chatea/db";
 import {
   type CheckoutState,
+  type CommitmentRules,
   chosenDelivery,
   DROPI_COUNTRIES,
   type DropiCountry,
@@ -456,6 +457,42 @@ export function evaluateGlobalRisk(f: DropiFingerprint, rules: DropiOptions["ris
 export async function buyerRisk(client: DropiApi, phone: string, rules: DropiOptions["risk"]) {
   if (client.fingerprint) return evaluateGlobalRisk(await client.fingerprint(phone), rules);
   return evaluateRisk(await buyerHistory(client, phone), rules);
+}
+
+/** Cliente con pocas entregas según su huella, para pedirle compromiso de recibir el pedido. */
+export interface LowDelivery {
+  /** % de pedidos que recibe. */
+  deliveryRate: number;
+  /** % de devoluciones (huella de Dropi; null con el historial de la tienda). */
+  returnRate: number | null;
+  /** Etiqueta de Dropi («Riesgo alto», «Comprador frecuente»…) o "". */
+  label: string;
+}
+
+/**
+ * ¿Hay que pedirle compromiso de entrega? Huella global de Dropi (MCP) o, por token, su
+ * historial en la tienda (desde 2 pedidos finalizados). Sin datos nunca se activa.
+ */
+export async function lowDeliveryBuyer(
+  client: DropiApi,
+  phone: string,
+  rules: CommitmentRules,
+): Promise<LowDelivery | null> {
+  if (!rules.enabled) return null;
+  if (client.fingerprint) {
+    const f = await client.fingerprint(phone);
+    const hasData = (f.deliveryProbability ?? 0) > 0 || (f.returnProbability ?? 0) > 0;
+    if (!f.found || !hasData) return null;
+    const rate = f.deliveryProbability ?? 0;
+    return rate < rules.maxDeliveryRate
+      ? { deliveryRate: rate, returnRate: f.returnProbability, label: f.riskLabel || f.buyerType }
+      : null;
+  }
+  const h = await buyerHistory(client, phone);
+  if (h.delivered + h.returned < 2 || h.deliveryRate == null) return null;
+  return h.deliveryRate < rules.maxDeliveryRate
+    ? { deliveryRate: h.deliveryRate, returnRate: null, label: "" }
+    : null;
 }
 
 // ---------- Pedido duplicado en Dropi (mismo teléfono, últimos días) ----------

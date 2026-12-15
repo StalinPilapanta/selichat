@@ -1125,7 +1125,12 @@ describe.skipIf(!hasDb)("pedidos y Dropi (IA confirma → Dropi → webhook)", (
   it("error al subir, corrección y reintento; riesgo que aprueba el dueño", async () => {
     const s = await store(
       "reintento",
-      { autoUpload: false, risk: { enabled: true, minDeliveryRate: 50, minOrders: 2 } },
+      {
+        autoUpload: false,
+        risk: { enabled: true, minDeliveryRate: 50, minOrders: 2 },
+        // Sin compromiso: su consulta al confirmar dejaría el historial en caché antes de cambiarlo.
+        commitment: { enabled: false, maxDeliveryRate: 50 },
+      },
       {
         name: "Colágeno",
         price: "30.00",

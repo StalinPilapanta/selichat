@@ -61,6 +61,7 @@ export default function DropiPage() {
         ...DEFAULTS,
         ...i.options,
         risk: { ...DEFAULTS.risk, ...i.options?.risk },
+        commitment: { ...DEFAULTS.commitment, ...i.options?.commitment },
         // El API ya devuelve los avisos en el formato nuevo (migra la configuración anterior).
         notices: dropiOptionsSchema.shape.notices.parse(i.options?.notices ?? {}),
       });
@@ -123,6 +124,8 @@ export default function DropiPage() {
     setOptions((o) => ({ ...o, [k]: v }));
   const setRisk = (patch: Partial<DropiOptions["risk"]>) =>
     setOptions((o) => ({ ...o, risk: { ...o.risk, ...patch } }));
+  const setCommitment = (patch: Partial<DropiOptions["commitment"]>) =>
+    setOptions((o) => ({ ...o, commitment: { ...o.commitment, ...patch } }));
   const setNotices = (patch: Partial<DropiOptions["notices"]>) =>
     setOptions((o) => ({ ...o, notices: { ...o.notices, ...patch } }));
 
@@ -348,6 +351,47 @@ export default function DropiPage() {
                 </label>
               )}
             </div>
+          )}
+        </section>
+
+        <section className="card space-y-3">
+          <h2 className="font-medium">Compromiso de entrega</h2>
+          <label className="flex items-start gap-2 text-sm">
+            <input
+              type="checkbox"
+              className="mt-1"
+              checked={options.commitment.enabled}
+              onChange={(e) => setCommitment({ enabled: e.target.checked })}
+            />
+            <span>
+              La IA pide compromiso a clientes con devoluciones
+              <span className="block text-xs text-zinc-500">
+                Al cerrar la venta se consulta la huella del cliente
+                {mcp
+                  ? " en Dropi (sus pedidos en todas las tiendas)"
+                  : " (sus pedidos en tu tienda)"}
+                . Si recibe menos del % indicado, la IA le comenta con tacto que tuvo devoluciones y
+                le pide comprometerse a recibir o retirar el pedido, sin mencionar porcentajes.
+                Queda anotado en el historial del pedido. Sin pedidos anteriores no se activa.
+              </span>
+            </span>
+          </label>
+          {options.commitment.enabled && (
+            <label className="block max-w-xs text-sm">
+              <span className="label">Pedir compromiso si recibe menos del (%)</span>
+              <input
+                className="input"
+                type="number"
+                min={1}
+                max={100}
+                value={options.commitment.maxDeliveryRate}
+                onChange={(e) =>
+                  setCommitment({
+                    maxDeliveryRate: Math.min(100, Math.max(1, Number(e.target.value) || 1)),
+                  })
+                }
+              />
+            </label>
           )}
         </section>
 

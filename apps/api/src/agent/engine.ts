@@ -38,7 +38,7 @@ const { products, productTriggers } = schema;
 /** Cómo debe usar el modelo las herramientas (se suma al prompt). */
 export const TOOLS_PROMPT = `Herramientas:
 - update_order_data: registra cada dato del pedido apenas el cliente lo dé (nombre, teléfono, provincia, ciudad, dirección, cantidad u oferta, variante). En "cantidad" escribe primero el número de unidades de la oferta elegida (p. ej. "2 unidades - oferta $35"), aunque el cliente la nombre por su precio. Llama a la herramienta y luego responde.
-- confirm_order: cuando estén todos los datos obligatorios y el cliente haya aceptado el resumen del pedido.
+- confirm_order: cuando estén todos los datos obligatorios y el cliente haya aceptado el resumen del pedido. Si devuelve "compromiso", sigue esas indicaciones en tu respuesta.
 - send_media: envía una imagen, video o audio del producto por su número de recurso cuando ayude a vender (no repitas uno ya enviado).
 - change_product: solo si el cliente quiere otro producto de la tienda en lugar del actual (ver «Otros productos de la tienda»).
 - handoff_to_human: pasa la conversación a un asesor. Indica el motivo: "cancelacion" si el cliente quiere cancelar o anular su pedido (no lo canceles tú ni insistas más de una vez), "queja" si está molesto o hace un reclamo, "asesor" si pide hablar con una persona, "otro" si pregunta algo que no está en tus instrucciones.
@@ -352,6 +352,11 @@ export interface TurnIO {
    * detiene los recordatorios y avisa al dueño. withPhoto = acaba de mandar el comprobante.
    */
   reportPickup?(withPhoto: boolean): Promise<{ ok: boolean; reason?: string }>;
+  /**
+   * Al confirmar: si la huella del cliente muestra pocas entregas (menos del % de la tienda),
+   * lo registra en el pedido y devuelve su % de entregas; si no, null.
+   */
+  lowDelivery?(): Promise<{ entregas: number } | null>;
   /** Inventario propio: ¿alcanza el stock para lo que pide? (unidades según la oferta). */
   checkStock?(state: CheckoutState): Promise<{ ok: boolean; pide: number; disponible: number }>;
 }
@@ -450,6 +455,42 @@ export const PICKUP_PROMPT = `El pedido está en la agencia esperando que el cli
 - report_pickup: si el cliente dice que YA retiró el paquete ("ya lo retiré", "ya me lo dieron", "ya fui a la agencia y me lo entregaron"), llámala con conComprobante=false. Luego agradécele y pídele una foto de la guía o del comprobante de retiro, explicándole que es para que Servientrega lo registre (así no le siguen llegando recordatorios). Si dice que lo retirará después, NO la uses.
 - Cuando el cliente envíe esa foto (una imagen de la guía, el paquete con la guía o el comprobante) después de decir que retiró, llama report_pickup con conComprobante=true y agradécele. No vuelvas a pedirla si ya la mandó.`;
 
+/** Tiempo máximo para consultar la huella al confirmar (la respuesta no espera más). */
+const HUELLA_BUDGET_MS = 8_000;
+
+const retiro = (agencia: boolean) =>
+  agencia ? "retirar el pedido en la agencia" : "recibir el pedido";
+
+/** Lo que devuelve confirm_order cuando el cliente tiene historial de devoluciones. */
+export const COMMITMENT_PROMPT = (agencia: boolean) =>
+  `IMPORTANTE: este cliente tiene devoluciones en pedidos anteriores (otras tiendas incluidas). Después de copiar el texto "entrega", en un mensaje aparte y con calidez, pídele su compromiso de ${retiro(agencia)}:
+- Cuéntale con tacto que en el sistema de envíos aparecen algunas devoluciones en sus pedidos anteriores. No lo acuses, no lo regañes y no menciones porcentajes, "huella" ni "riesgo".
+- Explícale por qué importa: cada devolución genera costos de envío y de regreso para la tienda, y con más devoluciones las transportadoras pueden dejar de aceptarle pedidos con pago contra entrega.
+- Recuérdale lo que gana al ${retiro(agencia)} (su producto y sus beneficios) y que ya está separado para él.
+- Pídele que esté pendiente del celular para la llamada de la transportadora y que tenga listo el pago.
+- Termina con una pregunta directa: si se compromete a ${retiro(agencia)}.`;
+
+/** En los turnos siguientes, mientras el pedido no se entrega. */
+export const COMMITMENT_FOLLOWUP = (agencia: boolean) =>
+  `Compromiso de entrega: este cliente tiene devoluciones en pedidos anteriores y ya se le pidió comprometerse a ${retiro(agencia)} (el objetivo es que esta venta no termine en devolución).
+- Si se compromete, agradécele y refuerza: que esté atento al celular y tenga listo el pago.
+- Si duda, pone excusas o pregunta por qué, responde con empatía, resuelve su duda y vuelve a pedir el compromiso con amabilidad; sé persuasivo, recordándole el valor del producto, sin presionar de forma agresiva.
+- Si ya no lo quiere, intenta retenerlo una vez; si insiste, pasa a un asesor con handoff_to_human (motivo cancelacion).
+- No menciones porcentajes, "huella" ni "riesgo".`;
+
+/** Etapas en las que el pedido todavía puede terminar en devolución. */
+const COMMITMENT_STAGES = new Set([
+  "pendiente_subida",
+  "revision",
+  "error_subida",
+  "por_confirmar",
+  "confirmado",
+  "guia_generada",
+  "en_transito",
+  "en_oficina",
+  "novedad",
+]);
+
 export interface TurnInput {
   resolved: ResolvedModel;
   /** Pedido de la conversación (para responder en la posventa). */
@@ -460,6 +501,8 @@ export interface TurnInput {
     carrier: string | null;
     total: string;
     currency: string;
+    /** Se le pidió compromiso de entrega (huella con devoluciones). */
+    compromiso?: boolean;
   } | null;
   /** La tienda solo envía a agencia: la agencia reemplaza a la dirección (obligatoria). */
   agencyOnly?: boolean;
@@ -569,6 +612,10 @@ ${describeCheckout(t.checkout, rules)}${
     ? `\nEstado del pedido: ${ORDER_STAGES[t.order.stage as OrderStage] ?? t.order.stage}${t.order.dropiOrderId ? ` · Dropi #${t.order.dropiOrderId}` : ""}${t.order.trackingCode ? ` · guía ${t.order.trackingCode}` : ""}${t.order.carrier ? ` · ${t.order.carrier}` : ""} · total ${t.order.total} ${t.order.currency}`
     : ""
 }${pickupOn ? `\n${PICKUP_PROMPT}` : ""}${
+  t.order?.compromiso && COMMITMENT_STAGES.has(t.order.stage)
+    ? `\n${COMMITMENT_FOLLOWUP(t.order.stage === "en_oficina" || Boolean(t.checkout.agencia?.trim()))}`
+    : ""
+}${
   locDomicilio || locAgencia
     ? `\n\nUbicación del cliente:\n${LOCATION_PROMPT(locDomicilio, locAgencia)}${
         first
@@ -644,7 +691,17 @@ ${describeCheckout(t.checkout, rules)}${
         }
         state = { ...state, etapa: "confirmado" };
         await t.io.saveCheckout(state, CONFIRMED_LABEL);
-        return { ok: true, entrega: local ? localDeliveryText(state, local) : deliveryText(state) };
+        const entrega = local ? localDeliveryText(state, local) : deliveryText(state);
+        // Huella con devoluciones: pedir compromiso de recibirlo (sin demorar la respuesta).
+        const low = t.io.lowDelivery
+          ? await Promise.race([
+              t.io.lowDelivery().catch(() => null),
+              new Promise<null>((r) => setTimeout(() => r(null), HUELLA_BUDGET_MS)),
+            ])
+          : null;
+        return low
+          ? { ok: true, entrega, compromiso: COMMITMENT_PROMPT(Boolean(state.agencia?.trim())) }
+          : { ok: true, entrega };
       },
     }),
     handoff_to_human: tool({

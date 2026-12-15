@@ -124,6 +124,17 @@ export const riskRulesSchema = z.object({
 export type RiskRules = z.infer<typeof riskRulesSchema>;
 
 /**
+ * Compromiso de entrega: al cerrar la venta, si la huella del cliente muestra pocas entregas,
+ * la IA le comenta que tuvo devoluciones y le pide comprometerse a recibir el pedido.
+ */
+export const commitmentSchema = z.object({
+  enabled: z.boolean().default(true),
+  /** Se activa si recibe menos de este % de sus pedidos. */
+  maxDeliveryRate: z.number().int().min(1).max(100).default(50),
+});
+export type CommitmentRules = z.infer<typeof commitmentSchema>;
+
+/**
  * Avisos por WhatsApp al cliente según el estado del pedido (agente logístico).
  * Cada aviso tiene texto editable con variables y, para cuando pasaron más de 24 h desde el
  * último mensaje del cliente, una plantilla aprobada de WhatsApp.
@@ -402,6 +413,8 @@ export const dropiOptionsSchema = z.object({
   /** Estado con el que se crea la orden en Dropi. */
   initialStatus: z.enum(["PENDIENTE CONFIRMACION", "PENDIENTE"]).default("PENDIENTE CONFIRMACION"),
   risk: riskRulesSchema.default({ enabled: false, minDeliveryRate: 50, minOrders: 2 }),
+  /** La IA pide compromiso de entrega a clientes con devoluciones (huella). */
+  commitment: commitmentSchema.prefault({}),
   /** No subir si ya hay en Dropi un pedido activo con ese teléfono en estos días (0 = no revisar). */
   duplicateDays: z.number().int().min(0).max(30).default(3),
   /** Cotizar el envío antes de subir (cuenta conectada por MCP); sin cobertura no se sube. */
