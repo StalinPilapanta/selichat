@@ -94,8 +94,31 @@ export function splitPhone(waId: string): { code: string; number: string } {
   return { code: d.slice(0, len), number: d.slice(len) };
 }
 
-/** +593 991234567: código de país separado del número. */
+/**
+ * Clientes de Messenger e Instagram: Meta no da su teléfono, solo un id por página. Se guardan
+ * en contacts.phone como «fb:PSID» o «ig:IGSID» para no mezclarlos con números de WhatsApp.
+ */
+export const META_PREFIX = { messenger: "fb:", instagram: "ig:" } as const;
+export type MetaNetwork = keyof typeof META_PREFIX;
+
+/** Red del contacto según su id guardado: whatsapp (teléfono), messenger o instagram. */
+export function contactNetwork(phone: string): "whatsapp" | MetaNetwork {
+  if (phone.startsWith(META_PREFIX.messenger)) return "messenger";
+  if (phone.startsWith(META_PREFIX.instagram)) return "instagram";
+  return "whatsapp";
+}
+
+/** ¿El contacto tiene teléfono de verdad? (no es un id de Messenger o Instagram). */
+export const hasPhone = (phone: string) => contactNetwork(phone) === "whatsapp";
+
+/** id de Meta del contacto («fb:123» → «123»). */
+export const metaUserId = (phone: string) => phone.replace(/^(fb|ig):/, "");
+
+/** +593 991234567: código de país separado del número (Messenger/Instagram: el nombre de la red). */
 export function formatPhone(waId: string): string {
+  const net = contactNetwork(waId);
+  if (net === "messenger") return "Messenger";
+  if (net === "instagram") return "Instagram";
   const { code, number } = splitPhone(waId);
   if (!number) return "";
   return code ? `+${code} ${number}` : `+${number}`;

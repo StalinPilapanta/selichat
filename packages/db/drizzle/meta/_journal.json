@@ -246,6 +246,13 @@
       "when": 1796949750219,
       "tag": "0034_conversaciones_archivadas",
       "breakpoints": true
+    },
+    {
+      "idx": 35,
+      "version": "7",
+      "when": 1797346639067,
+      "tag": "0035_canales_meta",
+      "breakpoints": true
     }
   ]
 }

@@ -1,6 +1,19 @@
 import { schema, type Tx } from "@chatea/db";
-import { decryptSecret, normalizeRecipient, windowOpen } from "@chatea/shared";
-import { and, desc, eq, inArray, sql } from "drizzle-orm";
+import {
+  decryptSecret,
+  formatPhone,
+  metaUserId,
+  normalizeRecipient,
+  windowOpen,
+} from "@chatea/shared";
+import { and, desc, eq, inArray, lte, sql } from "drizzle-orm";
+import {
+  downloadMetaMedia,
+  INSTAGRAM_KIND,
+  isMetaKind,
+  MetaPages,
+  type ParsedMeta,
+} from "../meta/pages.js";
 import { attachPendingOrder } from "../orders/web.js";
 import type { InboxEvent } from "../realtime.js";
 import { reopenOnInbound } from "../services/leads.js";
@@ -35,6 +48,18 @@ export function graphFor(ch: Channel, cfg: WaConfig) {
   });
 }
 
+/** Messenger / Instagram: envía con el token de la página (guardado en accessTokenEnc). */
+export function metaFor(ch: Channel, cfg: WaConfig) {
+  return new MetaPages({
+    accessToken: decryptSecret(ch.accessTokenEnc, cfg.encryptionKey),
+    version: cfg.graphVersion,
+    fetchImpl: cfg.fetchImpl,
+  });
+}
+
+/** ¿Canal de Messenger o Instagram? Ventana de 24 h como WhatsApp oficial, sin plantillas. */
+export const isMeta = (ch: Pick<Channel, "kind">) => isMetaKind(ch.kind);
+
 /** ¿Canal conectado por QR (no oficial)? No tiene ventana de 24 h ni plantillas. */
 export const isQr = (ch: Pick<Channel, "kind">) => ch.kind === QR_KIND;
 
@@ -51,8 +76,17 @@ export function evolutionFor(cfg: WaConfig) {
   return new Evolution(cfg.evolution);
 }
 
-/** Descarga un archivo recibido, por el canal que lo trajo (Meta o QR). */
-export function downloadChannelMedia(ch: Channel, cfg: WaConfig, mediaId: string) {
+/**
+ * Descarga un archivo recibido, por el canal que lo trajo (WhatsApp oficial, QR o Messenger /
+ * Instagram, que mandan el enlace del archivo en vez de un id).
+ */
+export function downloadChannelMedia(
+  ch: Channel,
+  cfg: WaConfig,
+  mediaId: string,
+  url?: string | null,
+) {
+  if (isMeta(ch)) return downloadMetaMedia(url ?? "", cfg.fetchImpl);
   return isQr(ch)
     ? evolutionFor(cfg).downloadMedia(ch.phoneNumberId, mediaId)
     : graphFor(ch, cfg).downloadMedia(mediaId);
@@ -214,7 +248,7 @@ export async function ingestWebhook(
       conversationId: conv.id,
       messageId: inserted.id,
       inbound: {
-        from: contact.name || contact.profileName || `+${contact.phone}`,
+        from: contact.name || contact.profileName || formatPhone(contact.phone),
         preview: previewOf(m.type, m.body).slice(0, 140),
         botActive: !after?.botPaused,
       },
@@ -255,6 +289,7 @@ export async function ingestOwnMessages(
   tx: Tx,
   ch: Channel,
   own: OwnMessage[],
+  reason = "Respondiste desde el celular: la IA quedó en pausa en este chat.",
 ): Promise<InboxEvent[]> {
   const events: InboxEvent[] = [];
   for (const m of own) {
@@ -305,10 +340,53 @@ export async function ingestOwnMessages(
         lastMessageAt: m.timestamp,
         lastMessagePreview: previewOf(m.type, m.body),
         botPaused: true,
-        handoffReason: "Respondiste desde el celular: la IA quedó en pausa en este chat.",
+        handoffReason: reason,
       })
       .where(eq(conversations.id, conv.id));
     events.push({ type: "message", conversationId: conv.id, messageId: inserted.id });
+  }
+  return events;
+}
+
+/**
+ * Messenger / Instagram: lo que llegó por el webhook. Mensajes y estados como WhatsApp; los
+ * ecos (mensajes de la página) que no envió Selichat los escribió alguien desde Facebook,
+ * Instagram o Business Suite: se guardan como del equipo y la IA se pausa en ese chat.
+ */
+export async function ingestMeta(tx: Tx, ch: Channel, parsed: ParsedMeta) {
+  const events = await ingestWebhook(tx, ch, parsed);
+  const echoes = parsed.echoes.filter(
+    (e) => e.phoneNumberId === ch.phoneNumberId && (!e.appId || e.appId !== ch.metaAppId),
+  );
+  if (echoes.length)
+    events.push(
+      ...(await ingestOwnMessages(
+        tx,
+        ch,
+        echoes,
+        `Respondiste desde ${ch.kind === INSTAGRAM_KIND ? "Instagram" : "Facebook"}: la IA quedó en pausa en este chat.`,
+      )),
+    );
+  for (const r of parsed.reads.filter((x) => x.phoneNumberId === ch.phoneNumberId)) {
+    const rows = await tx
+      .update(messages)
+      .set({ status: "leido" })
+      .where(
+        and(
+          eq(messages.direction, "out"),
+          inArray(messages.status, ["enviado", "entregado"]),
+          lte(messages.sentAt, r.watermark),
+          sql`${messages.conversationId} in (select cv.id from conversations cv join contacts ct on ct.id = cv.contact_id where cv.channel_id = ${ch.id} and ct.phone = ${r.contact})`,
+        ),
+      )
+      .returning({ id: messages.id, conversationId: messages.conversationId });
+    for (const m of rows)
+      events.push({
+        type: "status",
+        conversationId: m.conversationId,
+        messageId: m.id,
+        status: "leido",
+      });
   }
   return events;
 }
@@ -523,6 +601,20 @@ export async function showTyping(tx: Tx, cfg: WaConfig, conversationId: string) 
     .limit(1);
   if (!row?.waId) return false;
   try {
+    if (isMeta(row.channel)) {
+      const [c] = await tx
+        .select({ phone: contacts.phone })
+        .from(conversations)
+        .innerJoin(contacts, eq(contacts.id, conversations.contactId))
+        .where(eq(conversations.id, conversationId));
+      if (!c) return false;
+      await metaFor(row.channel, cfg).senderAction(
+        row.channel.wabaId,
+        metaUserId(c.phone),
+        "typing_on",
+      );
+      return true;
+    }
     if (isQr(row.channel)) {
       const [c] = await tx
         .select({ phone: contacts.phone })
@@ -593,7 +685,9 @@ export async function sendToConversation(
   let waMessageId: string | null = null;
   let error: { code?: number; title?: string; detail?: string } | null = null;
   try {
-    if (isQr(row.channel)) {
+    if (isMeta(row.channel)) {
+      waMessageId = await sendMeta(row.channel, cfg, metaUserId(row.phone), input);
+    } else if (isQr(row.channel)) {
       // Por QR no existen las plantillas: se envía su texto ya armado.
       waMessageId = await evolutionFor(cfg).send(
         row.channel.phoneNumberId,
@@ -624,7 +718,9 @@ export async function sendToConversation(
       title: g.windowClosed
         ? "Ventana de 24 h cerrada"
         : g.tokenInvalid
-          ? "Token de WhatsApp inválido"
+          ? isMeta(row.channel)
+            ? "Token de la página inválido"
+            : "Token de WhatsApp inválido"
           : isQr(row.channel)
             ? "WhatsApp (QR) no envió el mensaje"
             : "Meta rechazó el mensaje",
@@ -648,4 +744,26 @@ export async function sendToConversation(
     .set({ lastMessageAt: now, lastMessagePreview: previewOf(type, body), status: "abierta" })
     .where(eq(conversations.id, conversationId));
   return saved ?? null;
+}
+
+/** Tipo de adjunto de Messenger / Instagram (los documentos van como «file»). */
+const META_ATTACHMENT = { image: "image", video: "video", audio: "audio", document: "file" };
+
+/**
+ * Envía por Messenger / Instagram. No hay plantillas (se manda su texto) y un adjunto no lleva
+ * leyenda: el texto sale en un segundo mensaje. Devuelve el id del primero.
+ */
+async function sendMeta(ch: Channel, cfg: WaConfig, to: string, input: SendInput) {
+  const api = metaFor(ch, cfg);
+  const page = ch.wabaId;
+  if (input.kind !== "media")
+    return api.send(page, to, { text: input.kind === "text" ? input.body : input.preview });
+  const id = await api.send(page, to, {
+    attachment: {
+      type: META_ATTACHMENT[input.mediaType],
+      payload: { url: input.url, is_reusable: true },
+    },
+  });
+  if (input.caption?.trim()) await api.send(page, to, { text: input.caption });
+  return id;
 }

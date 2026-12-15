@@ -1,0 +1,1 @@
+ALTER TABLE "channels" ADD COLUMN "meta_app_id" text;

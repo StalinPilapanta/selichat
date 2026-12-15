@@ -10,6 +10,9 @@ import type { Auth } from "../auth.js";
 import { readDropiConfig } from "../orders/service.js";
 import { requireTenant } from "../plugins/tenant.js";
 
+/** Estado y primer paso «Conecta WhatsApp»: Messenger e Instagram no cuentan. */
+const WHATSAPP_KINDS = ["whatsapp", "whatsapp_qr"];
+
 const {
   orders,
   conversations,
@@ -111,7 +114,10 @@ export async function dashboardRoutes(
               ...OWN_STOCK_STAGES,
             ]),
           ),
-        tx.select({ status: channels.status, lastError: channels.lastError }).from(channels),
+        tx
+          .select({ status: channels.status, lastError: channels.lastError })
+          .from(channels)
+          .where(inArray(channels.kind, WHATSAPP_KINDS)),
         tx
           .select({ status: integrations.status, configEnc: integrations.configEnc })
           .from(integrations)
@@ -247,7 +253,7 @@ export async function dashboardRoutes(
           .orderBy(desc(orders.createdAt))
           .limit(6),
         Promise.all([
-          tx.select({ n: count() }).from(channels),
+          tx.select({ n: count() }).from(channels).where(inArray(channels.kind, WHATSAPP_KINDS)),
           tx.select({ n: count() }).from(products),
           tx.select({ n: count() }).from(aiProviders),
           tx.select({ n: count() }).from(integrations).where(eq(integrations.kind, "dropi")),

@@ -57,6 +57,8 @@ export interface CheckoutRules {
    * Dropi (no se pide ciudad ni dirección si retira en el local).
    */
   local?: Record<LocalDelivery, boolean>;
+  /** Cliente de Messenger/Instagram: no tenemos su teléfono, hay que pedírselo. */
+  needsPhone?: boolean;
 }
 
 /** Forma de entrega elegida (o la única activa). */
@@ -73,6 +75,11 @@ export function missingCheckoutFields(
   s: CheckoutState,
   rules: CheckoutRules = {},
 ): CheckoutField[] {
+  const missing = baseMissing(s, rules);
+  return rules.needsPhone && !s.telefono?.trim() ? [...missing, "telefono"] : missing;
+}
+
+function baseMissing(s: CheckoutState, rules: CheckoutRules): CheckoutField[] {
   if (rules.local) {
     const entrega = chosenDelivery(s, rules.local);
     const req: CheckoutField[] = ["nombre", "cantidad"];

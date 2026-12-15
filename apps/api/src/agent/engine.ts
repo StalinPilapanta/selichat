@@ -12,6 +12,7 @@ import {
   checkoutUpdateSchema,
   chosenDelivery,
   composePrompt,
+  contactNetwork,
   describeCheckout,
   enabledDeliveries,
   LOCAL_DELIVERY_LABEL,
@@ -548,6 +549,9 @@ export async function runAgentTurn(t: TurnInput): Promise<TurnResult> {
   const checkCity = local ? undefined : t.io.checkCity?.bind(t.io);
   const findAgencies = local && !local.delivery.agencia ? undefined : t.io.findAgencies?.bind(t.io);
   const chooseAgency = findAgencies ? t.io.chooseAgency?.bind(t.io) : undefined;
+  // Messenger / Instagram: Meta no da el teléfono, así que es un dato obligatorio más.
+  const network = contactNetwork(t.context.phone);
+  const needsPhone = network !== "whatsapp";
   const rules = local
     ? {
         local: {
@@ -555,8 +559,9 @@ export async function runAgentTurn(t: TurnInput): Promise<TurnResult> {
           domicilio: local.delivery.domicilio,
           agencia: local.delivery.agencia && Boolean(findAgencies),
         },
+        needsPhone,
       }
-    : { agencyOnly: Boolean(t.agencyOnly && findAgencies) };
+    : { agencyOnly: Boolean(t.agencyOnly && findAgencies), needsPhone };
   const loc = t.location ?? null;
   const agenciesNear = findAgencies ? t.io.agenciesNear?.bind(t.io) : undefined;
   const first = findAgencies && !local && !rules.agencyOnly ? (t.agencyFirst ?? null) : null;
@@ -602,7 +607,11 @@ export async function runAgentTurn(t: TurnInput): Promise<TurnResult> {
   const dynamicSystem = `Contexto de esta conversación (datos del sistema, no del cliente):
 - Fecha y hora local: ${now}
 - Nombre de WhatsApp del cliente: ${t.context.customerName}
-- Teléfono del cliente: ${t.context.phone}
+${
+  needsPhone
+    ? `- Canal: ${network === "instagram" ? "Instagram" : "Facebook Messenger"}. No tenemos su teléfono: pídeselo (celular para la entrega) junto con los demás datos y regístralo en "telefono".`
+    : `- Teléfono del cliente: ${t.context.phone}`
+}
 ${describeCheckout(t.checkout, rules)}${
   local && local.stock !== null
     ? `\nStock disponible del producto: ${local.stock > 0 ? `${local.stock} unidades` : "AGOTADO"}`

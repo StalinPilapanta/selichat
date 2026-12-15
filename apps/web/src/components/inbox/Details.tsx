@@ -3,6 +3,7 @@ import {
   agencyLabel,
   CHECKOUT_FIELDS,
   type CheckoutField,
+  contactNetwork,
   displayPhone,
   formatPhone,
   LOCAL_STAGES,
@@ -268,10 +269,17 @@ const STAGE_LABEL: Record<string, string> = {
 /** Datos del cliente: solo lo que se conoce (de su perfil o de lo que dio en el chat). */
 function ClientInfo({ conv }: { conv: ConversationDetail }) {
   const st = conv.checkoutState ?? {};
+  const net = contactNetwork(conv.contact.phone);
   const rows = [
-    ["Teléfono", formatPhone(conv.contact.phone)],
+    net === "whatsapp"
+      ? ["Teléfono", formatPhone(conv.contact.phone)]
+      : ["Canal", formatPhone(conv.contact.phone)],
+    ...(net === "whatsapp" ? [] : [["Teléfono", st.telefono]]),
     ["Nombre", conv.contact.name || st.nombre],
-    ["Perfil WhatsApp", conv.contact.profileName],
+    [
+      net === "whatsapp" ? "Perfil WhatsApp" : `Perfil ${formatPhone(conv.contact.phone)}`,
+      conv.contact.profileName,
+    ],
     ["Ciudad", conv.contact.city || st.ciudad],
     ["Provincia", st.provincia],
   ].filter((r): r is [string, string] => Boolean(r[1]?.trim()));

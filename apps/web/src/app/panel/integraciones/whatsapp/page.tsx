@@ -1383,7 +1383,8 @@ export default function Page() {
   }, []);
   const load = useCallback(() => {
     api<Channel[]>("/api/channels")
-      .then(setChannels)
+      // Messenger e Instagram tienen su propia página.
+      .then((all) => setChannels(all.filter((c) => (c.kind ?? "whatsapp").startsWith("whatsapp"))))
       .catch((e) => setError(errorMessage(e)));
   }, []);
   useEffect(load, [load]);

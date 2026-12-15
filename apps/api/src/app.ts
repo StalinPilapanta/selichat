@@ -29,6 +29,7 @@ import { type ImportDeps, importRoutes } from "./routes/import.js";
 import { inboxRoutes } from "./routes/inbox.js";
 import { leadRoutes } from "./routes/leads.js";
 import { metaRoutes } from "./routes/meta.js";
+import { metaChannelRoutes } from "./routes/meta-channels.js";
 import { orderRoutes } from "./routes/orders.js";
 import { productRoutes } from "./routes/products.js";
 import { promptRoutes } from "./routes/prompts.js";
@@ -299,6 +300,14 @@ export async function buildApp(env: Env, deps: AppDeps = {}) {
     bus,
     wa,
     publicBaseUrl: env.EVOLUTION_WEBHOOK_URL || env.WEB_URL,
+    onInbound: (t, c) => scheduler.schedule(t, c),
+  });
+  await app.register(metaChannelRoutes, {
+    auth,
+    db,
+    bus,
+    wa,
+    publicBaseUrl: env.WEB_URL,
     onInbound: (t, c) => scheduler.schedule(t, c),
   });
   await app.register(metaRoutes, { auth, db, wa });

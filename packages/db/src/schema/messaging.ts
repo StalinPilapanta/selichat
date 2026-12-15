@@ -19,6 +19,7 @@ export const channels = pgTable(
   {
     id: uuid("id").primaryKey().defaultRandom(),
     tenantId: tenantId(),
+    /** whatsapp | whatsapp_qr | messenger | instagram */
     kind: text("kind").notNull().default("whatsapp"),
     name: text("name").notNull(),
     phoneNumberId: text("phone_number_id").notNull(),
@@ -31,6 +32,11 @@ export const channels = pgTable(
     twoStepPinEnc: text("two_step_pin_enc"),
     /** Píxel de WhatsApp (dataset de Meta) del número: mide ventas de anuncios de clic a WhatsApp. */
     metaDatasetId: text("meta_dataset_id"),
+    /**
+     * Messenger / Instagram: app de Meta que conectó la página. Sus propios envíos vuelven como
+     * «eco» por el webhook y se reconocen por este id (no son respuestas desde Business Suite).
+     */
+    metaAppId: text("meta_app_id"),
     /** Token que se pega en Meta para verificar el webhook (no es secreto crítico). */
     verifyToken: text("verify_token").notNull(),
     status: text("status").notNull().default("pendiente"), // pendiente | activo | error

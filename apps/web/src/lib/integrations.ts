@@ -5,6 +5,7 @@ import {
   Megaphone,
   MessageCircle,
   MessageSquareText,
+  MessagesSquare,
   Mic,
   Send,
   Sparkles,
@@ -36,6 +37,14 @@ export const INTEGRATIONS: IntegrationInfo[] = [
     name: "WhatsApp",
     description: "Tu número de WhatsApp Business (Cloud API de Meta) y sus plantillas.",
     href: "/panel/integraciones/whatsapp",
+  },
+  {
+    key: "messenger",
+    icon: MessagesSquare,
+    name: "Messenger e Instagram",
+    description:
+      "Los mensajes de tu página de Facebook y de tu Instagram llegan a Conversaciones y la IA los responde.",
+    href: "/panel/integraciones/messenger",
   },
   {
     key: "dropi",

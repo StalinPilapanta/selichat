@@ -13,6 +13,7 @@ import {
   decryptSecret,
   dropiOptionsSchema,
   encryptSecret,
+  hasPhone,
   LOCAL_STAGES,
   type LocalDelivery,
   nationalPhone,
@@ -693,7 +694,9 @@ export async function createOrderFromConversation(
       ...splitName(st.nombre ?? row.contact.name ?? row.contact.profileName ?? ""),
       // Sin indicativo ni 0 (EC: 997294495), como lo guarda Dropi: el WhatsApp llega con 593.
       telefono: nationalPhone(
-        (st.telefono ?? "").replace(/\D/g, "") || row.contact.phone,
+        // Messenger / Instagram: el contacto no tiene teléfono (vale solo el que dio el cliente).
+        (st.telefono ?? "").replace(/\D/g, "") ||
+          (hasPhone(row.contact.phone) ? row.contact.phone : ""),
         countryOf(settings),
       ),
       provincia: st.provincia ?? "",

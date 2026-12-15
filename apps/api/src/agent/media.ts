@@ -87,7 +87,7 @@ export async function prepareTurnMedia(
         transcriber = (await deps.resolveTranscriber?.(tenantId)) ?? null;
       if (!transcriber) continue;
       try {
-        const file = await downloadChannelMedia(ctx.channel, deps.wa, mediaId);
+        const file = await downloadChannelMedia(ctx.channel, deps.wa, mediaId, m.media?.url);
         if (file.bytes.length > MAX_BYTES) throw new Error("audio demasiado grande");
         const r = await transcribe({ model: transcriber, audio: file.bytes });
         await saveData(db, tenantId, m.id, { ...data, transcript: r.text.trim() });
@@ -102,7 +102,7 @@ export async function prepareTurnMedia(
     const inTurn = !ctx.lastOutAt || m.createdAt > ctx.lastOutAt;
     if (m.type === "image" && opts.vision && inTurn && images.length < MAX_PER_TURN) {
       try {
-        const file = await downloadChannelMedia(ctx.channel, deps.wa, mediaId);
+        const file = await downloadChannelMedia(ctx.channel, deps.wa, mediaId, m.media?.url);
         if (file.bytes.length > MAX_BYTES) continue;
         images.push({
           data: new Uint8Array(file.bytes),
