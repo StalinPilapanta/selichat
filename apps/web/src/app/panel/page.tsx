@@ -96,12 +96,6 @@ const STEPS: { key: keyof Dashboard["setup"]; title: string; desc: string; href:
     desc: "Horario en el que la IA puede escribir a tus clientes.",
     href: "/panel/configuracion",
   },
-  {
-    key: "team",
-    title: "Invita a tu equipo",
-    desc: "Asesores y logística con su propio rol.",
-    href: "/panel/equipo",
-  },
 ];
 
 /** Tramos del envío: cada uno abre Pedidos filtrado por sus etapas. */
