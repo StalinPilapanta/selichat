@@ -164,7 +164,9 @@ body {
   *,
   *::before,
   *::after {
+    /* biome-ignore lint/complexity/noImportantStyles: quien pide menos movimiento debe ganarle a cualquier animación */
     transition-duration: 0.01ms !important;
+    /* biome-ignore lint/complexity/noImportantStyles: quien pide menos movimiento debe ganarle a cualquier animación */
     animation-duration: 0.01ms !important;
   }
 }

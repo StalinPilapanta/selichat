@@ -142,6 +142,17 @@ describe.skipIf(!hasDb)("Generador de producto con IA", () => {
       imageUrls: ["http://169.254.169.254/latest/meta-data"],
     });
     expect(bad.statusCode).toBe(400);
+    // Un dominio que solo empieza por "dropi." no es de Dropi.
+    const fake = await h.call(o.cookie, "POST", "/api/ai/generate-product", {
+      source,
+      imageUrls: ["https://dropi.otro-sitio.com/a.jpg"],
+    });
+    expect(fake.statusCode).toBe(400);
+    const real = await h.call(o.cookie, "POST", "/api/ai/generate-product", {
+      source,
+      imageUrls: ["https://cdn.dropi.ec/products/1/foto.jpg"],
+    });
+    expect(real.statusCode, real.body).toBe(200);
   });
 
   it("modo rápido: con fotos subidas basta una ficha corta; solo fotos de la propia tienda", async () => {

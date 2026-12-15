@@ -436,7 +436,7 @@ export async function remindPickupNow(deps: NotifyDeps, tenantId: string, orderI
   const [o] = await withTenant(deps.db, tenantId, (tx) =>
     tx.select().from(orders).where(eq(orders.id, orderId)),
   );
-  if (!o || o.stage !== "en_oficina") return false;
+  if (o?.stage !== "en_oficina") return false;
   return send(deps, tenantId, o, "recordatorio", ctx, `manual-${Date.now()}`);
 }
 

@@ -93,7 +93,9 @@
   @media print{
     .nav,.progress{display:none}
     .viewport{position:static;display:block}
+    /* biome-ignore lint/complexity/noImportantStyles: al imprimir se anula el estilo que pone el script */
     .deck{transform:none!important;width:auto;height:auto}
+    /* biome-ignore lint/complexity/noImportantStyles: al imprimir se muestran todas las diapositivas */
     .slide{display:flex!important;position:relative;width:1280px;height:720px;page-break-after:always;border-radius:0}
   }
 
@@ -318,7 +320,7 @@
 
 <script>
   const slides=[...document.querySelectorAll('.slide')];
-  let i=Math.max(0,Math.min(slides.length-1,(parseInt(location.hash.slice(1))||1)-1));
+  let i=Math.max(0,Math.min(slides.length-1,(parseInt(location.hash.slice(1),10)||1)-1));
   const show=()=>{slides.forEach((s,k)=>{s.classList.toggle('on',k===i);});
     document.getElementById('count').textContent=`${i+1} / ${slides.length}`;
     document.getElementById('progress').style.width=`${(i+1)/slides.length*100}%`;

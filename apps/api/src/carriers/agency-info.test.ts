@@ -5,8 +5,8 @@ import { agencyBlock, agencyBlockFromRegistro, prettyHours, prettyPhone } from "
 describe("ficha de agencia para el cliente", () => {
   it("arma nombre, dirección, horarios, teléfono y mapa", () => {
     const a = directorio().find((x) => x.nombre === "AMBATO_CASTILLO");
-    expect(a).toBeTruthy();
-    expect(agencyBlock(a!)).toBe(
+    if (!a) throw new Error("falta la agencia AMBATO_CASTILLO en el directorio");
+    expect(agencyBlock(a)).toBe(
       [
         "🏢 *Servientrega Ambato Castillo*",
         "📍 Cuenca 15-06 y Castillo, Centro · Ambato",
@@ -17,9 +17,9 @@ describe("ficha de agencia para el cliente", () => {
       ].join("\n"),
     );
     // Desde el registro guardado en el pedido sale la misma ficha.
-    expect(agencyBlockFromRegistro(a!.registro)).toBe(agencyBlock(a!));
+    expect(agencyBlockFromRegistro(a.registro)).toBe(agencyBlock(a));
     // Sin líneas en blanco: la IA la envía en una sola burbuja.
-    expect(agencyBlock(a!)).not.toMatch(/\n\s*\n/);
+    expect(agencyBlock(a)).not.toMatch(/\n\s*\n/);
   });
 
   it("normaliza los horarios mal escritos del directorio", () => {

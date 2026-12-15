@@ -17,6 +17,8 @@ COPY --from=build /repo/apps/web/.next/standalone ./
 COPY --from=build /repo/apps/web/.next/static ./apps/web/.next/static
 # Archivos estáticos (presentación de ayuda en /ayuda).
 COPY --from=build /repo/apps/web/public ./apps/web/public
+# Next guarda aquí la caché de imágenes optimizadas: el usuario node debe poder escribir.
+RUN mkdir -p apps/web/.next/cache && chown -R node:node apps/web/.next/cache
 USER node
 EXPOSE 3100
 CMD ["node", "apps/web/server.js"]

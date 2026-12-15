@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { type Database, schema, withTenant } from "@chatea/db";
-import { CUSTOM_VARIABLES, GUIDED_SECTIONS } from "@chatea/shared";
+import { CUSTOM_VARIABLES, DROPI_COUNTRIES, GUIDED_SECTIONS } from "@chatea/shared";
 import { APICallError, generateText, Output } from "ai";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
@@ -57,14 +57,23 @@ Reglas:
  * Fotos que la IA puede mirar: solo https del CDN de Dropi (las sube el proveedor). Así el
  * proveedor de IA no recibe direcciones arbitrarias.
  */
-const PHOTO_HOSTS = /(^|\.)cloudfront\.net$|(^|\.)dropi\.[a-z.]+$/i;
+/** Dominios de Dropi por país (dropi.ec, dropi.com.py, …), sacados de la lista de países. */
+const DROPI_DOMAINS = Object.values(DROPI_COUNTRIES).map((c) =>
+  new URL(c.base).hostname.replace(/^api\./, ""),
+);
+/** Solo el CDN de Dropi (CloudFront) o un dominio real de Dropi; no `dropi.otro-sitio.com`. */
+const isPhotoHost = (host: string) => {
+  const h = host.toLowerCase();
+  const isOrUnder = (d: string) => h === d || h.endsWith(`.${d}`);
+  return isOrUnder("cloudfront.net") || DROPI_DOMAINS.some(isOrUnder);
+};
 const photoUrl = z
   .string()
   .url()
   .refine((u) => {
     try {
       const url = new URL(u);
-      return url.protocol === "https:" && PHOTO_HOSTS.test(url.hostname);
+      return url.protocol === "https:" && isPhotoHost(url.hostname);
     } catch {
       return false;
     }
