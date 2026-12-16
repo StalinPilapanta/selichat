@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { createDb, schema, withTenant } from "@chatea/db";
 import {
   displayPhone,
   formatPhone,
@@ -13,6 +14,7 @@ import {
   stageFromDropi,
 } from "@chatea/shared";
 import { MockLanguageModelV4 } from "ai/test";
+import { eq } from "drizzle-orm";
 import type { FastifyInstance } from "fastify";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { runAgentTurn } from "./agent/engine.js";
@@ -31,6 +33,7 @@ import { localDay, noticeVars, pickupReminderDue, templateText } from "./orders/
 import {
   evaluateGlobalRisk,
   evaluateRisk,
+  fillOrderCosts,
   findDuplicate,
   parseDropiWebhook,
 } from "./orders/service.js";
@@ -1617,6 +1620,36 @@ describe.skipIf(!hasDb)("pedidos y Dropi (IA confirma → Dropi → webhook)", (
     // Costo de proveedor guardado al subir (10.50 × 2): con el envío da la ganancia.
     expect(order.supplierCost).toBe("21.00");
     expect(orderProfit(order)).toBeCloseTo(Number(order.total) - 21 - 4.25, 2);
+
+    // Pedido subido antes de guardar costos (y sin transportadora conocida): la pasada de
+    // Dropi los completa (proveedor por producto; envío con la más barata que cotiza).
+    {
+      const { db, client: pg } = createDb(process.env.DATABASE_URL ?? "", { max: 1 });
+      try {
+        await withTenant(db, o.org.id, (tx) =>
+          tx
+            .update(schema.orders)
+            .set({ supplierCost: null, shippingCost: null, carrier: null })
+            .where(eq(schema.orders.id, order.id)),
+        );
+        await fillOrderCosts(
+          {
+            db,
+            encryptionKey: process.env.ENCRYPTION_KEY ?? "",
+            fetchImpl: dropiFetch as typeof fetch,
+          },
+          o.org.id,
+          { pauseMs: 0 },
+        );
+        const [again] = await withTenant(db, o.org.id, (tx) =>
+          tx.select().from(schema.orders).where(eq(schema.orders.id, order.id)),
+        );
+        expect(again?.supplierCost).toBe("21.00");
+        expect(again?.shippingCost).toBe("4.25");
+      } finally {
+        await pg.end();
+      }
+    }
 
     // Selector de transportadora (como en Dropi): precios por transportadora, la más barata
     // recomendada y el resumen con el costo de proveedor para calcular la ganancia.

@@ -382,11 +382,13 @@ export default function Page() {
               label="Vendido"
               value={money(d.range.amount)}
               extra={
-                <Profit
-                  value={d.range.profit}
-                  missing={d.range.profitMissing}
-                  currency={d.currency}
-                />
+                d.range.orders > 0 && (
+                  <Profit
+                    value={d.range.profitMissing >= d.range.orders ? null : d.range.profit}
+                    missing={d.range.profitMissing}
+                    currency={d.currency}
+                  />
+                )
               }
               hint={`en ${d.range.orders} pedido${d.range.orders === 1 ? "" : "s"}`}
             />
@@ -395,11 +397,17 @@ export default function Page() {
               label="Entregado"
               value={money(d.range.deliveredAmount)}
               extra={
-                <Profit
-                  value={d.range.deliveredProfit}
-                  missing={d.range.deliveredProfitMissing}
-                  currency={d.currency}
-                />
+                d.range.delivered > 0 && (
+                  <Profit
+                    value={
+                      d.range.deliveredProfitMissing >= d.range.delivered
+                        ? null
+                        : d.range.deliveredProfit
+                    }
+                    missing={d.range.deliveredProfitMissing}
+                    currency={d.currency}
+                  />
+                )
               }
               hint={[
                 `${d.range.delivered} entregado${d.range.delivered === 1 ? "" : "s"}`,

@@ -1624,14 +1624,27 @@ function dropiLineNames(items: { name: string; dropiExtras?: { dropiProductId: s
   ]);
 }
 
-/** Pedidos ya revisados en este proceso (para no volver a consultar los que Dropi no costea). */
-const costsTried = new Set<string>();
+/**
+ * Pedidos ya revisados (cuándo): los que Dropi no pudo costear se reintentan pasadas unas
+ * horas, sin bloquear a los demás.
+ */
+const costsTried = new Map<string, { at: number; n: number }>();
+const COSTS_RETRY_MS = 6 * 3600_000;
+/** Tras estos intentos sin costos el pedido queda «sin costos» y no se consulta más. */
+const COSTS_MAX_TRIES = 3;
 
 /**
  * Pedidos subidos antes de guardar los costos: completa el costo de proveedor y el envío
  * (cotizando como al subir) para poder mostrar su ganancia. Pocos por pasada.
  */
-export async function fillOrderCosts(deps: DropiDeps, tenantId: string, limit = 15) {
+export async function fillOrderCosts(
+  deps: DropiDeps,
+  tenantId: string,
+  opts: { limit?: number; pauseMs?: number } = {},
+) {
+  const { limit = 20, pauseMs = 500 } = opts;
+  /** Pausa entre consultas a Dropi: el relleno va de fondo y no compite con la IA. */
+  const pause = () => (pauseMs > 0 ? new Promise((r) => setTimeout(r, pauseMs)) : null);
   const dropi = await loadDropi(deps, tenantId).catch(() => null);
   const productInfo = dropi?.client.productInfo?.bind(dropi.client);
   if (!dropi || !productInfo) return 0;
@@ -1649,11 +1662,16 @@ export async function fillOrderCosts(deps: DropiDeps, tenantId: string, limit = 
         ),
       )
       .orderBy(desc(orders.createdAt))
-      .limit(limit * 4),
+      .limit(1000),
   );
   let filled = 0;
-  for (const o of list.filter((x) => !costsTried.has(x.id)).slice(0, limit)) {
-    costsTried.add(o.id);
+  const now = Date.now();
+  const pending = list.filter((x) => {
+    const t = costsTried.get(x.id);
+    return !t || (t.n < COSTS_MAX_TRIES && now - t.at > COSTS_RETRY_MS);
+  });
+  for (const o of pending.slice(0, limit)) {
+    costsTried.set(o.id, { at: now, n: (costsTried.get(o.id)?.n ?? 0) + 1 });
     const products = dropiProducts(o.items);
     if (!products.length) continue;
     let supplierCost = o.supplierCost;
@@ -1662,6 +1680,7 @@ export async function fillOrderCosts(deps: DropiDeps, tenantId: string, limit = 
       let cost = 0;
       let known = true;
       for (const [k, p] of products.entries()) {
+        await pause();
         const info = await productInfo(p.id, names[k] ?? `#${p.id}`).catch(() => null);
         if (info?.cost == null) known = false;
         else cost += info.cost * p.quantity;
@@ -1675,6 +1694,7 @@ export async function fillOrderCosts(deps: DropiDeps, tenantId: string, limit = 
         () => null,
       );
       if (place?.ok && place.cityId) {
+        await pause();
         const q = await client
           .quote({
             cityId: place.cityId,
@@ -1689,10 +1709,13 @@ export async function fillOrderCosts(deps: DropiDeps, tenantId: string, limit = 
             })),
           })
           .catch(() => null);
+        // Agencia: Servientrega. A domicilio: la transportadora del pedido o, si Dropi la eligió
+        // sin decirla, la más barata que cotiza (la que Dropi suele asignar).
         const want = (c.agencia ? "SERVIENTREGA" : (o.carrier ?? "")).toUpperCase();
-        const pick = want
-          ? q?.options.find((x) => x.carrier.toUpperCase().includes(want))
-          : undefined;
+        const quoted = (q?.options ?? []).filter((x) => x.cost != null);
+        const pick =
+          (want ? quoted.find((x) => x.carrier.toUpperCase().includes(want)) : undefined) ??
+          (c.agencia ? undefined : quoted.sort((a, b) => (a.cost ?? 0) - (b.cost ?? 0))[0]);
         if (pick?.cost != null) shippingCost = pick.cost.toFixed(2);
       }
     }

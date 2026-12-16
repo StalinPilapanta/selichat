@@ -72,9 +72,23 @@ const agencyOverdue = sql`${orders.stage} = 'en_oficina' and coalesce((select ma
 
 export async function dashboardRoutes(
   app: FastifyInstance,
-  opts: { auth: Auth; db: Database; encryptionKey: string },
+  opts: {
+    auth: Auth;
+    db: Database;
+    encryptionKey: string;
+    /** Completa de fondo los costos que falten para la ganancia (cada 10 minutos a lo más). */
+    fillCosts?: (tenantId: string) => Promise<unknown>;
+  },
 ) {
   const { auth, db } = opts;
+  const costsAskedAt = new Map<string, number>();
+  const askCosts = (tenantId: string) => {
+    if (!opts.fillCosts) return;
+    const last = costsAskedAt.get(tenantId) ?? 0;
+    if (Date.now() - last < 10 * 60_000) return;
+    costsAskedAt.set(tenantId, Date.now());
+    void opts.fillCosts(tenantId).catch(() => null);
+  };
   const anyMember = requireTenant(auth, db);
 
   /**
@@ -178,6 +192,7 @@ export async function dashboardRoutes(
 
   app.get("/api/dashboard", { preHandler: anyMember }, async (req) => {
     const { tenantId } = req.ctx;
+    askCosts(tenantId);
     const team = await db
       .select({ n: count() })
       .from(member)

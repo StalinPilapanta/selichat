@@ -144,20 +144,40 @@ export async function buildApp(env: Env, deps: AppDeps = {}) {
         app.log.error({ err, orderId }, "falló el aviso de pedido creado"),
       ),
   };
-  const dropiPass = async () => {
-    const { updated } = await syncDropiStatuses({ db, ...dropi }, 40, onStage);
-    // Costos de proveedor y envío de pedidos viejos (para su ganancia).
-    const tenants = await db.select({ id: schema.dropiRoutes.tenantId }).from(schema.dropiRoutes);
-    for (const t of tenants)
-      await fillOrderCosts({ db, ...dropi }, t.id).catch((err) =>
-        app.log.warn(
-          { err: (err as Error).message, tenantId: t.id },
-          "no se completaron los costos",
-        ),
-      );
-    const { sent } = await runOrderNotices(notifyDeps);
-    return { updated, reminders: sent };
+  /** Costos de proveedor y envío de pedidos ya subidos (para su ganancia), por tienda. */
+  const costsBusy = new Set<string>();
+  const fillCosts = async (tenantId: string) => {
+    if (costsBusy.has(tenantId)) return 0;
+    costsBusy.add(tenantId);
+    try {
+      const n = await fillOrderCosts({ db, ...dropi }, tenantId);
+      if (n) app.log.info({ tenantId, filled: n }, "costos de pedidos completados");
+      return n;
+    } catch (err) {
+      app.log.warn({ err: (err as Error).message, tenantId }, "no se completaron los costos");
+      return 0;
+    } finally {
+      costsBusy.delete(tenantId);
+    }
   };
+  const fillAllCosts = async () => {
+    const tenants = await db.select({ id: schema.dropiRoutes.tenantId }).from(schema.dropiRoutes);
+    for (const t of tenants) await fillCosts(t.id);
+  };
+  const dropiPass = async () => {
+    // Los costos van aparte: si falla la consulta de estados, igual se completan.
+    const r = await syncDropiStatuses({ db, ...dropi }, 40, onStage).catch((err) => {
+      app.log.error({ err }, "falló la consulta de estados en Dropi");
+      return { updated: 0 };
+    });
+    // De fondo: completar costos consulta Dropi por pedido y no debe atrasar los avisos.
+    if (env.NODE_ENV !== "test") void fillAllCosts().catch(() => null);
+    const { sent } = await runOrderNotices(notifyDeps);
+    return { updated: r.updated, reminders: sent };
+  };
+  // Al arrancar: completar costos al minuto, sin esperar la primera pasada de estados.
+  if (env.NODE_ENV !== "test")
+    setTimeout(() => void fillAllCosts().catch(() => null), 60_000).unref();
   const resolveModel = deps.resolveModel ?? createModelResolver(db, env.ENCRYPTION_KEY);
   const resolveTranscriber =
     deps.resolveTranscriber ?? createTranscriberResolver(db, env.ENCRYPTION_KEY);
@@ -344,7 +364,13 @@ export async function buildApp(env: Env, deps: AppDeps = {}) {
   });
   await app.register(inboxRoutes, { auth, db, bus, wa, uploadDir: env.UPLOAD_DIR });
   await app.register(leadRoutes, { auth, db, bus });
-  await app.register(dashboardRoutes, { auth, db, encryptionKey: env.ENCRYPTION_KEY });
+  await app.register(dashboardRoutes, {
+    auth,
+    db,
+    encryptionKey: env.ENCRYPTION_KEY,
+    // Al mirar el Inicio se completan los costos que falten (de fondo, sin esperar).
+    fillCosts: env.NODE_ENV === "test" ? undefined : fillCosts,
+  });
   await app.register(telegramRoutes, {
     auth,
     db,
