@@ -253,6 +253,13 @@
       "when": 1797346639067,
       "tag": "0035_canales_meta",
       "breakpoints": true
+    },
+    {
+      "idx": 36,
+      "version": "7",
+      "when": 1797455276980,
+      "tag": "0036_costo_proveedor",
+      "breakpoints": true
     }
   ]
 }

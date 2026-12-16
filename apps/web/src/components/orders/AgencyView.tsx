@@ -4,9 +4,18 @@
  * con el estado de la gestión y acciones rápidas (abrir el chat, recordar, llamar, anotar).
  * Sirve para trabajar a quienes no retiran antes de que la agencia devuelva el paquete.
  */
-import { PICKUP_STATUS, type PickupStatus } from "@chatea/shared";
+import {
+  FOLLOWUP_CHANNEL,
+  FOLLOWUP_RESULT,
+  type FollowupChannel,
+  type FollowupResult,
+  PICKUP_STATUS,
+  type PickupStatus,
+} from "@chatea/shared";
 import {
   Bell,
+  CalendarClock,
+  History,
   MapPin,
   MessageCircle,
   NotebookPen,
@@ -17,6 +26,8 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
+import { FollowupForm, FollowupTimeline } from "@/components/orders/Followups";
+import { Profit } from "@/components/orders/Profit";
 import { ErrorText } from "@/components/ui";
 import { api, errorMessage } from "@/lib/api";
 
@@ -38,6 +49,7 @@ type AgencyOrder = {
   agencyMap: string;
   createdAt: string;
   dropiOrderId: string | null;
+  profit: number | null;
   city: string;
   days: number | null;
   left: number | null;
@@ -49,13 +61,26 @@ type AgencyOrder = {
   notices: number;
   lastNoticeAt: string | null;
   reply: { body: string; at: string } | null;
+  attempts: number;
+  lastAttempt: {
+    at: string;
+    channel: FollowupChannel;
+    result: FollowupResult;
+    byName: string | null;
+    note: string | null;
+  } | null;
+  nextAt: string | null;
+  due: boolean;
 };
 type Summary = {
   total: number;
   atRisk: number;
   uncontacted: number;
+  dueToday?: number;
   pickedUp: number;
   toCollect: string;
+  profitToCollect?: string;
+  profitMissing?: number;
   returnDays: number;
 };
 
@@ -67,7 +92,6 @@ const STATUS_STYLE: Record<PickupStatus, string> = {
   retirado: "bg-sky-100 text-sky-800 dark:bg-sky-950 dark:text-sky-200",
   no_quiere: "bg-red-100 text-red-800 dark:bg-red-950 dark:text-red-200",
 };
-const MANUAL: PickupStatus[] = ["confirmo", "no_contesta", "retirado", "no_quiere"];
 
 /** Enlace de WhatsApp a la agencia con el mensaje listo para que registre el retiro. */
 function agencyLink(o: AgencyOrder) {
@@ -120,15 +144,6 @@ const waWebLink = (o: AgencyOrder) =>
   `https://web.whatsapp.com/send?phone=${waNumber(o)}&text=${encodeURIComponent(pickupMessage(o))}`;
 
 /** Avisos abiertos en WhatsApp Web desde esta lista (por pedido, en este navegador). */
-const SENT_KEY = "selichat.agencia.enviados";
-function readSent(): Record<string, number> {
-  try {
-    return JSON.parse(localStorage.getItem(SENT_KEY) ?? "{}");
-  } catch {
-    return {};
-  }
-}
-
 const shortDate = (d: string) =>
   new Intl.DateTimeFormat("es", { day: "2-digit", month: "2-digit", year: "numeric" }).format(
     new Date(d),
@@ -141,135 +156,60 @@ const day = (d: string) =>
     new Date(`${d}T12:00:00`),
   );
 
-function Stat({ label, value, tone = "" }: { label: string; value: string; tone?: string }) {
+function Stat({
+  label,
+  value,
+  tone = "",
+  extra,
+}: {
+  label: string;
+  value: string;
+  tone?: string;
+  extra?: React.ReactNode;
+}) {
   return (
     <div className="rounded-2xl bg-zinc-50 px-4 py-3 dark:bg-zinc-900">
       <div className="text-xs text-zinc-500">{label}</div>
       <div className={`text-2xl font-semibold tabular-nums ${tone}`}>{value}</div>
+      {extra}
     </div>
   );
 }
 
-/** Anotar qué pasó con el retiro. */
-function PickupForm({
-  o,
-  onSaved,
-  onCancel,
-}: {
-  o: AgencyOrder;
-  onSaved: () => void;
-  onCancel: () => void;
-}) {
-  const [status, setStatus] = useState<PickupStatus>(
-    MANUAL.includes(o.status) ? o.status : "confirmo",
+/** ¿Fue hoy? (hora local) */
+const isToday = (d: string) => new Date(d).toDateString() === new Date().toDateString();
+/** «hoy 10:05», «ayer 18:00» o «lun 15 dic 10:00». */
+function relative(d: string) {
+  const t = new Date(d);
+  const hm = new Intl.DateTimeFormat("es", { hour: "2-digit", minute: "2-digit" }).format(t);
+  const diff = Math.round(
+    (new Date(t.toDateString()).getTime() - new Date(new Date().toDateString()).getTime()) /
+      86400_000,
   );
-  const [note, setNote] = useState(o.note);
-  const [promisedFor, setPromisedFor] = useState(o.promisedFor ?? "");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-
-  async function save(clear = false) {
-    setBusy(true);
-    setError("");
-    try {
-      await api(`/api/orders/${o.id}/pickup`, {
-        method: "PUT",
-        body: clear
-          ? { status: null }
-          : {
-              status,
-              note,
-              promisedFor: status === "confirmo" && promisedFor ? promisedFor : null,
-            },
-      });
-      onSaved();
-    } catch (e) {
-      setError(errorMessage(e));
-      setBusy(false);
-    }
-  }
-
-  return (
-    <div className="mt-3 space-y-3 rounded-xl border border-zinc-200 p-3 dark:border-zinc-800">
-      <div className="flex flex-wrap gap-1.5">
-        {MANUAL.map((s) => (
-          <button
-            key={s}
-            type="button"
-            aria-pressed={status === s}
-            onClick={() => setStatus(s)}
-            className={`rounded-full px-3 py-1 text-xs ${
-              status === s
-                ? "bg-brand-600 text-brand-ink"
-                : "bg-zinc-100 text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300"
-            }`}
-          >
-            {PICKUP_STATUS[s]}
-          </button>
-        ))}
-      </div>
-      <div className="grid gap-2 sm:grid-cols-[10rem_1fr]">
-        {status === "confirmo" && (
-          <label className="block">
-            <span className="label">¿Qué día retira?</span>
-            <input
-              className="input"
-              type="date"
-              value={promisedFor}
-              onChange={(e) => setPromisedFor(e.target.value)}
-            />
-          </label>
-        )}
-        <label className={`block ${status === "confirmo" ? "" : "sm:col-span-2"}`}>
-          <span className="label">Nota</span>
-          <input
-            className="input"
-            placeholder="Ej. pasa el sábado, retira su hermano…"
-            value={note}
-            maxLength={300}
-            onChange={(e) => setNote(e.target.value)}
-          />
-        </label>
-      </div>
-      <ErrorText>{error}</ErrorText>
-      <div className="flex flex-wrap gap-2">
-        <button type="button" className="btn btn-sm" disabled={busy} onClick={() => save()}>
-          {busy ? "Guardando…" : "Guardar"}
-        </button>
-        <button type="button" className="btn-ghost btn-sm" disabled={busy} onClick={onCancel}>
-          Cancelar
-        </button>
-        {MANUAL.includes(o.status) && (
-          <button
-            type="button"
-            className="btn-ghost btn-sm text-zinc-500"
-            disabled={busy}
-            onClick={() => save(true)}
-          >
-            Borrar anotación
-          </button>
-        )}
-      </div>
-    </div>
-  );
+  if (diff === 0) return `hoy ${hm}`;
+  if (diff === -1) return `ayer ${hm}`;
+  if (diff === 1) return `mañana ${hm}`;
+  return when(d);
 }
 
 function Row({
   o,
   n,
-  sent,
-  onSent,
   onChange,
   onOpen,
 }: {
   o: AgencyOrder;
   n: number;
-  sent: boolean;
-  onSent: (id: string) => void;
   onChange: () => void;
   onOpen: (id: string) => void;
 }) {
-  const [editing, setEditing] = useState(false);
+  /** Formulario abierto (con el canal elegido) o cerrado. */
+  const [editing, setEditing] = useState<FollowupChannel | null>(null);
+  const [history, setHistory] = useState(false);
+  const [version, setVersion] = useState(0);
+  const sent = Boolean(
+    o.lastAttempt && o.lastAttempt.channel === "whatsapp" && isToday(o.lastAttempt.at),
+  );
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState("");
   const [error, setError] = useState("");
@@ -282,14 +222,23 @@ function Row({
         : "";
   const old = (o.days ?? 0) >= 3;
 
+  /** Registra la gestión sin abrir el formulario (WhatsApp enviado, ya retiró). */
+  async function quick(channel: FollowupChannel, result: FollowupResult) {
+    await api(`/api/orders/${o.id}/followups`, {
+      method: "POST",
+      body: { channel, result, note: "" },
+    });
+    setVersion((v) => v + 1);
+    onChange();
+  }
+
   async function pickedUp() {
     if (!confirm(`¿${o.name} ya retiró el pedido? Se dejan de enviar recordatorios.`)) return;
     setBusy(true);
     setError("");
     setNote("");
     try {
-      await api(`/api/orders/${o.id}/pickup`, { method: "PUT", body: { status: "retirado" } });
-      onChange();
+      await quick("otro", "ya_retiro");
     } catch (e) {
       setError(errorMessage(e));
     } finally {
@@ -357,6 +306,7 @@ function Row({
             ) : (
               <span className="text-zinc-500">${Number(o.total).toFixed(2)} (pagado)</span>
             )}
+            <Profit value={o.profit} currency={o.currency} />
           </div>
           {o.trackingCode && (
             <div className="text-sm text-zinc-600 tabular-nums dark:text-zinc-300">
@@ -410,10 +360,30 @@ function Row({
                 Respondió: «{o.reply.body || "(archivo)"}»
               </div>
             )}
+            {o.lastAttempt ? (
+              <div className="text-xs text-zinc-700 dark:text-zinc-300">
+                <span className="font-medium">
+                  {o.attempts} gestión{o.attempts === 1 ? "" : "es"}
+                </span>{" "}
+                · última {relative(o.lastAttempt.at)}
+                {o.lastAttempt.byName ? ` por ${o.lastAttempt.byName}` : ""}:{" "}
+                {FOLLOWUP_CHANNEL[o.lastAttempt.channel]} ·{" "}
+                {FOLLOWUP_RESULT[o.lastAttempt.result]?.toLowerCase()}
+              </div>
+            ) : (
+              <div className="text-xs text-zinc-500">Nadie lo ha gestionado todavía</div>
+            )}
+            {o.nextAt && (
+              <div
+                className={`inline-flex items-center gap-1 text-xs ${o.due ? "font-medium text-amber-700 dark:text-amber-400" : "text-zinc-500"}`}
+              >
+                <CalendarClock className="size-3" /> Próxima gestión: {relative(o.nextAt)}
+              </div>
+            )}
             <div className="text-xs text-zinc-500">
               {o.lastNoticeAt
-                ? `Último aviso: ${when(o.lastNoticeAt)} · ${o.notices} enviado${o.notices === 1 ? "" : "s"}`
-                : "Sin avisos enviados"}
+                ? `Último aviso automático: ${when(o.lastNoticeAt)} · ${o.notices} enviado${o.notices === 1 ? "" : "s"}`
+                : "Sin avisos automáticos"}
             </div>
           </div>
         </div>
@@ -424,8 +394,11 @@ function Row({
             href={waWebLink(o)}
             target="_blank"
             rel="noreferrer"
-            onClick={() => onSent(o.id)}
-            title="Abre WhatsApp Web con el mensaje de retiro y el mapa de la agencia"
+            onClick={() => {
+              // Queda registrado como gestión (quién y cuándo), visible para todo el equipo.
+              quick("whatsapp", "mensaje_enviado").catch((e) => setError(errorMessage(e)));
+            }}
+            title="Abre WhatsApp Web con el mensaje de retiro y el mapa de la agencia; queda registrado como gestión"
             className={`btn btn-sm justify-center ${
               sent
                 ? "bg-zinc-600 text-white hover:bg-zinc-500"
@@ -468,25 +441,51 @@ function Row({
               </button>
             </>
           )}
-          <a href={`tel:+${waNumber(o)}`} className="btn-ghost btn-sm">
+          <a
+            href={`tel:+${waNumber(o)}`}
+            className="btn-ghost btn-sm"
+            title="Llama y abre el registro de la llamada"
+            onClick={() => setEditing("llamada")}
+          >
             <Phone className="size-3.5" /> Llamar
           </a>
-          <button type="button" className="btn-ghost btn-sm" onClick={() => setEditing((v) => !v)}>
-            <NotebookPen className="size-3.5" /> Anotar
+          <button
+            type="button"
+            className="btn-ghost btn-sm"
+            onClick={() => setEditing((v) => (v ? null : "llamada"))}
+          >
+            <NotebookPen className="size-3.5" /> Registrar gestión
+          </button>
+          <button
+            type="button"
+            className="btn-ghost btn-sm"
+            aria-pressed={history}
+            onClick={() => setHistory((v) => !v)}
+          >
+            <History className="size-3.5" /> Historial
           </button>
         </div>
       </div>
       {note && <p className="mt-2 text-sm text-brand-700 dark:text-brand-400">{note}</p>}
       <ErrorText>{error}</ErrorText>
       {editing && (
-        <PickupForm
-          o={o}
-          onCancel={() => setEditing(false)}
+        <FollowupForm
+          key={editing}
+          orderId={o.id}
+          initialChannel={editing}
+          onCancel={() => setEditing(null)}
           onSaved={() => {
-            setEditing(false);
+            setEditing(null);
+            setVersion((v) => v + 1);
             onChange();
           }}
         />
+      )}
+      {history && (
+        <div className="mt-3 rounded-xl border border-zinc-200 p-3 dark:border-zinc-800">
+          <div className="mb-2 text-xs font-medium text-zinc-500">Historial de la gestión</div>
+          <FollowupTimeline orderId={o.id} version={version} />
+        </div>
       )}
     </li>
   );
@@ -505,16 +504,8 @@ export function AgencyView({
 }) {
   const [data, setData] = useState<{ summary: Summary; orders: AgencyOrder[] } | null>(null);
   const [error, setError] = useState("");
-  const [filter, setFilter] = useState<PickupStatus | "todos">("todos");
-  const [sent, setSent] = useState<Record<string, number>>({});
-  useEffect(() => setSent(readSent()), []);
-  const markSent = (id: string) => {
-    const next = { ...readSent(), [id]: Date.now() };
-    setSent(next);
-    try {
-      localStorage.setItem(SENT_KEY, JSON.stringify(next));
-    } catch {}
-  };
+  /** «Para hoy» primero: lo que el equipo tiene que gestionar en el día. */
+  const [filter, setFilter] = useState<PickupStatus | "todos" | "hoy">("hoy");
 
   const load = useCallback(() => {
     api<{ summary: Summary; orders: AgencyOrder[] }>("/api/orders/agency")
@@ -531,7 +522,16 @@ export function AgencyView({
   const { summary, orders } = data;
   const count = (s: PickupStatus) => orders.filter((o) => o.status === s).length;
   const needle = query.trim().replace(/^#/, "").toLowerCase();
-  const shown = (filter === "todos" ? orders : orders.filter((o) => o.status === filter)).filter(
+  const byFilter =
+    filter === "todos"
+      ? orders
+      : filter === "hoy"
+        ? // Urgentes primero: los que se devuelven antes.
+          orders
+            .filter((o) => o.due)
+            .sort((a, b) => (a.left ?? 99) - (b.left ?? 99) || (b.days ?? 0) - (a.days ?? 0))
+        : orders.filter((o) => o.status === filter);
+  const shown = byFilter.filter(
     (o) =>
       !needle ||
       [
@@ -551,8 +551,13 @@ export function AgencyView({
 
   return (
     <div className="space-y-4">
-      <div className="grid gap-3 sm:grid-cols-3 lg:grid-cols-5">
+      <div className="grid gap-3 sm:grid-cols-3 lg:grid-cols-6">
         <Stat label="En agencia" value={String(summary.total)} />
+        <Stat
+          label="Para gestionar hoy"
+          value={String(summary.dueToday ?? 0)}
+          tone={summary.dueToday ? "text-amber-600 dark:text-amber-400" : ""}
+        />
         <Stat
           label="Se devuelven en 2 días o menos"
           value={String(summary.atRisk)}
@@ -564,14 +569,31 @@ export function AgencyView({
           value={String(summary.pickedUp ?? 0)}
           tone={summary.pickedUp ? "text-sky-600 dark:text-sky-400" : ""}
         />
-        <Stat label="Valor por cobrar" value={`$${summary.toCollect}`} />
+        <Stat
+          label="Valor por cobrar"
+          value={`$${summary.toCollect}`}
+          extra={
+            summary.profitToCollect != null && (
+              <Profit
+                value={
+                  summary.profitMissing && Number(summary.profitToCollect) === 0
+                    ? null
+                    : Number(summary.profitToCollect)
+                }
+                missing={Number(summary.profitToCollect) === 0 ? 0 : (summary.profitMissing ?? 0)}
+              />
+            )
+          }
+        />
       </div>
       <p className="text-xs text-zinc-500">
-        Del que lleva más días al más reciente. La agencia devuelve el paquete a los{" "}
-        {summary.returnDays} días de haber llegado.
+        {filter === "hoy"
+          ? "Para hoy: los que nadie gestionó hoy o tienen la gestión agendada para hoy, del más urgente al menos. "
+          : "Del que lleva más días al más reciente. "}{" "}
+        La agencia devuelve el paquete a los {summary.returnDays} días de haber llegado.
       </p>
       <div className="flex flex-wrap gap-1.5">
-        {(["todos", ...(Object.keys(PICKUP_STATUS) as PickupStatus[])] as const).map((s) => (
+        {(["hoy", "todos", ...(Object.keys(PICKUP_STATUS) as PickupStatus[])] as const).map((s) => (
           <button
             key={s}
             type="button"
@@ -583,7 +605,11 @@ export function AgencyView({
                 : "bg-zinc-100 text-zinc-700 hover:bg-zinc-200 dark:bg-zinc-800 dark:text-zinc-300"
             }`}
           >
-            {s === "todos" ? `Todos ${orders.length}` : `${PICKUP_STATUS[s]} ${count(s)}`}
+            {s === "hoy"
+              ? `Para hoy ${orders.filter((o) => o.due).length}`
+              : s === "todos"
+                ? `Todos ${orders.length}`
+                : `${PICKUP_STATUS[s]} ${count(s)}`}
           </button>
         ))}
       </div>
@@ -594,7 +620,9 @@ export function AgencyView({
             ? "No hay pedidos esperando en agencia."
             : needle
               ? "Ningún pedido en agencia coincide con la búsqueda."
-              : "Ningún pedido con ese estado."}
+              : filter === "hoy"
+                ? "Nada pendiente para hoy: todos los pedidos en agencia ya se gestionaron o tienen la próxima gestión agendada."
+                : "Ningún pedido con ese estado."}
         </p>
       ) : (
         <ul className="card p-0">
@@ -606,15 +634,7 @@ export function AgencyView({
             <span>WhatsApp</span>
           </li>
           {shown.map((o, i) => (
-            <Row
-              key={o.id}
-              o={o}
-              n={i + 1}
-              sent={Boolean(sent[o.id])}
-              onSent={markSent}
-              onChange={load}
-              onOpen={onOpen}
-            />
+            <Row key={o.id} o={o} n={i + 1} onChange={load} onOpen={onOpen} />
           ))}
         </ul>
       )}

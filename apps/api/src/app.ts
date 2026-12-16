@@ -1,4 +1,4 @@
-import { createDb } from "@chatea/db";
+import { createDb, schema } from "@chatea/db";
 import cors from "@fastify/cors";
 import Fastify from "fastify";
 import { runFollowUps } from "./agent/followups.js";
@@ -17,7 +17,7 @@ import type { Env } from "./env.js";
 import { createMailer } from "./mailer.js";
 import { runMetaConversions } from "./meta/conversions.js";
 import { notifyCreated, notifyStage, remindPickupNow, runOrderNotices } from "./orders/notify.js";
-import { type OnStage, syncDropiStatuses } from "./orders/service.js";
+import { fillOrderCosts, type OnStage, syncDropiStatuses } from "./orders/service.js";
 import { RealtimeBus } from "./realtime.js";
 import { adminRoutes } from "./routes/admin.js";
 import { agencyRoutes } from "./routes/agency.js";
@@ -146,6 +146,15 @@ export async function buildApp(env: Env, deps: AppDeps = {}) {
   };
   const dropiPass = async () => {
     const { updated } = await syncDropiStatuses({ db, ...dropi }, 40, onStage);
+    // Costos de proveedor y envío de pedidos viejos (para su ganancia).
+    const tenants = await db.select({ id: schema.dropiRoutes.tenantId }).from(schema.dropiRoutes);
+    for (const t of tenants)
+      await fillOrderCosts({ db, ...dropi }, t.id).catch((err) =>
+        app.log.warn(
+          { err: (err as Error).message, tenantId: t.id },
+          "no se completaron los costos",
+        ),
+      );
     const { sent } = await runOrderNotices(notifyDeps);
     return { updated, reminders: sent };
   };

@@ -15,6 +15,7 @@ import {
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { DateRangePicker } from "@/components/DateRangePicker";
+import { Profit } from "@/components/orders/Profit";
 import { ErrorText, PageHeader } from "@/components/ui";
 import { api, errorMessage } from "@/lib/api";
 import { useActiveOrganization, useSession } from "@/lib/auth-client";
@@ -40,10 +41,17 @@ type Dashboard = {
     cancelled: number;
     delivered: number;
     deliveredAmount: number;
+    profit: number;
+    profitMissing: number;
+    deliveredProfit: number;
+    deliveredProfitMissing: number;
     returned: number;
     deliveryRate: number | null;
   };
-  stages: Record<OrderStage, { count: number; amount: number }>;
+  stages: Record<
+    OrderStage,
+    { count: number; amount: number; profit: number; profitMissing: number }
+  >;
   attention: {
     novedad: number;
     agencyOverdue: number;
@@ -61,6 +69,7 @@ type Dashboard = {
     currency: string;
     source: string;
     createdAt: string;
+    profit: number | null;
   }[];
   setup: Record<"team" | "ai" | "settings" | "products" | "whatsapp" | "dropi", boolean>;
 };
@@ -126,12 +135,15 @@ function Kpi({
   value,
   hint,
   href,
+  extra,
 }: {
   icon: typeof Package;
   label: string;
   value: string;
   hint: string;
   href?: string;
+  /** Debajo del valor (la ganancia en los montos). */
+  extra?: React.ReactNode;
 }) {
   const body = (
     <>
@@ -142,6 +154,7 @@ function Kpi({
         {label}
       </div>
       <div className="mt-3 text-2xl font-semibold tracking-tight">{value}</div>
+      {extra && <div className="mt-0.5 [&>div]:text-sm">{extra}</div>}
       <div className="mt-1 text-xs text-zinc-500">{hint}</div>
     </>
   );
@@ -368,12 +381,26 @@ export default function Page() {
               icon={TrendingUp}
               label="Vendido"
               value={money(d.range.amount)}
+              extra={
+                <Profit
+                  value={d.range.profit}
+                  missing={d.range.profitMissing}
+                  currency={d.currency}
+                />
+              }
               hint={`en ${d.range.orders} pedido${d.range.orders === 1 ? "" : "s"}`}
             />
             <Kpi
               icon={Package}
               label="Entregado"
               value={money(d.range.deliveredAmount)}
+              extra={
+                <Profit
+                  value={d.range.deliveredProfit}
+                  missing={d.range.deliveredProfitMissing}
+                  currency={d.currency}
+                />
+              }
               hint={[
                 `${d.range.delivered} entregado${d.range.delivered === 1 ? "" : "s"}`,
                 d.range.returned
@@ -405,6 +432,8 @@ export default function Page() {
               {TRAMOS.map((t) => {
                 const count = t.stages.reduce((s, k) => s + d.stages[k].count, 0);
                 const amount = t.stages.reduce((s, k) => s + d.stages[k].amount, 0);
+                const profit = t.stages.reduce((s, k) => s + d.stages[k].profit, 0);
+                const missing = t.stages.reduce((s, k) => s + d.stages[k].profitMissing, 0);
                 return (
                   <Link
                     key={t.title}
@@ -416,6 +445,13 @@ export default function Page() {
                     </div>
                     <div className="text-sm">{t.title}</div>
                     <div className="text-xs text-zinc-500">{money(amount)}</div>
+                    {count > 0 && (
+                      <Profit
+                        value={missing === count ? null : profit}
+                        missing={missing === count ? 0 : missing}
+                        currency={d.currency}
+                      />
+                    )}
                   </Link>
                 );
               })}
@@ -461,6 +497,7 @@ export default function Page() {
                         </div>
                         <div className="shrink-0 text-right">
                           <div>{money(Number(o.total))}</div>
+                          <Profit value={o.profit} currency={o.currency} />
                           <div className="text-xs text-zinc-500">{ORDER_STAGES[o.stage]}</div>
                         </div>
                       </Link>

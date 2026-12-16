@@ -83,6 +83,8 @@ export interface OrderPickup {
   note?: string;
   /** Día en que dijo que retira (AAAA-MM-DD). */
   promisedFor?: string | null;
+  /** Próxima gestión agendada (ISO): hasta ese día no aparece en «Para hoy». */
+  nextAt?: string | null;
   by?: string | null;
   at: string;
 }
@@ -105,6 +107,8 @@ export const orders = pgTable(
     currency: text("currency").notNull(),
     rateType: text("rate_type").notNull().default("CON RECAUDO"),
     shippingCost: money("shipping_cost"),
+    /** Costo de proveedor en Dropi de todo el pedido (al subirlo); con el envío da la ganancia. */
+    supplierCost: money("supplier_cost"),
     dropiOrderId: text("dropi_order_id"),
     dropiStatus: text("dropi_status"),
     carrier: text("carrier"),

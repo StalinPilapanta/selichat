@@ -9,16 +9,19 @@ import {
   LOCAL_STAGES,
   ORDER_STAGES,
   type OrderStage,
+  orderProfit,
 } from "@chatea/shared";
 import { Upload } from "lucide-react";
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import { type FingerprintData, FingerprintView } from "@/components/Fingerprint";
+import { FollowupForm, FollowupTimeline } from "@/components/orders/Followups";
 import {
   type OrderFormInitial,
   OrderFormPanel,
   orderFormInitial,
 } from "@/components/orders/OrderForm";
+import { Profit } from "@/components/orders/Profit";
 import { api, errorMessage } from "@/lib/api";
 import { useSession } from "@/lib/auth-client";
 import type { ConversationDetail, TeamMember } from "./types";
@@ -315,7 +318,106 @@ type LinkedOrder = {
   items: { name: string; quantity: number; variant?: string }[];
   total: string;
   currency: string;
+  rateType?: string | null;
+  trackingCode?: string | null;
+  supplierCost?: string | null;
+  shippingCost?: string | null;
+  stageSince?: string | null;
 };
+
+/** Color de la tarjeta según cómo va el pedido. */
+const STAGE_TONE: Partial<Record<OrderStage, string>> = {
+  confirmado:
+    "border-sky-300 bg-sky-50 text-sky-900 dark:border-sky-800 dark:bg-sky-950 dark:text-sky-100",
+  guia_generada:
+    "border-sky-300 bg-sky-50 text-sky-900 dark:border-sky-800 dark:bg-sky-950 dark:text-sky-100",
+  en_transito:
+    "border-indigo-300 bg-indigo-50 text-indigo-900 dark:border-indigo-800 dark:bg-indigo-950 dark:text-indigo-100",
+  en_oficina:
+    "border-violet-300 bg-violet-50 text-violet-900 dark:border-violet-800 dark:bg-violet-950 dark:text-violet-100",
+  novedad:
+    "border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-100",
+  revision:
+    "border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-100",
+  entregado:
+    "border-emerald-300 bg-emerald-50 text-emerald-900 dark:border-emerald-800 dark:bg-emerald-950 dark:text-emerald-100",
+  devolucion:
+    "border-red-300 bg-red-50 text-red-900 dark:border-red-800 dark:bg-red-950 dark:text-red-100",
+  error_subida:
+    "border-red-300 bg-red-50 text-red-900 dark:border-red-800 dark:bg-red-950 dark:text-red-100",
+  cancelado:
+    "border-zinc-300 bg-zinc-50 text-zinc-600 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-400",
+};
+
+/** Etapa del pedido del cliente, bien visible arriba de la ficha, con enlace directo al pedido. */
+function OrderStageCard({ order }: { order: LinkedOrder }) {
+  const days =
+    order.stage === "en_oficina" && order.stageSince
+      ? Math.floor((Date.now() - new Date(order.stageSince).getTime()) / 86400_000)
+      : null;
+  return (
+    <Link
+      href={`/panel/pedidos?pedido=${order.id}`}
+      className={`block rounded-xl border-2 px-3 py-2.5 transition hover:opacity-90 ${STAGE_TONE[order.stage] ?? "border-brand-300 bg-brand-50 text-brand-900 dark:border-brand-800 dark:bg-brand-950 dark:text-brand-100"}`}
+    >
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-[11px] font-medium tracking-wide uppercase opacity-70">
+          Etapa del pedido
+        </span>
+        <span className="text-xs font-medium underline-offset-2 hover:underline">Ver pedido →</span>
+      </div>
+      <div className="mt-0.5 text-lg leading-tight font-semibold">
+        {ORDER_STAGES[order.stage] ?? order.stage}
+        {days != null && (
+          <span className="ml-1 text-xs font-normal opacity-80">
+            · {days === 0 ? "llegó hoy" : `${days} día${days === 1 ? "" : "s"}`}
+          </span>
+        )}
+      </div>
+      <div className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-xs opacity-90">
+        <span>
+          {order.rateType === "CON RECAUDO" ? "Cobrar" : "Total"} ${Number(order.total).toFixed(2)}
+        </span>
+        {order.dropiOrderId && <span>Dropi #{order.dropiOrderId}</span>}
+        <span>{order.trackingCode ? `Guía ${order.trackingCode}` : "Sin guía"}</span>
+      </div>
+      <Profit value={orderProfit(order)} currency={order.currency} className="mt-0.5" />
+    </Link>
+  );
+}
+
+/** Gestión del retiro en agencia desde el chat: registrar y ver las últimas gestiones. */
+function PickupFollowups({ orderId }: { orderId: string }) {
+  const [form, setForm] = useState(false);
+  const [version, setVersion] = useState(0);
+  return (
+    <div className="rounded-lg border border-zinc-200 p-2 dark:border-zinc-800">
+      <div className="mb-1.5 flex items-center justify-between gap-2">
+        <span className="font-medium">Gestión del retiro</span>
+        <button
+          type="button"
+          className="text-brand-700 hover:underline dark:text-brand-400"
+          onClick={() => setForm((v) => !v)}
+        >
+          {form ? "Cerrar" : "+ Registrar gestión"}
+        </button>
+      </div>
+      {form && (
+        <FollowupForm
+          orderId={orderId}
+          onCancel={() => setForm(false)}
+          onSaved={() => {
+            setForm(false);
+            setVersion((v) => v + 1);
+          }}
+        />
+      )}
+      <div className="mt-2">
+        <FollowupTimeline orderId={orderId} version={version} limit={3} />
+      </div>
+    </div>
+  );
+}
 
 type OrderDetail = Omit<LinkedOrder, "items"> & {
   customer: Record<string, string | undefined>;
@@ -461,20 +563,8 @@ function OrderData({
         <p className="mt-1 text-xs text-zinc-500">La IA aún no registró datos.</p>
       )}
       <div className="mt-2 space-y-2 border-t border-zinc-200 pt-2 text-xs dark:border-zinc-800">
-        {open && (
-          <div className="flex items-center justify-between gap-2">
-            <span className="badge badge-neutral">
-              {ORDER_STAGES[open.stage] ?? open.stage}
-              {open.dropiOrderId ? ` · Dropi #${open.dropiOrderId}` : ""}
-            </span>
-            <Link
-              href={`/panel/pedidos?pedido=${open.id}`}
-              className="text-brand-700 hover:underline dark:text-brand-400"
-            >
-              Ver en Pedidos →
-            </Link>
-          </div>
-        )}
+        {open && <OrderStageCard order={open} />}
+        {open?.stage === "en_oficina" && <PickupFollowups orderId={open.id} />}
         {open?.uploadError && <p className="text-red-600 dark:text-red-400">{open.uploadError}</p>}
         {(!open || local) && (
           <button

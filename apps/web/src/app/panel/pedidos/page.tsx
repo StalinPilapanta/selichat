@@ -6,6 +6,7 @@ import {
   ORDER_STAGES,
   type OrderStage,
   OWN_STOCK_STAGES,
+  orderProfit,
 } from "@chatea/shared";
 import { KanbanSquare, List, MessageCircle, Package, Plus, Store, Upload, X } from "lucide-react";
 import Link from "next/link";
@@ -14,6 +15,7 @@ import { Suspense, useCallback, useEffect, useState } from "react";
 import { DateRangePicker, type DayRange } from "@/components/DateRangePicker";
 import { AgencyView } from "@/components/orders/AgencyView";
 import { OrderFormPanel, orderFormInitial } from "@/components/orders/OrderForm";
+import { Profit, sumProfit } from "@/components/orders/Profit";
 import { ErrorText, PageHeader } from "@/components/ui";
 import { api, errorMessage } from "@/lib/api";
 import { useDayRange } from "@/lib/day-range";
@@ -42,6 +44,9 @@ type Order = {
   items: { name: string; quantity: number; unitPrice: string; variant?: string }[];
   total: string;
   currency: string;
+  /** Costos guardados al subir a Dropi: con ellos se calcula la ganancia. */
+  supplierCost?: string | null;
+  shippingCost?: string | null;
   rateType: string;
   dropiOrderId: string | null;
   dropiStatus: string | null;
@@ -105,6 +110,20 @@ const money = (o: { total: string; currency: string }) =>
 const when = (d: string) =>
   new Intl.DateTimeFormat("es", { dateStyle: "short", timeStyle: "short" }).format(new Date(d));
 const fullName = (c: Customer) => [c.nombre, c.apellido].filter(Boolean).join(" ") || "Sin nombre";
+/** «Provincia - Ciudad» (sin repetir si son iguales). */
+const placeOf = (c: Customer) =>
+  [c.provincia, c.ciudad]
+    .map((x) => x?.trim())
+    .filter((x, i, a): x is string => Boolean(x) && a.indexOf(x) === i)
+    .join(" - ") || "—";
+/** Agencia de retiro: QUITO_LA MARIN---… → «Quito - La Marin». */
+const agencyShort = (reg?: string) =>
+  (reg?.split("---")[0] ?? "")
+    .replace(/_/g, " - ")
+    .toLowerCase()
+    .replace(/(^|[\s(-])\p{L}/gu, (m) => m.toUpperCase())
+    .trim();
+const cobro = (o: Order) => (o.rateType === "CON RECAUDO" ? "Contra entrega" : "Pagado");
 
 function StageBadge({ stage }: { stage: OrderStage }) {
   return (
@@ -150,24 +169,46 @@ function ChatLink({ id, className = "" }: { id: string; className?: string }) {
 function Card({ o, onOpen }: { o: Order; onOpen: () => void }) {
   return (
     <div className="overflow-hidden rounded-lg border border-zinc-200 bg-white text-sm hover:border-brand-400 dark:border-zinc-800 dark:bg-zinc-900">
-      <button type="button" onClick={onOpen} className="w-full p-3 text-left">
-        <div className="flex items-center justify-between gap-2">
-          <span className="truncate font-medium">{fullName(o.customer)}</span>
-          <span className="shrink-0 text-xs">{money(o)}</span>
+      <button type="button" onClick={onOpen} className="w-full space-y-1.5 p-3 text-left">
+        <div className="flex items-start justify-between gap-2">
+          <div className="min-w-0">
+            <div className="truncate font-semibold text-zinc-900 dark:text-white">
+              {fullName(o.customer)}
+            </div>
+            {o.customer.telefono && (
+              <div className="text-xs font-medium text-zinc-800 tabular-nums dark:text-zinc-200">
+                {displayPhone(o.customer.telefono, o.contactPhone)}
+              </div>
+            )}
+          </div>
+          <div className="shrink-0 text-right">
+            <div className="text-xs font-medium">{money(o)}</div>
+            <div className="text-[11px] text-zinc-500">{cobro(o)}</div>
+          </div>
         </div>
-        <div className="mt-0.5 truncate text-xs text-zinc-500">
-          {o.items.map((i) => `${i.quantity}× ${i.name}`).join(", ")} · {o.customer.ciudad || "—"}
-          {o.customer.telefono && ` · ${displayPhone(o.customer.telefono, o.contactPhone)}`}
+        <div className="truncate text-xs text-zinc-600 dark:text-zinc-300">
+          {o.items.map((i) => `${i.quantity}× ${i.name}`).join(", ")}
         </div>
-        <div className="mt-2 flex flex-wrap items-center gap-1">
+        <dl className="grid grid-cols-[3.75rem_1fr] gap-x-2 text-[11px] text-zinc-500">
+          <dt>Lugar</dt>
+          <dd className="truncate text-zinc-700 dark:text-zinc-300">{placeOf(o.customer)}</dd>
+          <dt>{o.customer.agencia ? "Agencia" : "Entrega"}</dt>
+          <dd className="truncate text-zinc-700 dark:text-zinc-300">
+            {o.customer.agencia ? agencyShort(o.customer.agencia) : "A domicilio"}
+          </dd>
+          <dt>Guía</dt>
+          <dd className="truncate text-zinc-700 tabular-nums dark:text-zinc-300">
+            {o.trackingCode ?? <span className="text-zinc-400">Sin guía</span>}
+          </dd>
+        </dl>
+        <Profit value={orderProfit(o)} currency={o.currency} />
+        <div className="flex flex-wrap items-center gap-1">
           <StageBadge stage={o.stage} />
           {o.dropiOrderId && <span className="text-[11px] text-zinc-500">#{o.dropiOrderId}</span>}
           {o.stage === "en_oficina" && <DaysInAgency since={o.stageSince} />}
         </div>
         {o.uploadError && (
-          <p className="mt-1 line-clamp-2 text-[11px] text-red-600 dark:text-red-400">
-            {o.uploadError}
-          </p>
+          <p className="line-clamp-2 text-[11px] text-red-600 dark:text-red-400">{o.uploadError}</p>
         )}
       </button>
       {o.conversationId && (
@@ -362,6 +403,25 @@ function OrderPanel({
                     : `Total (${o.rateType === "CON RECAUDO" ? "contra entrega" : "pagado"})`}
                 </span>
                 <span>{money(o)}</span>
+              </div>
+              {(o.supplierCost != null || o.shippingCost != null) && (
+                <div className="mt-1 space-y-0.5 text-xs text-zinc-500">
+                  {o.supplierCost != null && (
+                    <div className="flex justify-between">
+                      <span>Costo de proveedor</span>
+                      <span>−{Number(o.supplierCost).toFixed(2)}</span>
+                    </div>
+                  )}
+                  {o.shippingCost != null && (
+                    <div className="flex justify-between">
+                      <span>Envío</span>
+                      <span>−{Number(o.shippingCost).toFixed(2)}</span>
+                    </div>
+                  )}
+                </div>
+              )}
+              <div className="mt-1 flex justify-end">
+                <Profit value={orderProfit(o)} currency={o.currency} className="text-sm" />
               </div>
               {o.notes && <p className="mt-1 text-xs text-zinc-500">{o.notes}</p>}
             </div>
@@ -719,9 +779,11 @@ function OrdersList({
             <thead className="bg-zinc-50 text-left text-xs text-zinc-500 dark:bg-zinc-900">
               <tr>
                 <th className="px-3 py-2 font-medium">Cliente</th>
-                <th className="px-3 py-2 font-medium">Ciudad</th>
-                <th className="px-3 py-2 font-medium">Productos</th>
-                <th className="px-3 py-2 text-right font-medium">Total</th>
+                <th className="px-3 py-2 font-medium">Provincia - Ciudad</th>
+                <th className="px-3 py-2 font-medium">Agencia / entrega</th>
+                <th className="px-3 py-2 font-medium">Producto</th>
+                <th className="px-3 py-2 text-right font-medium">Cobro</th>
+                <th className="px-3 py-2 font-medium">Guía</th>
                 <th className="px-3 py-2 font-medium">Estado</th>
                 <th className="px-3 py-2 font-medium">Origen</th>
                 <th className="px-3 py-2 font-medium">Fecha</th>
@@ -737,7 +799,7 @@ function OrdersList({
                   <td className="px-3 py-2">
                     <button
                       type="button"
-                      className="text-left font-medium hover:underline"
+                      className="text-left font-semibold text-zinc-900 hover:underline dark:text-white"
                       onClick={(e) => {
                         e.stopPropagation();
                         onOpen(o.id);
@@ -746,22 +808,31 @@ function OrdersList({
                       {fullName(o.customer)}
                     </button>
                     {o.customer.telefono && (
-                      <div className="text-xs text-zinc-500">
+                      <div className="text-xs font-medium text-zinc-800 tabular-nums dark:text-zinc-200">
                         {displayPhone(o.customer.telefono, o.contactPhone)}
                       </div>
                     )}
                     {o.conversationId && <ChatLink id={o.conversationId} className="mt-0.5" />}
                   </td>
-                  <td className="px-3 py-2">{o.customer.ciudad || "—"}</td>
+                  <td className="px-3 py-2">{placeOf(o.customer)}</td>
+                  <td className="max-w-48 px-3 py-2">
+                    <div className="truncate">
+                      {o.customer.agencia ? agencyShort(o.customer.agencia) : "A domicilio"}
+                    </div>
+                  </td>
                   <td className="max-w-64 px-3 py-2">
                     <div className="truncate">
                       {o.items.map((i) => `${i.quantity}× ${i.name}`).join(", ")}
                     </div>
-                    {o.customer.agencia && (
-                      <div className="truncate text-xs text-zinc-500">Retiro en agencia</div>
-                    )}
                   </td>
-                  <td className="px-3 py-2 text-right whitespace-nowrap">{money(o)}</td>
+                  <td className="px-3 py-2 text-right whitespace-nowrap">
+                    <div>{money(o)}</div>
+                    <div className="text-xs text-zinc-500">{cobro(o)}</div>
+                    <Profit value={orderProfit(o)} currency={o.currency} />
+                  </td>
+                  <td className="px-3 py-2 whitespace-nowrap tabular-nums">
+                    {o.trackingCode ?? <span className="text-xs text-zinc-400">Sin guía</span>}
+                  </td>
                   <td className="px-3 py-2">
                     <div className="flex flex-wrap items-center gap-1">
                       <StageBadge stage={o.stage} />
@@ -787,13 +858,14 @@ function OrdersList({
             </tbody>
             <tfoot className="bg-zinc-50 text-sm dark:bg-zinc-900">
               <tr>
-                <td className="px-3 py-2 text-zinc-500" colSpan={3}>
+                <td className="px-3 py-2 text-zinc-500" colSpan={4}>
                   {rows.length} pedido{rows.length === 1 ? "" : "s"}
                 </td>
                 <td className="px-3 py-2 text-right font-medium whitespace-nowrap">
                   {sum.toFixed(2)} {rows[0]?.currency ?? ""}
+                  <Profit {...sumProfit(rows)} currency={rows[0]?.currency} />
                 </td>
-                <td colSpan={3} />
+                <td colSpan={4} />
               </tr>
             </tfoot>
           </table>
@@ -1021,6 +1093,7 @@ function OrdersPage() {
                   {list.length > 0 && (
                     <span className="block text-xs font-normal text-brand-700 dark:text-brand-400">
                       {columnTotal(list)}
+                      <Profit {...sumProfit(list)} currency={list[0]?.currency} />
                     </span>
                   )}
                 </h2>

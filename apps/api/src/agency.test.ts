@@ -1,5 +1,5 @@
 import { createDb, schema, withTenant } from "@chatea/db";
-import { agencyDays } from "@chatea/shared";
+import { agencyDays, followupDue } from "@chatea/shared";
 import { eq } from "drizzle-orm";
 import type { FastifyInstance } from "fastify";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -36,6 +36,11 @@ const row = (over: Partial<AgencyOrder>): AgencyOrder => ({
   notices: 0,
   lastNoticeAt: null,
   reply: null,
+  profit: null,
+  attempts: 0,
+  lastAttempt: null,
+  nextAt: null,
+  due: false,
   ...over,
 });
 
@@ -49,10 +54,35 @@ describe("pedidos en agencia: reglas", () => {
     expect(agencyDays(null, now)).toEqual({ days: null, left: null });
   });
 
+  it("«Para hoy»: a quién toca gestionar hoy", () => {
+    const base = {
+      status: "no_contesta" as const,
+      nextDay: null,
+      lastAttemptDay: null,
+      promisedFor: null,
+    };
+    const today = "2026-12-16";
+    expect(followupDue(base, today)).toBe(true);
+    // Ya gestionado hoy: sale de la lista hasta mañana.
+    expect(followupDue({ ...base, lastAttemptDay: today }, today)).toBe(false);
+    expect(followupDue({ ...base, lastAttemptDay: "2026-12-15" }, today)).toBe(true);
+    // Agendado: aparece el día que toca (aunque se haya gestionado hoy).
+    expect(followupDue({ ...base, nextDay: "2026-12-17" }, today)).toBe(false);
+    expect(followupDue({ ...base, nextDay: today, lastAttemptDay: today }, today)).toBe(true);
+    // Dijo que retira hoy o después: se revisa al día siguiente.
+    expect(followupDue({ ...base, status: "confirmo", promisedFor: today }, today)).toBe(false);
+    expect(followupDue({ ...base, status: "confirmo", promisedFor: "2026-12-15" }, today)).toBe(
+      true,
+    );
+    // Ya retiró o no lo quiere: nunca.
+    expect(followupDue({ ...base, status: "retirado" }, today)).toBe(false);
+    expect(followupDue({ ...base, status: "no_quiere" }, today)).toBe(false);
+  });
+
   it("resumen y mensaje de Telegram", () => {
     const list = [
-      row({ id: "a", days: 6, left: 1, status: "no_contesta", name: "Luis Barrera" }),
-      row({ id: "b", days: 3, left: 4, status: "confirmo", total: "27.99" }),
+      row({ id: "a", days: 6, left: 1, status: "no_contesta", name: "Luis Barrera", profit: 12.5 }),
+      row({ id: "b", days: 3, left: 4, status: "confirmo", total: "27.99", profit: 8, due: true }),
       row({ id: "c", days: 1, left: 6, cashOnDelivery: false, total: "40.00" }),
       // Ya no lo quiere: no cuenta como riesgo ni como valor por cobrar.
       row({ id: "d", days: 6, left: 1, status: "no_quiere", total: "99.00" }),
@@ -63,8 +93,12 @@ describe("pedidos en agencia: reglas", () => {
       total: 5,
       atRisk: 1,
       uncontacted: 1,
+      dueToday: 1,
       pickedUp: 1,
       toCollect: "115.99",
+      // Ganancia de lo que falta cobrar: «e» no tiene costos y queda aparte.
+      profitToCollect: "20.50",
+      profitMissing: 1,
       returnDays: 7,
     });
     const msg = agencyMessage(list, { tienda: "Mi <Tienda>", webUrl: "https://s.test" });
@@ -211,6 +245,60 @@ describe.skipIf(!hasDb)("pedidos en agencia: vista y gestión", () => {
     expect(remind.statusCode).toBe(409);
     expect(remind.json().error).toBe("no_enviado");
 
+    // Gestión registrada por un asesor: queda con quién, por dónde y qué pasó.
+    expect(v.orders.find((x) => x.id === nuevo)).toMatchObject({ attempts: 0, due: true });
+    const call = await h.call(o.cookie, "POST", `/api/orders/${nuevo}/followups`, {
+      channel: "llamada",
+      result: "no_contesta",
+      note: "timbra y no contesta",
+    });
+    expect(call.statusCode, call.body).toBe(200);
+    let ana = (await get()).orders.find((x) => x.id === nuevo);
+    expect(ana).toMatchObject({
+      status: "no_contesta",
+      attempts: 1,
+      due: false, // ya se gestionó hoy
+      lastAttempt: { channel: "llamada", result: "no_contesta", note: "timbra y no contesta" },
+    });
+    expect(ana?.lastAttempt?.byName).toBeTruthy();
+    // Volver a llamar: agendado para mañana; contestó y retira el sábado.
+    const tomorrow = new Date(Date.now() + DAY).toISOString();
+    const ok = await h.call(o.cookie, "POST", `/api/orders/${nuevo}/followups`, {
+      channel: "whatsapp",
+      result: "retira",
+      promisedFor: "2026-12-19",
+      nextAt: tomorrow,
+    });
+    expect(ok.statusCode, ok.body).toBe(200);
+    ana = (await get()).orders.find((x) => x.id === nuevo);
+    expect(ana).toMatchObject({
+      status: "confirmo",
+      promisedFor: "2026-12-19",
+      attempts: 2,
+      due: false,
+    });
+    expect(ana?.nextAt).toBe(tomorrow);
+    // Historial de la gestión, del más reciente al más antiguo (con la llegada de Dropi).
+    const hist = (await h.call(o.cookie, "GET", `/api/orders/${nuevo}/followups`)).json().items;
+    expect(hist.map((x: { result: string | null }) => x.result)).toEqual([
+      "retira",
+      "no_contesta",
+      null,
+    ]);
+    expect(hist[1].message).toContain("Llamada: no contesta — timbra y no contesta.");
+    // Datos inválidos y «ya retiró» por gestión (detiene recordatorios).
+    const badF = await h.call(o.cookie, "POST", `/api/orders/${nuevo}/followups`, {
+      channel: "paloma",
+      result: "retira",
+    });
+    expect(badF.statusCode).toBe(400);
+    await h.call(o.cookie, "POST", `/api/orders/${nuevo}/followups`, {
+      channel: "agencia",
+      result: "ya_retiro",
+    });
+    ana = (await get()).orders.find((x) => x.id === nuevo);
+    expect(ana).toMatchObject({ status: "retirado", due: false, attempts: 3 });
+
     // Otra tienda no ve estos pedidos ni puede anotarlos.
     const other = await h.owner("ajena");
     expect((await h.call(other.cookie, "GET", "/api/orders/agency")).json().orders).toEqual([]);
@@ -218,6 +306,11 @@ describe.skipIf(!hasDb)("pedidos en agencia: vista y gestión", () => {
       status: "no_quiere",
     });
     expect(foreign.statusCode).toBe(404);
+    const foreignF = await h.call(other.cookie, "POST", `/api/orders/${nuevo}/followups`, {
+      channel: "llamada",
+      result: "no_quiere",
+    });
+    expect(foreignF.statusCode).toBe(404);
   });
 });
 

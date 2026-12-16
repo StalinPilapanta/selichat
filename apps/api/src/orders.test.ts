@@ -6,6 +6,7 @@ import {
   NOTICE_INFO,
   nationalPhone,
   nextStage,
+  orderProfit,
   parseQuantity,
   renderNotice,
   splitName,
@@ -1493,7 +1494,7 @@ describe.skipIf(!hasDb)("pedidos y Dropi (IA confirma → Dropi → webhook)", (
     ).json();
     expect(old.range).toMatchObject({ from: "2020-01-01", to: "2020-01-31", orders: 0 });
     expect(old.recent).toHaveLength(0);
-    expect(d.stages.pendiente_subida).toEqual({ count: 1, amount: 35 });
+    expect(d.stages.pendiente_subida).toMatchObject({ count: 1, amount: 35 });
     expect(d.attention.toUpload).toBe(1);
     expect(d.recent).toHaveLength(3);
     expect(d.setup).toMatchObject({ whatsapp: true, products: true, dropi: true, team: false });
@@ -1613,6 +1614,9 @@ describe.skipIf(!hasDb)("pedidos y Dropi (IA confirma → Dropi → webhook)", (
       products: [{ id: 777, type: "SIMPLE", quantity: 2, price: 25 }],
     });
     expect(order.shippingCost).toBe("4.25");
+    // Costo de proveedor guardado al subir (10.50 × 2): con el envío da la ganancia.
+    expect(order.supplierCost).toBe("21.00");
+    expect(orderProfit(order)).toBeCloseTo(Number(order.total) - 21 - 4.25, 2);
 
     // Selector de transportadora (como en Dropi): precios por transportadora, la más barata
     // recomendada y el resumen con el costo de proveedor para calcular la ganancia.

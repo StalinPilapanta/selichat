@@ -522,3 +522,69 @@ export function agencyDays(arrivedAt: Date | string | null | undefined, now = Da
   const days = Math.max(0, Math.floor((now - new Date(arrivedAt).getTime()) / 86400_000));
   return { days, left: Math.max(0, AGENCY_RETURN_DAYS - days) };
 }
+
+type Amount = string | number | null | undefined;
+
+/**
+ * Ganancia de un pedido: lo que paga el cliente menos el costo de proveedor y el envío.
+ * null si falta alguno de los dos costos (no se inventa una ganancia).
+ */
+export function orderProfit(o: { total: Amount; supplierCost?: Amount; shippingCost?: Amount }) {
+  if (o.supplierCost == null || o.shippingCost == null || o.total == null) return null;
+  const n = Number(o.total) - Number(o.supplierCost) - Number(o.shippingCost);
+  return Number.isFinite(n) ? Math.round(n * 100) / 100 : null;
+}
+
+/** Por dónde se gestionó el retiro de un pedido en agencia. */
+export const FOLLOWUP_CHANNEL = {
+  llamada: "Llamada",
+  whatsapp: "WhatsApp",
+  agencia: "Agencia",
+  otro: "Otro",
+} as const;
+export type FollowupChannel = keyof typeof FOLLOWUP_CHANNEL;
+
+/** Qué pasó en cada intento de gestión (un toque). */
+export const FOLLOWUP_RESULT = {
+  retira: "Contestó: retira",
+  mas_dias: "Pide más días",
+  no_contesta: "No contesta",
+  numero_errado: "Número equivocado",
+  mensaje_enviado: "Mensaje enviado",
+  ya_retiro: "Ya retiró",
+  no_quiere: "Ya no lo quiere",
+} as const;
+export type FollowupResult = keyof typeof FOLLOWUP_RESULT;
+
+/** Estado del retiro que deja cada resultado (null: se queda el que tenía). */
+export const FOLLOWUP_STATUS: Record<FollowupResult, PickupStatus | null> = {
+  retira: "confirmo",
+  mas_dias: "confirmo",
+  no_contesta: "no_contesta",
+  numero_errado: "no_contesta",
+  mensaje_enviado: null,
+  ya_retiro: "retirado",
+  no_quiere: "no_quiere",
+};
+
+/**
+ * ¿Toca gestionar hoy este pedido en agencia? (fechas AAAA-MM-DD en la zona de la tienda)
+ * - Ya retiró o no lo quiere: no.
+ * - Con próxima gestión agendada: cuando llega ese día.
+ * - Dijo que retira hoy o más adelante: no, hasta el día siguiente.
+ * - Si no: mientras nadie lo haya gestionado hoy.
+ */
+export function followupDue(
+  o: {
+    status: PickupStatus;
+    nextDay: string | null;
+    lastAttemptDay: string | null;
+    promisedFor: string | null;
+  },
+  today: string,
+) {
+  if (o.status === "retirado" || o.status === "no_quiere") return false;
+  if (o.nextDay) return o.nextDay <= today;
+  if (o.status === "confirmo" && o.promisedFor && o.promisedFor >= today) return false;
+  return o.lastAttemptDay !== today;
+}

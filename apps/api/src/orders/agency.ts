@@ -4,7 +4,19 @@
  * confirmó, no contesta…), el último aviso enviado y lo último que respondió el cliente.
  */
 import { schema, type Tx } from "@chatea/db";
-import { AGENCY_RETURN_DAYS, agencyDays, type PickupStatus, pickupForStay } from "@chatea/shared";
+import {
+  AGENCY_RETURN_DAYS,
+  agencyDays,
+  FOLLOWUP_CHANNEL,
+  FOLLOWUP_RESULT,
+  FOLLOWUP_STATUS,
+  type FollowupChannel,
+  type FollowupResult,
+  followupDue,
+  orderProfit,
+  type PickupStatus,
+  pickupForStay,
+} from "@chatea/shared";
 import { and, desc, eq, gte, inArray, sql } from "drizzle-orm";
 import {
   agencyBlockFromRegistro,
@@ -26,6 +38,16 @@ const noticeCount = sql<number>`(select count(*)::int from order_events e where 
 const lastNoticeAt = sql<
   string | null
 >`(select max(e.created_at) from order_events e where ${sentNotice})`;
+/** Gestiones registradas por el equipo en esta estadía en la agencia. */
+const inStay = sql`e.order_id = ${orders.id} and e.payload ? 'seguimiento' and e.created_at >= coalesce(${arrivedAt}::timestamptz, ${orders.updatedAt}) - interval '1 minute'`;
+const attemptCount = sql<number>`(select count(*)::int from order_events e where ${inStay})`;
+const lastAttempt = sql<{
+  at: string;
+  channel: FollowupChannel;
+  result: FollowupResult;
+  byName: string | null;
+  note: string | null;
+} | null>`(select json_build_object('at', e.created_at, 'channel', e.payload->'seguimiento'->>'channel', 'result', e.payload->'seguimiento'->>'result', 'byName', e.payload->>'byName', 'note', e.payload->'seguimiento'->>'note') from order_events e where ${inStay} order by e.created_at desc limit 1)`;
 /** Último mensaje del cliente en el chat del pedido. */
 const lastReply = sql<{
   body: string;
@@ -53,6 +75,8 @@ export interface AgencyOrder {
   /** Fecha del pedido y su número en Dropi. */
   createdAt: string;
   dropiOrderId: string | null;
+  /** Ganancia sin envío ni proveedor (null si no se conocen los costos). */
+  profit: number | null;
   city: string;
   arrivedAt: string | null;
   days: number | null;
@@ -69,9 +93,37 @@ export interface AgencyOrder {
   lastNoticeAt: string | null;
   /** Respuesta del cliente posterior al último aviso (si la hubo). */
   reply: { body: string; at: string } | null;
+  /** Gestiones del equipo en esta estadía y la última (quién, por dónde y qué pasó). */
+  attempts: number;
+  lastAttempt: {
+    at: string;
+    channel: FollowupChannel;
+    result: FollowupResult;
+    byName: string | null;
+    note: string | null;
+  } | null;
+  /** Próxima gestión agendada (ISO). */
+  nextAt: string | null;
+  /** Toca gestionarlo hoy (lista «Para hoy»). */
+  due: boolean;
 }
 
-export async function listAgencyOrders(tx: Tx, now = Date.now()): Promise<AgencyOrder[]> {
+/** Día (AAAA-MM-DD) de una fecha en la zona de la tienda. */
+export function dayIn(d: Date | string, timeZone: string) {
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(new Date(d));
+}
+
+export async function listAgencyOrders(
+  tx: Tx,
+  now = Date.now(),
+  timeZone = "America/Guayaquil",
+): Promise<AgencyOrder[]> {
+  const today = dayIn(new Date(now), timeZone);
   const rows = await tx
     .select({
       o: orders,
@@ -80,6 +132,8 @@ export async function listAgencyOrders(tx: Tx, now = Date.now()): Promise<Agency
       noticeCount,
       lastNoticeAt,
       lastReply,
+      attemptCount,
+      lastAttempt,
     })
     .from(orders)
     .leftJoin(contacts, eq(contacts.id, orders.contactId))
@@ -98,6 +152,9 @@ export async function listAgencyOrders(tx: Tx, now = Date.now()): Promise<Agency
       r.lastReply && (!r.lastNoticeAt || new Date(r.lastReply.at) > new Date(r.lastNoticeAt))
         ? r.lastReply
         : null;
+    const status: PickupStatus =
+      (pickup?.status as PickupStatus) ?? (r.noticeCount > 0 ? "avisado" : "sin_contactar");
+    const nextAt = pickup?.nextAt ?? null;
     return {
       id: o.id,
       conversationId: o.conversationId,
@@ -116,11 +173,12 @@ export async function listAgencyOrders(tx: Tx, now = Date.now()): Promise<Agency
       agencyMap: det?.map ?? "",
       createdAt: o.createdAt.toISOString(),
       dropiOrderId: o.dropiOrderId,
+      profit: orderProfit(o),
       city: ag?.ciudad ?? o.customer.ciudad ?? "",
       arrivedAt: arrived,
       days,
       left,
-      status: (pickup?.status as PickupStatus) ?? (r.noticeCount > 0 ? "avisado" : "sin_contactar"),
+      status,
       note: pickup?.note ?? "",
       promisedFor: pickup?.promisedFor ?? null,
       photoMessageId: pickup?.photoMessageId ?? null,
@@ -128,6 +186,18 @@ export async function listAgencyOrders(tx: Tx, now = Date.now()): Promise<Agency
       notices: r.noticeCount,
       lastNoticeAt: r.lastNoticeAt,
       reply,
+      attempts: r.attemptCount,
+      lastAttempt: r.lastAttempt,
+      nextAt,
+      due: followupDue(
+        {
+          status,
+          nextDay: nextAt ? dayIn(nextAt, timeZone) : null,
+          lastAttemptDay: r.lastAttempt ? dayIn(r.lastAttempt.at, timeZone) : null,
+          promisedFor: pickup?.promisedFor ?? null,
+        },
+        today,
+      ),
     };
   });
   // El que lleva más días primero.
@@ -144,12 +214,20 @@ export function agencySummary(list: AgencyOrder[]) {
     /** Se devuelven en 2 días o menos. */
     atRisk: waiting.filter((o) => (o.left ?? AGENCY_RETURN_DAYS) <= 2).length,
     uncontacted: list.filter((o) => o.status === "sin_contactar").length,
+    /** Por gestionar hoy (lista «Para hoy»). */
+    dueToday: list.filter((o) => o.due).length,
     /** Ya retiraron y falta que Servientrega lo registre. */
     pickedUp: list.filter((o) => o.status === "retirado").length,
     toCollect: pending
       .filter((o) => o.cashOnDelivery)
       .reduce((s, o) => s + Number(o.total), 0)
       .toFixed(2),
+    /** Ganancia de lo que falta cobrar (solo de los pedidos con costos conocidos). */
+    profitToCollect: pending
+      .filter((o) => o.cashOnDelivery && o.profit != null)
+      .reduce((s, o) => s + (o.profit ?? 0), 0)
+      .toFixed(2),
+    profitMissing: pending.filter((o) => o.cashOnDelivery && o.profit == null).length,
     returnDays: AGENCY_RETURN_DAYS,
   };
 }
@@ -249,4 +327,137 @@ export async function markPickedUp(
     payload: { gestion: "retirado", by: opts.by ?? opts.source, photoMessageId },
   });
   return { orderId: o.id, alert: !already ? "retirado" : newPhoto ? "foto" : null };
+}
+
+export interface FollowupInput {
+  channel: FollowupChannel;
+  result: FollowupResult;
+  note: string;
+  /** Día en que dice que retira (AAAA-MM-DD), con «retira» o «pide más días». */
+  promisedFor?: string | null;
+  /** Próxima gestión (ISO); null = sin agendar. */
+  nextAt?: string | null;
+}
+
+/**
+ * Registra un intento de gestión del retiro: queda en el historial del pedido con quién lo
+ * hizo, y deja el estado del retiro, la nota y la próxima gestión en el pedido.
+ * «Ya retiró» pasa por markPickedUp (detiene recordatorios y avisa por Telegram).
+ */
+export async function recordFollowup(
+  tx: Tx,
+  orderId: string,
+  input: FollowupInput,
+  by: { id: string; name: string },
+  now = new Date(),
+): Promise<{ orderId: string; alert: PickupReport["alert"] } | null> {
+  const [o] = await tx.select().from(orders).where(eq(orders.id, orderId));
+  if (!o) return null;
+  const current = pickupForStay(o.pickup, await arrivedAtOf(tx, o.id));
+  const status = FOLLOWUP_STATUS[input.result] ?? (current?.status as PickupStatus | undefined);
+  const promisedFor =
+    status === "confirmo" ? (input.promisedFor ?? current?.promisedFor ?? null) : null;
+  const what = `${FOLLOWUP_CHANNEL[input.channel]}: ${FOLLOWUP_RESULT[input.result].toLowerCase()}`;
+  const message = [
+    `${by.name || "Equipo"} · ${what}`,
+    promisedFor ? ` (retira el ${promisedFor})` : "",
+    input.note ? ` — ${input.note}` : "",
+    ".",
+  ].join("");
+  await tx.insert(orderEvents).values({
+    orderId: o.id,
+    source: "humano",
+    stage: o.stage,
+    message,
+    payload: {
+      seguimiento: { ...input, promisedFor },
+      by: by.id,
+      byName: by.name,
+    },
+  });
+
+  let alert: PickupReport["alert"] = null;
+  if (input.result === "ya_retiro") {
+    const r = await markPickedUp(
+      tx,
+      { orderId: o.id },
+      { source: "humano", by: by.id, note: input.note },
+      now,
+    );
+    alert = r?.alert ?? null;
+  } else if (status) {
+    await tx
+      .update(orders)
+      .set({
+        pickup: {
+          ...(current ?? {}),
+          status,
+          note: input.note || current?.note || "",
+          promisedFor,
+          nextAt: input.nextAt ?? null,
+          by: by.id,
+          at: now.toISOString(),
+        },
+      })
+      .where(eq(orders.id, o.id));
+  } else if (input.nextAt && current) {
+    // Solo se avisó y no había estado anotado: guarda la próxima gestión sin inventar uno.
+    await tx
+      .update(orders)
+      .set({ pickup: { ...current, nextAt: input.nextAt } })
+      .where(eq(orders.id, o.id));
+  }
+  return { orderId: o.id, alert };
+}
+
+export interface FollowupEntry {
+  at: string;
+  /** humano | ia | sistema | dropi */
+  source: string;
+  kind: "gestion" | "aviso" | "estado";
+  channel: FollowupChannel | null;
+  result: FollowupResult | null;
+  byName: string | null;
+  message: string;
+  /** Próxima gestión que se agendó en ese registro (ISO; la web la muestra en su hora). */
+  nextAt: string | null;
+}
+
+/**
+ * Historial de la gestión del retiro de un pedido: lo que hizo el equipo, los avisos que
+ * salieron solos y lo que anotó la IA. Del más reciente al más antiguo.
+ */
+export async function listFollowups(tx: Tx, orderId: string, limit = 50) {
+  const rows = await tx
+    .select({
+      at: orderEvents.createdAt,
+      source: orderEvents.source,
+      message: orderEvents.message,
+      payload: orderEvents.payload,
+    })
+    .from(orderEvents)
+    .where(
+      and(
+        eq(orderEvents.orderId, orderId),
+        sql`("order_events"."payload" ? 'seguimiento' or "order_events"."payload" ? 'gestion' or ("order_events"."payload"->>'aviso' in ('retiro', 'recordatorio') and coalesce("order_events"."payload"->>'enviado', 'true') <> 'false') or ("order_events"."source" = 'dropi' and "order_events"."stage" = 'en_oficina'))`,
+      ),
+    )
+    .orderBy(desc(orderEvents.createdAt))
+    .limit(limit);
+  return rows.map((r): FollowupEntry => {
+    const p = (r.payload ?? {}) as Record<string, unknown>;
+    const seg = p.seguimiento as
+      | { channel?: FollowupChannel; result?: FollowupResult; nextAt?: string | null }
+      | undefined;
+    return {
+      at: r.at.toISOString(),
+      source: r.source,
+      kind: seg || p.gestion ? "gestion" : p.aviso ? "aviso" : "estado",
+      channel: seg?.channel ?? null,
+      result: seg?.result ?? null,
+      byName: typeof p.byName === "string" ? p.byName : null,
+      message: r.message,
+      nextAt: seg?.nextAt ?? null,
+    };
+  });
 }

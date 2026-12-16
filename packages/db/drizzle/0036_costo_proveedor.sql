@@ -1,0 +1,1 @@
+ALTER TABLE "orders" ADD COLUMN "supplier_cost" numeric(12, 2);

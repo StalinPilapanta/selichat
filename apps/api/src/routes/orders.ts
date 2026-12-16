@@ -520,6 +520,7 @@ export async function orderRoutes(
     total: orders.total,
     currency: orders.currency,
     shippingCost: orders.shippingCost,
+    supplierCost: orders.supplierCost,
     rateType: orders.rateType,
     dropiOrderId: orders.dropiOrderId,
     dropiStatus: orders.dropiStatus,
@@ -996,6 +997,17 @@ export async function orderRoutes(
             items: orders.items,
             total: orders.total,
             currency: orders.currency,
+            rateType: orders.rateType,
+            trackingCode: orders.trackingCode,
+            carrier: orders.carrier,
+            supplierCost: orders.supplierCost,
+            shippingCost: orders.shippingCost,
+            customer: orders.customer,
+            // Con la tabla explícita: en un select de una sola tabla drizzle no la antepone y
+            // «id» se resolvería contra order_events.
+            stageSince: sql<
+              string | null
+            >`(select max(e.created_at) from order_events e where e.order_id = "orders"."id" and e.stage = "orders"."stage" and e.source = 'dropi')`,
           })
           .from(orders)
           .where(eq(orders.conversationId, req.params.id))

@@ -25,7 +25,7 @@ import {
   splitName,
   stageFromDropi,
 } from "@chatea/shared";
-import { and, eq, inArray, isNull, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import {
   type DropiApi,
   type DropiCity,
@@ -868,10 +868,7 @@ export async function quoteManual(
   if (sinId) return { ...empty, available: true, message: `«${sinId.name}» no tiene ID de Dropi.` };
   // Costo de proveedor y stock de cada línea que se sube a Dropi (en paralelo con la cotización).
   const products = dropiProducts(lines);
-  const names = lines.flatMap((i) => [
-    i.name,
-    ...(i.dropiExtras ?? []).map((e) => `${i.name} (adicional #${e.dropiProductId})`),
-  ]);
+  const names = dropiLineNames(lines);
   const supplier = (async () => {
     if (!client.productInfo) return;
     let cost = 0;
@@ -1239,17 +1236,19 @@ async function doUpload(
 
     const products = dropiProducts(order.items);
 
-    // Stock y costo de proveedor: Dropi rechaza vender por debajo del costo.
-    if (config.options.checkStock && client.productInfo) {
-      // Un ítem puede subir varias líneas (oferta compuesta): nombre de cada línea de Dropi.
-      const names = order.items.flatMap((i) => [
-        i.name,
-        ...(i.dropiExtras ?? []).map((e) => `${i.name} (adicional #${e.dropiProductId})`),
-      ]);
+    // Stock y costo de proveedor: Dropi rechaza vender por debajo del costo. El costo se guarda
+    // siempre (con el envío da la ganancia del pedido), aunque no se revise el stock.
+    let supplierCost: string | null = null;
+    if (client.productInfo) {
+      const names = dropiLineNames(order.items);
+      let cost = 0;
+      let known = true;
       for (const [k, p] of products.entries()) {
         const name = names[k] ?? `#${p.id}`;
         const info = await client.productInfo(p.id, name).catch(() => null);
-        if (!info) continue;
+        if (info?.cost == null) known = false;
+        else cost += info.cost * p.quantity;
+        if (!info || !config.options.checkStock) continue;
         if (info.stock != null && info.stock < p.quantity)
           return fail(
             `Sin stock en Dropi: «${info.name || name}» tiene ${info.stock} y el pedido lleva ${p.quantity}.`,
@@ -1259,6 +1258,7 @@ async function doUpload(
             `El precio de «${info.name || name}» ($${p.price.toFixed(2)} c/u) es menor a su costo de proveedor en Dropi ($${info.cost.toFixed(2)}). Ajusta la oferta.`,
           );
       }
+      if (known && products.length) supplierCost = cost.toFixed(2);
     }
 
     // Cotización: confirma cobertura y costo de envío antes de crear (como el bot de ventas).
@@ -1308,6 +1308,27 @@ async function doUpload(
       }
     }
 
+    // Retiro en agencia sin cotizar antes: se cotiza solo para conocer el envío (la ganancia);
+    // si no responde, el pedido se sube igual.
+    if (!shippingCost && c.agencia && client.quote && place.cityId) {
+      const q = await client
+        .quote({
+          cityId: place.cityId,
+          zipCode: place.zipCode || null,
+          daneCode: place.daneCode || undefined,
+          cashOnDelivery: rateType === "CON RECAUDO",
+          products: products.map((x) => ({
+            id: x.id,
+            quantity: x.quantity,
+            price: x.price,
+            variationId: x.variation_id,
+          })),
+        })
+        .catch(() => null);
+      const pick = q?.options.find((o) => o.carrier.toUpperCase().includes("SERVIENTREGA"));
+      if (pick?.cost != null) shippingCost = pick.cost.toFixed(2);
+    }
+
     const created = await client.createOrder({
       total_order: Number(order.total),
       notes: [order.notes, `Pedido Selichat ${order.id.slice(0, 8)}`].filter(Boolean).join(" · "),
@@ -1347,6 +1368,7 @@ async function doUpload(
           uploadAttempts: order.uploadAttempts + 1,
           risk,
           ...(shippingCost ? { shippingCost } : {}),
+          ...(supplierCost ? { supplierCost } : {}),
           ...(carrier ? { carrier } : {}),
           customer: { ...c, ciudad: place.city, provincia: place.department },
         })
@@ -1592,6 +1614,95 @@ export async function relinkDropiOrder(
     });
     return pick.id;
   });
+}
+
+/** Un ítem puede subir varias líneas a Dropi (oferta compuesta): el nombre de cada una. */
+function dropiLineNames(items: { name: string; dropiExtras?: { dropiProductId: string }[] }[]) {
+  return items.flatMap((i) => [
+    i.name,
+    ...(i.dropiExtras ?? []).map((e) => `${i.name} (adicional #${e.dropiProductId})`),
+  ]);
+}
+
+/** Pedidos ya revisados en este proceso (para no volver a consultar los que Dropi no costea). */
+const costsTried = new Set<string>();
+
+/**
+ * Pedidos subidos antes de guardar los costos: completa el costo de proveedor y el envío
+ * (cotizando como al subir) para poder mostrar su ganancia. Pocos por pasada.
+ */
+export async function fillOrderCosts(deps: DropiDeps, tenantId: string, limit = 15) {
+  const dropi = await loadDropi(deps, tenantId).catch(() => null);
+  const productInfo = dropi?.client.productInfo?.bind(dropi.client);
+  if (!dropi || !productInfo) return 0;
+  const { client } = dropi;
+  const list = await withTenant(deps.db, tenantId, (tx) =>
+    tx
+      .select()
+      .from(orders)
+      .where(
+        and(
+          sql`${orders.dropiOrderId} is not null`,
+          sql`${orders.stage} <> 'cancelado'`,
+          sql`(${orders.supplierCost} is null or ${orders.shippingCost} is null)`,
+          sql`${orders.createdAt} >= now() - interval '120 days'`,
+        ),
+      )
+      .orderBy(desc(orders.createdAt))
+      .limit(limit * 4),
+  );
+  let filled = 0;
+  for (const o of list.filter((x) => !costsTried.has(x.id)).slice(0, limit)) {
+    costsTried.add(o.id);
+    const products = dropiProducts(o.items);
+    if (!products.length) continue;
+    let supplierCost = o.supplierCost;
+    if (supplierCost == null) {
+      const names = dropiLineNames(o.items);
+      let cost = 0;
+      let known = true;
+      for (const [k, p] of products.entries()) {
+        const info = await productInfo(p.id, names[k] ?? `#${p.id}`).catch(() => null);
+        if (info?.cost == null) known = false;
+        else cost += info.cost * p.quantity;
+      }
+      if (known) supplierCost = cost.toFixed(2);
+    }
+    let shippingCost = o.shippingCost;
+    if (shippingCost == null && client.quote) {
+      const c = o.customer;
+      const place = await resolvePlace(client, o.rateType, c.ciudad, c.provincia, deps.db).catch(
+        () => null,
+      );
+      if (place?.ok && place.cityId) {
+        const q = await client
+          .quote({
+            cityId: place.cityId,
+            zipCode: place.zipCode || null,
+            daneCode: place.daneCode || undefined,
+            cashOnDelivery: o.rateType === "CON RECAUDO",
+            products: products.map((x) => ({
+              id: x.id,
+              quantity: x.quantity,
+              price: x.price,
+              variationId: x.variation_id,
+            })),
+          })
+          .catch(() => null);
+        const want = (c.agencia ? "SERVIENTREGA" : (o.carrier ?? "")).toUpperCase();
+        const pick = want
+          ? q?.options.find((x) => x.carrier.toUpperCase().includes(want))
+          : undefined;
+        if (pick?.cost != null) shippingCost = pick.cost.toFixed(2);
+      }
+    }
+    if (supplierCost === o.supplierCost && shippingCost === o.shippingCost) continue;
+    await withTenant(deps.db, tenantId, (tx) =>
+      tx.update(orders).set({ supplierCost, shippingCost }).where(eq(orders.id, o.id)),
+    );
+    filled++;
+  }
+  return filled;
 }
 
 export async function syncDropiStatuses(deps: DropiDeps, perTenant = 40, onStage?: OnStage) {

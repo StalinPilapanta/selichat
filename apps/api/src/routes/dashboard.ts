@@ -3,7 +3,7 @@
  * atención y qué falta configurar. Una sola consulta por bloque, todo bajo RLS.
  */
 import { type Database, schema, withTenant } from "@chatea/db";
-import { ORDER_STAGE_KEYS, type OrderStage, OWN_STOCK_STAGES } from "@chatea/shared";
+import { ORDER_STAGE_KEYS, type OrderStage, OWN_STOCK_STAGES, orderProfit } from "@chatea/shared";
 import { and, count, desc, eq, inArray, sql } from "drizzle-orm";
 import type { FastifyInstance } from "fastify";
 import type { Auth } from "../auth.js";
@@ -197,12 +197,29 @@ export async function dashboardRoutes(
       const deliveredAt = reachedAt("entregado");
       const returnedAt = reachedAt("devolucion");
 
+      /** Ganancia de un pedido (total − proveedor − envío) y si se conocen los dos costos. */
+      const profit = sql`(${orders.total} - ${orders.supplierCost} - ${orders.shippingCost})`;
+      const known = sql`(${orders.supplierCost} is not null and ${orders.shippingCost} is not null)`;
+      /** Suma de la ganancia y pedidos sin costos, con la misma condición que su monto. */
+      const gain = (cond: ReturnType<typeof sql>) =>
+        sql<string>`coalesce(sum(${profit}) filter (where ${cond} and ${known}), 0)`;
+      const unknown = (cond: ReturnType<typeof sql>) =>
+        sql<number>`count(*) filter (where ${cond} and not ${known})::int`;
+      const all = sql`true`;
+      const createdToday = sql`${orders.createdAt} >= ${today}`;
+      const sold30 = sql`${orders.createdAt} >= ${since30} and ${orders.stage} <> 'cancelado'`;
+      const delivered30 = sql`${orders.stage} = 'entregado' and ${orders.updatedAt} >= ${since30}`;
+      const soldRange = sql`${inRange(orders.createdAt)} and ${orders.stage} <> 'cancelado'`;
+      const deliveredRange = sql`${orders.stage} = 'entregado' and ${inRange(deliveredAt)}`;
+
       const [byStage, periods, inPeriod, agency, leads, recent, setup] = await Promise.all([
         tx
           .select({
             stage: orders.stage,
             n: count(),
             amount: sql<string>`coalesce(sum(${orders.total}), 0)`,
+            profit: gain(all),
+            profitMissing: unknown(all),
           })
           .from(orders)
           .groupBy(orders.stage),
@@ -210,6 +227,9 @@ export async function dashboardRoutes(
           .select({
             todayOrders: sql<number>`count(*) filter (where ${orders.createdAt} >= ${today})::int`,
             todayAmount: sql<string>`coalesce(sum(${orders.total}) filter (where ${orders.createdAt} >= ${today}), 0)`,
+            todayProfit: gain(createdToday),
+            profit30: gain(sold30),
+            deliveredProfit30: gain(delivered30),
             orders30: sql<number>`count(*) filter (where ${orders.createdAt} >= ${since30} and ${orders.stage} <> 'cancelado')::int`,
             amount30: sql<string>`coalesce(sum(${orders.total}) filter (where ${orders.createdAt} >= ${since30} and ${orders.stage} <> 'cancelado'), 0)`,
             delivered30: sql<number>`count(*) filter (where ${orders.stage} = 'entregado' and ${orders.updatedAt} >= ${since30})::int`,
@@ -225,6 +245,10 @@ export async function dashboardRoutes(
             cancelled: sql<number>`count(*) filter (where ${inRange(orders.createdAt)} and ${orders.stage} = 'cancelado')::int`,
             delivered: sql<number>`count(*) filter (where ${orders.stage} = 'entregado' and ${inRange(deliveredAt)})::int`,
             deliveredAmount: sql<string>`coalesce(sum(${orders.total}) filter (where ${orders.stage} = 'entregado' and ${inRange(deliveredAt)}), 0)`,
+            profit: gain(soldRange),
+            profitMissing: unknown(soldRange),
+            deliveredProfit: gain(deliveredRange),
+            deliveredProfitMissing: unknown(deliveredRange),
             returned: sql<number>`count(*) filter (where ${orders.stage} = 'devolucion' and ${inRange(returnedAt)})::int`,
           })
           .from(orders)
@@ -244,6 +268,8 @@ export async function dashboardRoutes(
             customer: orders.customer,
             items: orders.items,
             total: orders.total,
+            supplierCost: orders.supplierCost,
+            shippingCost: orders.shippingCost,
             currency: orders.currency,
             source: orders.source,
             createdAt: orders.createdAt,
@@ -260,12 +286,18 @@ export async function dashboardRoutes(
         ]),
       ]);
 
+      type StageTotals = { count: number; amount: number; profit: number; profitMissing: number };
       const stages = Object.fromEntries(
-        ORDER_STAGE_KEYS.map((k) => [k, { count: 0, amount: 0 }]),
-      ) as Record<OrderStage, { count: number; amount: number }>;
+        ORDER_STAGE_KEYS.map((k) => [k, { count: 0, amount: 0, profit: 0, profitMissing: 0 }]),
+      ) as Record<OrderStage, StageTotals>;
       for (const r of byStage)
         if (r.stage in stages)
-          stages[r.stage as OrderStage] = { count: num(r.n), amount: num(r.amount) };
+          stages[r.stage as OrderStage] = {
+            count: num(r.n),
+            amount: num(r.amount),
+            profit: num(r.profit),
+            profitMissing: num(r.profitMissing),
+          };
 
       const p = periods[0];
       const r = inPeriod[0];
@@ -277,12 +309,18 @@ export async function dashboardRoutes(
 
       return {
         currency: settings?.currency || "USD",
-        today: { orders: num(p?.todayOrders), amount: num(p?.todayAmount) },
+        today: {
+          orders: num(p?.todayOrders),
+          amount: num(p?.todayAmount),
+          profit: num(p?.todayProfit),
+        },
         last30: {
           orders: num(p?.orders30),
           amount: num(p?.amount30),
           delivered,
           deliveredAmount: num(p?.deliveredAmount30),
+          profit: num(p?.profit30),
+          deliveredProfit: num(p?.deliveredProfit30),
           returned,
           /** Entregados sobre los que ya terminaron (entregados + devueltos); null sin datos. */
           deliveryRate: delivered + returned ? delivered / (delivered + returned) : null,
@@ -298,6 +336,12 @@ export async function dashboardRoutes(
           cancelled: num(r?.cancelled),
           delivered: rDelivered,
           deliveredAmount: num(r?.deliveredAmount),
+          /** Ganancia (sin envío ni proveedor) de lo vendido y de lo entregado; «Missing»: pedidos
+           *  que no la suman porque no se conocen sus costos. */
+          profit: num(r?.profit),
+          profitMissing: num(r?.profitMissing),
+          deliveredProfit: num(r?.deliveredProfit),
+          deliveredProfitMissing: num(r?.deliveredProfitMissing),
           returned: rReturned,
           deliveryRate: rDelivered + rReturned ? rDelivered / (rDelivered + rReturned) : null,
         },
@@ -310,7 +354,10 @@ export async function dashboardRoutes(
           toUpload: stages.pendiente_subida.count,
         },
         leads: { open: num(leads[0]?.n) },
-        recent,
+        recent: recent.map(({ supplierCost, shippingCost, ...o }) => ({
+          ...o,
+          profit: orderProfit({ total: o.total, supplierCost, shippingCost }),
+        })),
         setup: {
           team: num(team[0]?.n) > 1,
           ai: num(ai[0]?.n) > 0,
