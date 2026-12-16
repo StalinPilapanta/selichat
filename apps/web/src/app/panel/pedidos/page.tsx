@@ -985,7 +985,7 @@ function OrdersPage() {
             : "No hay pedidos en curso ni terminados en estas fechas."}
         </p>
       )}
-      {view === "agencia" && <AgencyView version={version} onOpen={setOpen} />}
+      {view === "agencia" && <AgencyView version={version} query={q} onOpen={setOpen} />}
       {view === "lista" && (
         <OrdersList
           match={matches}

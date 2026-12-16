@@ -8,6 +8,7 @@ import { AGENCY_RETURN_DAYS, agencyDays, type PickupStatus, pickupForStay } from
 import { and, desc, eq, gte, inArray, sql } from "drizzle-orm";
 import {
   agencyBlockFromRegistro,
+  agencyDetailsFromRegistro,
   agencyFromRegistro,
   agencyName,
   agencyWhatsapp,
@@ -45,6 +46,13 @@ export interface AgencyOrder {
   agencyName: string;
   /** Ficha de la agencia (dirección, horarios, teléfono, mapa). */
   agencyInfo: string;
+  /** Lo mismo por separado, para la lista. */
+  agencyAddress: string;
+  agencyHours: string;
+  agencyMap: string;
+  /** Fecha del pedido y su número en Dropi. */
+  createdAt: string;
+  dropiOrderId: string | null;
   city: string;
   arrivedAt: string | null;
   days: number | null;
@@ -83,6 +91,7 @@ export async function listAgencyOrders(tx: Tx, now = Date.now()): Promise<Agency
     const arrived = r.arrivedAt ?? o.updatedAt.toISOString();
     const { days, left } = agencyDays(arrived, now);
     const ag = agencyFromRegistro(o.customer.agencia);
+    const det = agencyDetailsFromRegistro(o.customer.agencia);
     // La gestión anotada vale si es de esta estadía en la agencia.
     const pickup = pickupForStay(o.pickup, arrived);
     const reply =
@@ -102,6 +111,11 @@ export async function listAgencyOrders(tx: Tx, now = Date.now()): Promise<Agency
       trackingCode: o.trackingCode,
       agencyName: ag ? agencyName(ag) : (o.customer.agencia?.split("---")[0] ?? o.carrier ?? ""),
       agencyInfo: agencyBlockFromRegistro(o.customer.agencia),
+      agencyAddress: det?.address ?? "",
+      agencyHours: det?.hours ?? "",
+      agencyMap: det?.map ?? "",
+      createdAt: o.createdAt.toISOString(),
+      dropiOrderId: o.dropiOrderId,
       city: ag?.ciudad ?? o.customer.ciudad ?? "",
       arrivedAt: arrived,
       days,

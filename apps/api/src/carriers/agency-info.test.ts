@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { directorio } from "./agencias-geo.js";
-import { agencyBlock, agencyBlockFromRegistro, prettyHours, prettyPhone } from "./agency-info.js";
+import {
+  agencyBlock,
+  agencyBlockFromRegistro,
+  agencyDetailsFromRegistro,
+  prettyHours,
+  prettyPhone,
+} from "./agency-info.js";
 
 describe("ficha de agencia para el cliente", () => {
   it("arma nombre, dirección, horarios, teléfono y mapa", () => {
@@ -40,5 +46,25 @@ describe("ficha de agencia para el cliente", () => {
     const vieja = agencyBlockFromRegistro("QUITO_INEXISTENTE---NORTE---AV. AMAZONAS Y COLON");
     expect(vieja).toBe("🏢 *Servientrega Quito Inexistente*\n📍 Av. Amazonas y Colon, Norte");
     expect(agencyBlockFromRegistro("")).toBe("");
+  });
+
+  it("da los datos por separado para la lista «En agencia»", () => {
+    const a = directorio().find((x) => x.nombre === "AMBATO_CASTILLO");
+    if (!a) throw new Error("falta la agencia AMBATO_CASTILLO en el directorio");
+    expect(agencyDetailsFromRegistro(a.registro)).toEqual({
+      name: "Servientrega Ambato Castillo",
+      address: "Cuenca 15-06 y Castillo, Centro, Ambato",
+      hours: "lunes a viernes 09:00 a 13:00 y 14:00 a 18:00; sábados 09:00 a 13:00",
+      phone: "03-3732000 ext. 3305",
+      map: "https://maps.google.com/?q=-1.240756,-78.630987",
+    });
+    expect(
+      agencyDetailsFromRegistro("QUITO_INEXISTENTE---NORTE---AV. AMAZONAS Y COLON"),
+    ).toMatchObject({
+      name: "Servientrega Quito Inexistente",
+      hours: "",
+      map: "",
+    });
+    expect(agencyDetailsFromRegistro("")).toBeNull();
   });
 });

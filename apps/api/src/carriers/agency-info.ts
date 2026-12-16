@@ -106,3 +106,48 @@ export function agencyBlockFromRegistro(registro: string | null | undefined): st
     .filter(Boolean)
     .join("\n");
 }
+
+/** Datos de la agencia por separado (para listas y tablas, no para WhatsApp). */
+export interface AgencyDetails {
+  name: string;
+  address: string;
+  /** «lunes a viernes 09:00 a 13:00 y 14:00 a 18:00; sábados 09:00 a 13:00». */
+  hours: string;
+  phone: string;
+  map: string;
+}
+
+export function agencyDetailsFromRegistro(
+  registro: string | null | undefined,
+): AgencyDetails | null {
+  if (!registro) return null;
+  const a = agencyFromRegistro(registro);
+  if (!a) {
+    const [nombre = "", sector = "", direccion = ""] = registro.split("---").map((x) => x.trim());
+    if (!nombre) return null;
+    return {
+      name: `Servientrega ${titleCase(nombre.replace(/_/g, " "))}`,
+      address: titleCase([direccion, sector].filter(Boolean).join(", ")),
+      hours: "",
+      phone: "",
+      map: "",
+    };
+  }
+  const semana = prettyHours(a.horario);
+  const sabado = prettyHours(a.finDeSemana);
+  return {
+    name: agencyName(a),
+    address: [
+      titleCase(a.direccion),
+      a.sector && a.sector !== a.ciudad ? titleCase(a.sector) : "",
+      a.ciudad ? titleCase(a.ciudad) : "",
+    ]
+      .filter(Boolean)
+      .join(", "),
+    hours: [semana && `lunes a viernes ${semana}`, sabado && `sábados ${sabado}`]
+      .filter(Boolean)
+      .join("; "),
+    phone: prettyPhone(a.telefono),
+    map: mapUrl(a),
+  };
+}
