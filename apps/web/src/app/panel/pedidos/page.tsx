@@ -271,6 +271,12 @@ function OrderPanel({
     : false;
   const [tracking, setTracking] = useState("");
   const [carrierName, setCarrierName] = useState("");
+  /** Costos a mano (formulario abierto) para calcular la ganancia. */
+  const [costs, setCosts] = useState<{ supplier: string; shipping: string } | null>(null);
+  const costsOf = (d: Detail) => ({
+    supplier: d.supplierCost != null ? Number(d.supplierCost).toFixed(2) : "",
+    shipping: d.shippingCost != null ? Number(d.shippingCost).toFixed(2) : "",
+  });
 
   async function run(label: string, fn: () => Promise<unknown>) {
     setBusy(label);
@@ -287,6 +293,27 @@ function OrderPanel({
     }
   }
 
+  const saveCosts = () => {
+    if (!costs) return;
+    const value = (v: string) => {
+      const t = v.trim().replace(",", ".");
+      return t === "" ? null : t;
+    };
+    const supplierCost = value(costs.supplier);
+    const shippingCost = value(costs.shipping);
+    const bad = [supplierCost, shippingCost].some(
+      (v) => v !== null && !/^\d{1,9}(\.\d{1,2})?$/.test(v),
+    );
+    if (bad) {
+      setError("Escribe los costos como número, por ejemplo 12.50");
+      return;
+    }
+    return run("costos", async () => {
+      await api(`/api/orders/${id}`, { method: "PATCH", body: { supplierCost, shippingCost } });
+      setCosts(null);
+      setNote("Costos guardados ✓");
+    });
+  };
   const upload = (force = false) =>
     run("subir", async () => {
       const r = await api<{ result: { status: string } }>(`/api/orders/${id}/upload`, {
@@ -420,9 +447,60 @@ function OrderPanel({
                   )}
                 </div>
               )}
-              <div className="mt-1 flex justify-end">
+              <div className="mt-1 flex items-center justify-between gap-2">
+                <button
+                  type="button"
+                  className="text-xs text-brand-700 hover:underline dark:text-brand-400"
+                  onClick={() => setCosts(costs ? null : costsOf(o))}
+                >
+                  {orderProfit(o) == null ? "Agregar costos" : "Editar costos"}
+                </button>
                 <Profit value={orderProfit(o)} currency={o.currency} className="text-sm" />
               </div>
+              {costs && (
+                <form
+                  className="mt-2 space-y-2 rounded-lg border border-zinc-200 p-2 text-xs dark:border-zinc-800"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    saveCosts();
+                  }}
+                >
+                  <p className="text-zinc-500">
+                    Se completan solos desde Dropi. Escríbelos aquí si Dropi no los da (producto
+                    propio, envío pagado aparte…).
+                  </p>
+                  <div className="grid grid-cols-2 gap-2">
+                    <label className="space-y-1">
+                      <span className="text-zinc-500">Costo de proveedor</span>
+                      <input
+                        className="input"
+                        inputMode="decimal"
+                        placeholder="0.00"
+                        value={costs.supplier}
+                        onChange={(e) => setCosts({ ...costs, supplier: e.target.value })}
+                      />
+                    </label>
+                    <label className="space-y-1">
+                      <span className="text-zinc-500">Envío</span>
+                      <input
+                        className="input"
+                        inputMode="decimal"
+                        placeholder="0.00"
+                        value={costs.shipping}
+                        onChange={(e) => setCosts({ ...costs, shipping: e.target.value })}
+                      />
+                    </label>
+                  </div>
+                  <div className="flex gap-2">
+                    <button type="submit" className="btn" disabled={busy === "costos"}>
+                      Guardar costos
+                    </button>
+                    <button type="button" className="btn-ghost" onClick={() => setCosts(null)}>
+                      Cancelar
+                    </button>
+                  </div>
+                </form>
+              )}
               {o.notes && <p className="mt-1 text-xs text-zinc-500">{o.notes}</p>}
             </div>
 
@@ -903,6 +981,8 @@ function OrdersPage() {
   const [creating, setCreating] = useState(false);
   /** Etapas a mostrar cuando se llega desde el Inicio (?etapa=novedad,en_oficina). */
   const [only, setOnly] = useState<OrderStage[] | null>(null);
+  /** Solo los pedidos a los que les faltan costos (enlace «N sin costos» del Inicio). */
+  const [noCosts, setNoCosts] = useState(false);
   /** Tablero o lista; se recuerda en este equipo. */
   const [view, setView] = useState<View>("tablero");
   useEffect(() => {
@@ -927,6 +1007,9 @@ function OrdersPage() {
       .split(",")
       .filter((x): x is OrderStage => x in ORDER_STAGES);
     setOnly(stages.length ? stages : null);
+    const faltan = params.get("costos") === "faltan";
+    setNoCosts(faltan);
+    if (faltan) setView("lista");
     const pedido = params.get("pedido");
     const nuevo = params.get("nuevo");
     if (pedido) setOpen(pedido);
@@ -943,6 +1026,7 @@ function OrdersPage() {
   }, [params, router]);
   const clearFilter = () => {
     setOnly(null);
+    setNoCosts(false);
     router.replace("/panel/pedidos", { scroll: false });
   };
 
@@ -969,6 +1053,7 @@ function OrdersPage() {
   const needle = q.trim().toLowerCase();
   const matches = (o: Order) =>
     (!only || only.includes(o.stage)) &&
+    (!noCosts || (o.stage !== "cancelado" && orderProfit(o) == null)) &&
     (!needle ||
       [fullName(o.customer), o.customer.telefono, o.customer.ciudad, o.dropiOrderId ?? ""]
         .join(" ")
@@ -1035,9 +1120,13 @@ function OrdersPage() {
         <button type="button" className="btn-ghost" onClick={load}>
           Actualizar
         </button>
-        {only && (
+        {(only || noCosts) && (
           <span className="inline-flex items-center gap-1 rounded-full bg-brand-50 px-2.5 py-1 text-xs text-brand-800 dark:bg-brand-950 dark:text-brand-200">
-            Solo: {only.map((s) => ORDER_STAGES[s]).join(", ")}
+            Solo:{" "}
+            {[
+              ...(only ?? []).map((s) => ORDER_STAGES[s]),
+              ...(noCosts ? ["sin costos (ábrelos para agregarlos)"] : []),
+            ].join(", ")}
             <button type="button" aria-label="Ver todos" onClick={clearFilter}>
               <X className="size-3.5" />
             </button>

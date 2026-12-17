@@ -38,6 +38,11 @@ const followUpStep = z.object({
   /** mensaje = se envía tal cual; ia = el texto es una instrucción y la IA redacta el mensaje. */
   mode: z.enum(["mensaje", "ia"]).default("mensaje"),
   template: z.object({ name: z.string(), lang: z.string() }).nullable().optional(),
+  /** Imágenes o archivos que se envían después del mensaje (solo con la ventana de 24 h abierta). */
+  media: z
+    .array(z.object({ kind: z.enum(MEDIA_KINDS), url }))
+    .max(4)
+    .optional(),
 });
 
 export type FollowUpStepInput = z.input<typeof followUpStep>;

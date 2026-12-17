@@ -1655,7 +1655,7 @@ export async function fillOrderCosts(
       .from(orders)
       .where(
         and(
-          sql`${orders.dropiOrderId} is not null`,
+          // También los que aún no se suben: cuentan como vendidos en el Inicio.
           sql`${orders.stage} <> 'cancelado'`,
           sql`(${orders.supplierCost} is null or ${orders.shippingCost} is null)`,
           sql`${orders.createdAt} >= now() - interval '120 days'`,
@@ -1667,6 +1667,8 @@ export async function fillOrderCosts(
   let filled = 0;
   const now = Date.now();
   const pending = list.filter((x) => {
+    // Sin productos de Dropi (inventario propio, servicios) no hay a quién preguntar.
+    if (!x.items.some((i) => i.dropiProductId)) return false;
     const t = costsTried.get(x.id);
     return !t || (t.n < COSTS_MAX_TRIES && now - t.at > COSTS_RETRY_MS);
   });

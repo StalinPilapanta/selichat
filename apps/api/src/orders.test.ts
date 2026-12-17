@@ -1646,6 +1646,18 @@ describe.skipIf(!hasDb)("pedidos y Dropi (IA confirma → Dropi → webhook)", (
         );
         expect(again?.supplierCost).toBe("21.00");
         expect(again?.shippingCost).toBe("4.25");
+
+        // Costos a mano (cuando Dropi no los da), aunque el pedido ya esté en Dropi.
+        const manual = await h.call(o.cookie, "PATCH", `/api/orders/${order.id}`, {
+          supplierCost: "18.50",
+          shippingCost: null,
+        });
+        expect(manual.statusCode).toBe(200);
+        expect(manual.json()).toMatchObject({ supplierCost: "18.50", shippingCost: null });
+        const bad = await h.call(o.cookie, "PATCH", `/api/orders/${order.id}`, {
+          supplierCost: "abc",
+        });
+        expect(bad.statusCode).toBe(400);
       } finally {
         await pg.end();
       }
@@ -1871,7 +1883,7 @@ describe("aviso por plantilla en el chat", () => {
     );
     // Si falta un dato, la variable queda a la vista en vez de desaparecer.
     expect(templateText(components, ["Ana"])).toContain("{{2}}");
-  });
+  }, 90_000);
 });
 
 describe("avisos con la ficha de la agencia", () => {

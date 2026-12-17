@@ -179,23 +179,37 @@ async function runTenant(deps: FollowUpDeps, tenantId: string, now: Date): Promi
     } else if (step.message.trim()) {
       input = { kind: "text", body: step.message.trim() };
     }
-    if (!input) continue;
+    // Con la ventana abierta, las imágenes o archivos del paso van después del mensaje.
+    const queue: SendInput[] = [
+      ...(input ? [input] : []),
+      ...(windowOpen
+        ? (step.media ?? [])
+            .filter((m) => m.url)
+            .map((m): SendInput => ({ kind: "media", mediaType: m.kind, url: m.url }))
+        : []),
+    ];
+    if (!queue.length) continue;
 
-    const toSend = input;
-    const msg = await withTenant(db, tenantId, (tx) =>
-      sendToConversation(tx, deps.wa, c.id, toSend, { kind: "ia" }),
-    );
-    if (msg) {
-      count++;
-      deps.bus.publish(tenantId, { type: "message", conversationId: c.id, messageId: msg.id });
+    let msg: Awaited<ReturnType<typeof sendToConversation>> | undefined;
+    for (const toSend of queue) {
+      const sent = await withTenant(db, tenantId, (tx) =>
+        sendToConversation(tx, deps.wa, c.id, toSend, { kind: "ia" }),
+      );
+      msg ??= sent;
+      if (sent)
+        deps.bus.publish(tenantId, { type: "message", conversationId: c.id, messageId: sent.id });
+      if (sent?.status === "fallido") break;
     }
+    if (msg) count++;
     await withTenant(db, tenantId, (tx) =>
       tx.insert(agentRuns).values({
         conversationId: c.id,
         agent: "seguimiento",
         model: step.mode === "ia" && windowOpen ? "ia" : "fijo",
         status: msg?.status === "fallido" ? "error" : "ok",
-        reply: `recordatorio ${idx + 1}: ${msg?.body ?? ""}`.slice(0, 2000),
+        reply: `recordatorio ${idx + 1}: ${msg?.body ?? ""}${
+          queue.length > (input ? 1 : 0) ? ` (+${queue.length - (input ? 1 : 0)} archivo/s)` : ""
+        }`.slice(0, 2000),
       }),
     );
   }

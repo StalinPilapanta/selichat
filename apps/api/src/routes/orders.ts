@@ -111,6 +111,17 @@ const orderPatch = z.object({
   notes: z.string().max(1000).optional(),
   rateType: z.enum(["CON RECAUDO", "SIN RECAUDO"]).optional(),
   cancel: z.boolean().optional(),
+  /** Costos escritos a mano (cuando Dropi no los da): null los borra. */
+  supplierCost: z
+    .string()
+    .regex(/^\d{1,9}(\.\d{1,2})?$/)
+    .nullable()
+    .optional(),
+  shippingCost: z
+    .string()
+    .regex(/^\d{1,9}(\.\d{1,2})?$/)
+    .nullable()
+    .optional(),
 });
 
 const manualOrderBase = z.object({
@@ -874,6 +885,8 @@ export async function orderRoutes(
             ...(p.notes !== undefined ? { notes: p.notes } : {}),
             ...(p.rateType ? { rateType: p.rateType } : {}),
             ...(p.cancel ? { stage: "cancelado" } : {}),
+            ...(p.supplierCost !== undefined ? { supplierCost: p.supplierCost } : {}),
+            ...(p.shippingCost !== undefined ? { shippingCost: p.shippingCost } : {}),
           })
           .where(eq(orders.id, o.id));
         if (p.cancel && own) await releaseForOrder(tx, o.id, req.ctx.userId);
@@ -900,7 +913,11 @@ export async function orderRoutes(
           orderId: o.id,
           source: "humano",
           stage: p.cancel ? "cancelado" : o.stage,
-          message: p.cancel ? "Pedido cancelado por un asesor." : "Datos del pedido editados.",
+          message: p.cancel
+            ? "Pedido cancelado por un asesor."
+            : p.supplierCost !== undefined || p.shippingCost !== undefined
+              ? "Costos del pedido editados a mano."
+              : "Datos del pedido editados.",
           payload: { by: req.ctx.userId, ...p },
         });
         return { code: 200 } as const;

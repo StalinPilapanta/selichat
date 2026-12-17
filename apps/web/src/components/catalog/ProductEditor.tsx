@@ -430,6 +430,7 @@ function StepsEditor({
         message: "",
         mode: kind === "reminders" ? ("mensaje" as const) : ("ia" as const),
         template: null,
+        media: [],
       })}
       render={(s, set) => (
         <div className="grid gap-2 sm:grid-cols-[8rem_1fr]">
@@ -473,6 +474,7 @@ function StepsEditor({
                 onChange={(e) => set({ message: e.target.value })}
               />
             </Field>
+            <StepMedia media={s.media ?? []} onChange={(media) => set({ media })} />
             <Field
               label="Plantilla de WhatsApp (si pasaron más de 24 h)"
               hint="Nombre exacto de la plantilla aprobada por Meta. Vacío = no enviar."
@@ -493,6 +495,84 @@ function StepsEditor({
         </div>
       )}
     />
+  );
+}
+
+const FILE_LABEL = { image: "Imagen", video: "Video", audio: "Audio", document: "PDF" } as const;
+
+/** Imágenes o archivos de un paso de seguimiento: se envían después del mensaje. */
+function StepMedia({
+  media,
+  onChange,
+}: {
+  media: NonNullable<Step["media"]>;
+  onChange: (m: NonNullable<Step["media"]>) => void;
+}) {
+  const [uploading, setUploading] = useState(false);
+  const [error, setError] = useState("");
+  async function add(files: FileList | null) {
+    if (!files?.length) return;
+    setUploading(true);
+    setError("");
+    try {
+      const added: NonNullable<Step["media"]> = [];
+      for (const file of Array.from(files).slice(0, 4 - media.length)) {
+        const r = await uploadFile(file);
+        added.push({ kind: r.kind as Media["kind"], url: r.url });
+      }
+      onChange([...media, ...added]);
+    } catch (e) {
+      setError(errorMessage(e));
+    } finally {
+      setUploading(false);
+    }
+  }
+  return (
+    <div className="space-y-1">
+      <div className="text-xs text-zinc-500">
+        Imágenes o archivos (se envían después del mensaje, hasta 4)
+      </div>
+      <div className="flex flex-wrap items-center gap-2">
+        {media.map((m, i) => (
+          <div
+            key={m.url}
+            className="relative grid size-16 place-items-center overflow-hidden rounded-lg border border-zinc-200 bg-zinc-50 text-[10px] text-zinc-500 dark:border-zinc-800 dark:bg-zinc-900"
+          >
+            {m.kind === "image" ? (
+              // biome-ignore lint/performance/noImgElement: vista previa de un archivo subido
+              <img src={m.url} alt="" className="size-full object-cover" />
+            ) : (
+              <span className="px-1 text-center">{FILE_LABEL[m.kind]}</span>
+            )}
+            <button
+              type="button"
+              aria-label="Quitar archivo"
+              className="absolute top-0.5 right-0.5 rounded-full bg-black/60 px-1 text-xs leading-4 text-white"
+              onClick={() => onChange(media.filter((_, j) => j !== i))}
+            >
+              ×
+            </button>
+          </div>
+        ))}
+        {media.length < 4 && (
+          <label className="btn-ghost cursor-pointer text-xs">
+            {uploading ? "Subiendo…" : "+ Imagen o archivo"}
+            <input
+              type="file"
+              multiple
+              className="hidden"
+              accept="image/jpeg,image/png,image/webp,video/mp4,audio/mpeg,audio/ogg,audio/mp4,application/pdf"
+              onChange={(e) => {
+                add(e.target.files);
+                e.target.value = "";
+              }}
+              disabled={uploading}
+            />
+          </label>
+        )}
+      </div>
+      <ErrorText>{error}</ErrorText>
+    </div>
   );
 }
 

@@ -386,6 +386,7 @@ export default function Page() {
                   <Profit
                     value={d.range.profitMissing >= d.range.orders ? null : d.range.profit}
                     missing={d.range.profitMissing}
+                    missingHref="/panel/pedidos?costos=faltan"
                     currency={d.currency}
                   />
                 )
@@ -405,6 +406,7 @@ export default function Page() {
                         : d.range.deliveredProfit
                     }
                     missing={d.range.deliveredProfitMissing}
+                    missingHref="/panel/pedidos?costos=faltan&etapa=entregado"
                     currency={d.currency}
                   />
                 )

@@ -27,6 +27,8 @@ export interface FollowUpStep {
   mode?: "mensaje" | "ia";
   /** Plantilla HSM de WhatsApp para cuando la ventana de 24 h está cerrada. */
   template?: { name: string; lang: string } | null;
+  /** Imágenes o archivos que se envían después del mensaje (con la ventana de 24 h abierta). */
+  media?: { kind: "image" | "video" | "audio" | "document"; url: string }[];
 }
 /** Producto adicional de Dropi en una oferta compuesta. */
 export interface OfferDropiExtra {
