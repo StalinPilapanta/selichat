@@ -107,6 +107,7 @@ export class Graph {
     const r = await this.call<{
       data: {
         is_valid?: boolean;
+        app_id?: string;
         type?: string;
         expires_at?: number;
         scopes?: string[];
@@ -114,6 +115,17 @@ export class Graph {
       };
     }>("GET", `debug_token?input_token=${encodeURIComponent(inputToken)}`);
     return r.data;
+  }
+
+  /**
+   * Embedded Signup: cambia el código del popup por el token de integración del negocio.
+   * Meta exige el App Secret en la consulta; nunca se registra en logs.
+   */
+  async exchangeCode(appId: string, appSecret: string, code: string) {
+    const q = new URLSearchParams({ client_id: appId, client_secret: appSecret, code });
+    const r = await this.call<{ access_token?: string }>("GET", `oauth/access_token?${q}`);
+    if (!r.access_token) throw new GraphError(200, undefined, "Meta no devolvió el token");
+    return r.access_token;
   }
 
   /** WABAs de los negocios del usuario del sistema (respaldo si el token no trae target_ids). */

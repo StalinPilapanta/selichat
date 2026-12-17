@@ -118,6 +118,15 @@ export async function buildApp(env: Env, deps: AppDeps = {}) {
           },
         }
       : {}),
+    ...(env.META_APP_ID && env.META_APP_SECRET && env.META_ES_CONFIG_ID
+      ? {
+          embeddedSignup: {
+            appId: env.META_APP_ID,
+            appSecret: env.META_APP_SECRET,
+            configId: env.META_ES_CONFIG_ID,
+          },
+        }
+      : {}),
   };
   const dropiBase = { encryptionKey: env.ENCRYPTION_KEY, fetchImpl: deps.dropiFetch };
   // Referencias del cliente → agencia más cercana (OpenStreetMap, 1 petición por segundo).

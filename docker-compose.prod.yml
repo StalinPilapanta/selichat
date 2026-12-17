@@ -11,6 +11,9 @@ services:
       args:
         API_URL: http://api:4000
         NEXT_PUBLIC_GOOGLE_ENABLED: ${NEXT_PUBLIC_GOOGLE_ENABLED:-false}
+        # WhatsApp Embedded Signup: IDs públicos (los mismos que META_APP_ID / META_ES_CONFIG_ID).
+        NEXT_PUBLIC_META_APP_ID: ${NEXT_PUBLIC_META_APP_ID:-}
+        NEXT_PUBLIC_META_ES_CONFIG_ID: ${NEXT_PUBLIC_META_ES_CONFIG_ID:-}
     environment:
       SERVICE_FQDN_WEB_3100: ""
       # Correo que aparece en /privacidad y /eliminacion-de-datos (opcional).
@@ -37,6 +40,10 @@ services:
       SMTP_URL: ${SMTP_URL:-}
       EMAIL_FROM: ${EMAIL_FROM:-Selichat <no-reply@neolabsgroup.io>}
       WHATSAPP_GRAPH_VERSION: ${WHATSAPP_GRAPH_VERSION:-v27.0}
+      # WhatsApp Embedded Signup («Conectar con Facebook»); vacías = solo conexión manual.
+      META_APP_ID: ${META_APP_ID:-}
+      META_APP_SECRET: ${META_APP_SECRET:-}
+      META_ES_CONFIG_ID: ${META_ES_CONFIG_ID:-}
       # WhatsApp por QR (no oficial): servicio «evolution» de este mismo compose, en la red interna.
       EVOLUTION_URL: http://evolution:8080
       EVOLUTION_API_KEY: ${SERVICE_PASSWORD_64_EVOLUTION}

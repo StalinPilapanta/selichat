@@ -51,6 +51,14 @@ const schema = z.object({
     .string()
     .regex(/^v\d+\.\d+$/)
     .default("v27.0"),
+  /**
+   * WhatsApp Embedded Signup («Conectar con Facebook»). Las tres juntas activan el botón;
+   * si falta alguna, solo queda la conexión manual con token propio.
+   */
+  META_APP_ID: z.string().trim().default(""),
+  META_APP_SECRET: z.string().trim().default(""),
+  /** ID de la configuración de «Facebook Login for Business» (variante Embedded Signup). */
+  META_ES_CONFIG_ID: z.string().trim().default(""),
 });
 
 export type Env = z.infer<typeof schema>;

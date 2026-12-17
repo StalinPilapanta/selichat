@@ -36,6 +36,14 @@ export interface WaConfig {
   fetchImpl?: typeof fetch;
   /** Servicio de WhatsApp por QR (Evolution API); sin esto los canales QR no están disponibles. */
   evolution?: EvolutionConfig;
+  /** App de Selichat en Meta para Embedded Signup; sin esto el botón no aparece. */
+  embeddedSignup?: EmbeddedSignupConfig;
+}
+
+export interface EmbeddedSignupConfig {
+  appId: string;
+  appSecret: string;
+  configId: string;
 }
 
 export type Channel = typeof channels.$inferSelect;

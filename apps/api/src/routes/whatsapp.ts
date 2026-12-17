@@ -12,9 +12,12 @@ import {
   addNumber,
   autoSetup,
   discover,
+  embeddedSignupAccess,
   explainRegisterError,
+  newPin,
   OnboardingError,
   resendCode,
+  type StepResult,
   verifyAndRegister,
 } from "../whatsapp/onboarding.js";
 import { parseWebhook } from "../whatsapp/parse.js";
@@ -393,51 +396,73 @@ export async function whatsappRoutes(
     },
   );
 
-  app.post("/api/channels", { preHandler: admins }, async (req, reply) => {
-    const body = channelBody.extend({ pin: pinField.optional() }).safeParse(req.body);
-    if (!body.success)
-      return reply.code(400).send({ error: "datos_invalidos", issues: body.error.issues });
+  const isTaken = async (phoneNumberId: string) => {
     const [taken] = await db
-      .select()
+      .select({ id: channelRoutes.channelId })
       .from(channelRoutes)
-      .where(eq(channelRoutes.phoneNumberId, body.data.phoneNumberId));
-    if (taken) return reply.code(409).send({ error: "numero_ya_conectado" });
+      .where(eq(channelRoutes.phoneNumberId, phoneNumberId));
+    return Boolean(taken);
+  };
+
+  /**
+   * Crea el canal de la API oficial (conexión manual y Embedded Signup): valida el número con
+   * Meta, guarda los secretos cifrados, crea la ruta del webhook y deja todo configurado.
+   */
+  const createChannel = async (
+    ctx: { tenantId: string; userId: string },
+    input: {
+      name: string;
+      phoneNumberId: string;
+      wabaId: string;
+      accessToken: string;
+      appSecret: string;
+      pin?: string | null;
+    },
+    action: "channel.created" | "channel.created_embedded",
+  ): Promise<
+    | { ok: true; channel: Channel; setup: Awaited<ReturnType<typeof setupChannel>> }
+    | { ok: false; status: number; body: { error: string; detail?: string } }
+  > => {
+    if (await isTaken(input.phoneNumberId))
+      return { ok: false, status: 409, body: { error: "numero_ya_conectado" } };
 
     const draft = {
-      accessTokenEnc: encryptSecret(body.data.accessToken, wa.encryptionKey),
-      appSecretEnc: encryptSecret(body.data.appSecret, wa.encryptionKey),
+      accessTokenEnc: encryptSecret(input.accessToken, wa.encryptionKey),
+      appSecretEnc: encryptSecret(input.appSecret, wa.encryptionKey),
     } as Channel;
     let info: Awaited<ReturnType<ReturnType<typeof graphFor>["phoneNumber"]>>;
     try {
-      info = await graphFor(draft, wa).phoneNumber(body.data.phoneNumberId);
+      info = await graphFor(draft, wa).phoneNumber(input.phoneNumberId);
     } catch (e) {
       const g = e as GraphError;
-      return reply.code(400).send({
-        error: g.tokenInvalid ? "whatsapp_token_invalido" : "whatsapp_meta_error",
-        detail: g.message,
-      });
+      return {
+        ok: false,
+        status: 400,
+        body: {
+          error: g.tokenInvalid ? "whatsapp_token_invalido" : "whatsapp_meta_error",
+          detail: g.message,
+        },
+      };
     }
 
-    const ch = await withTenant(db, req.ctx.tenantId, async (tx) => {
+    const ch = await withTenant(db, ctx.tenantId, async (tx) => {
       const [row] = await tx
         .insert(channels)
         .values({
-          name: body.data.name,
-          phoneNumberId: body.data.phoneNumberId,
-          wabaId: body.data.wabaId,
+          name: input.name,
+          phoneNumberId: input.phoneNumberId,
+          wabaId: input.wabaId,
           displayPhone: info.display_phone_number ?? "",
           verifiedName: info.verified_name ?? "",
           accessTokenEnc: draft.accessTokenEnc,
           appSecretEnc: draft.appSecretEnc,
-          twoStepPinEnc: body.data.pin ? encryptSecret(body.data.pin, wa.encryptionKey) : null,
+          twoStepPinEnc: input.pin ? encryptSecret(input.pin, wa.encryptionKey) : null,
           verifyToken: randomBytes(18).toString("base64url"),
           status: "activo",
         })
         .returning();
       if (!row) throw new Error("no se creó el canal");
-      await tx
-        .insert(auditLog)
-        .values({ actorUserId: req.ctx.userId, action: "channel.created", target: row.id });
+      await tx.insert(auditLog).values({ actorUserId: ctx.userId, action, target: row.id });
       return row;
     });
     await db
@@ -445,7 +470,87 @@ export async function whatsappRoutes(
       .values({ channelId: ch.id, tenantId: ch.tenantId, phoneNumberId: ch.phoneNumberId });
     // Después de crear la ruta: Meta verifica el webhook llamando a esta misma API.
     const setup = await setupChannel(ch);
-    return reply.code(201).send({ ...publicChannel(ch), setup });
+    return { ok: true, channel: ch, setup };
+  };
+
+  app.post("/api/channels", { preHandler: admins }, async (req, reply) => {
+    const body = channelBody.extend({ pin: pinField.optional() }).safeParse(req.body);
+    if (!body.success)
+      return reply.code(400).send({ error: "datos_invalidos", issues: body.error.issues });
+    const r = await createChannel(req.ctx, body.data, "channel.created");
+    if (!r.ok) return reply.code(r.status).send(r.body);
+    return reply.code(201).send({ ...publicChannel(r.channel), setup: r.setup });
+  });
+
+  // ---------- Embedded Signup («Conectar con Facebook») ----------
+  const es = wa.embeddedSignup;
+
+  /** La web solo muestra el botón si el API tiene la app de Meta configurada. */
+  app.get("/api/channels/embedded-signup", { preHandler: admins }, async (_req, reply) => {
+    if (!es) return reply.code(404).send({ error: "embedded_signup_no_configurado" });
+    return {
+      available: true,
+      appId: es.appId,
+      configId: es.configId,
+      graphVersion: wa.graphVersion,
+    };
+  });
+
+  /**
+   * Termina la conexión del popup de Facebook: cambia el código por el token del negocio,
+   * registra el número (PIN generado por Selichat) y crea el canal como la conexión manual.
+   * El código, el token y el App Secret nunca se escriben en logs.
+   */
+  app.post("/api/channels/embedded-signup", { preHandler: admins }, async (req, reply) => {
+    if (!es) return reply.code(404).send({ error: "embedded_signup_no_configurado" });
+    const body = z
+      .object({
+        code: z.string().trim().min(10).max(4000),
+        phoneNumberId: channelBody.shape.phoneNumberId,
+        wabaId: channelBody.shape.wabaId,
+        name: channelBody.shape.name.optional(),
+      })
+      .safeParse(req.body);
+    if (!body.success)
+      return reply.code(400).send({ error: "datos_invalidos", issues: body.error.issues });
+    const { code, phoneNumberId, wabaId } = body.data;
+    // Antes de gastar el código (dura 5 minutos y es de un solo uso).
+    if (await isTaken(phoneNumberId)) return reply.code(409).send({ error: "numero_ya_conectado" });
+
+    let access: Awaited<ReturnType<typeof embeddedSignupAccess>>;
+    try {
+      access = await embeddedSignupAccess({ code, wabaId, phoneNumberId }, es, graphOpts);
+    } catch (e) {
+      return onboardingFailed(e, reply);
+    }
+
+    // Número nuevo del popup: queda «pendiente» hasta registrarlo con un PIN de dos pasos.
+    let pin: string | null = null;
+    let register: StepResult = { ok: true, note: "El número ya estaba registrado." };
+    if (access.phoneStatus !== "CONNECTED") {
+      const candidate = newPin();
+      const err = await registerNumber(access.accessToken, phoneNumberId, candidate);
+      if (err) register = { ok: false, error: err.detail };
+      else {
+        pin = candidate;
+        register = { ok: true };
+      }
+    }
+
+    const r = await createChannel(
+      req.ctx,
+      {
+        name: body.data.name ?? "WhatsApp principal",
+        phoneNumberId,
+        wabaId,
+        accessToken: access.accessToken,
+        appSecret: es.appSecret,
+        pin,
+      },
+      "channel.created_embedded",
+    );
+    if (!r.ok) return reply.code(r.status).send(r.body);
+    return reply.code(201).send({ ...publicChannel(r.channel), setup: r.setup, register });
   });
 
   app.patch<{ Params: { id: string } }>(

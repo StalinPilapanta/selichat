@@ -4,6 +4,11 @@ import { MessageCircle, Pencil, Sparkles, Trash2 } from "lucide-react";
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import { ErrorText, PageHeader } from "@/components/ui";
+import {
+  EmbeddedSignupConnect,
+  type EmbeddedSignupResult,
+  useEmbeddedSignup,
+} from "@/components/whatsapp/EmbeddedSignup";
 import { QrChannelCard, QrConnect } from "@/components/whatsapp/QrChannel";
 import { ApiError, api, errorMessage } from "@/lib/api";
 
@@ -1173,6 +1178,70 @@ function Templates({ channel }: { channel: Channel }) {
   );
 }
 
+/**
+ * API oficial: botón «Conectar con Facebook» (Embedded Signup) si la plataforma lo tiene
+ * configurado; la conexión manual con token propio queda como opción avanzada.
+ */
+function OfficialConnect({ onDone }: { onDone: () => void }) {
+  const es = useEmbeddedSignup();
+  const [result, setResult] = useState<EmbeddedSignupResult | null>(null);
+  if (es === undefined) return <div className="card text-sm text-zinc-500">Cargando…</div>;
+  if (!es) return <ConnectForm onDone={onDone} />;
+  if (result)
+    return (
+      <div className="card space-y-4">
+        <div className="font-medium">
+          Número conectado: {result.verifiedName}{" "}
+          <span className="text-zinc-500">{result.displayPhone}</span>
+        </div>
+        <div className="text-sm">
+          <span
+            className={result.register.ok ? "text-brand-700 dark:text-brand-400" : "text-red-600"}
+          >
+            {result.register.ok ? "✓" : "✗"}
+          </span>{" "}
+          Número registrado en la API de WhatsApp
+          {result.register.ok && result.register.note && (
+            <span className="text-zinc-500"> · {result.register.note}</span>
+          )}
+          {!result.register.ok && (
+            <span className="text-zinc-500">
+              {" "}
+              · {result.register.error} Regístralo con tu PIN desde la tarjeta del número.
+            </span>
+          )}
+        </div>
+        <SetupChecklist setup={result.setup} />
+        <p className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-200">
+          <b>Agrega un método de pago.</b> Sin tarjeta, WhatsApp solo deja responder a clientes que
+          te escriben (ventana de 24 h) y no podrás enviar plantillas. Entra a {businessHome} → tu
+          portafolio → <b>Configuración</b> → <b>Facturación y pagos</b> → tu cuenta de WhatsApp →{" "}
+          <b>Añadir método de pago</b>.
+        </p>
+        <button type="button" className="btn" onClick={onDone}>
+          Continuar
+        </button>
+      </div>
+    );
+  return (
+    <div className="space-y-4">
+      <EmbeddedSignupConnect settings={es} onConnected={setResult} />
+      <details className="rounded-lg border border-zinc-200 p-3 dark:border-zinc-800">
+        <summary className="cursor-pointer text-sm font-medium">
+          Conexión avanzada (token propio)
+        </summary>
+        <p className="mt-2 text-xs text-zinc-500">
+          Para quien ya tiene su propia app de Meta: pega el token de un usuario del sistema y el
+          App Secret.
+        </p>
+        <div className="mt-3">
+          <ConnectForm onDone={onDone} />
+        </div>
+      </details>
+    </div>
+  );
+}
+
 function ChannelCard({ ch, onChange }: { ch: Channel; onChange: () => void }) {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -1452,7 +1521,7 @@ export default function Page() {
               }}
             />
           ) : (
-            <ConnectForm
+            <OfficialConnect
               onDone={() => {
                 setAdding(false);
                 load();

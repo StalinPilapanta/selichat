@@ -401,3 +401,59 @@ export async function autoSetup(
   const ready = subscribed.ok && appWebhook.ok && (webhook.ok || appPointsHere);
   return { subscribed, appWebhook, webhook, ready };
 }
+
+// ---------- Embedded Signup («Conectar con Facebook») ----------
+
+/**
+ * Cambia el código del popup de Facebook por el token del negocio y comprueba que da acceso
+ * a la cuenta de WhatsApp y al número que devolvió el popup.
+ * El token es de integración del negocio (Tech Provider): no caduca salvo que la configuración
+ * de Meta se haya creado con vencimiento.
+ */
+export async function embeddedSignupAccess(
+  input: { code: string; wabaId: string; phoneNumberId: string },
+  app: { appId: string; appSecret: string },
+  o: Opts,
+): Promise<{ accessToken: string; phoneStatus: string | null }> {
+  const appGraph = graph(`${app.appId}|${app.appSecret}`, o);
+  let accessToken: string;
+  try {
+    accessToken = await appGraph.exchangeCode(app.appId, app.appSecret, input.code);
+  } catch (e) {
+    if (e instanceof GraphError && e.status !== 0 && e.status < 500)
+      throw new OnboardingError(
+        "token_invalido",
+        "Facebook no aceptó la autorización: venció (dura 5 minutos) o ya se usó. Vuelve a pulsar «Conectar con Facebook».",
+      );
+    throw new OnboardingError("meta_error", (e as Error).message);
+  }
+
+  const dbg = await appGraph.debugToken(accessToken).catch(() => null);
+  if (dbg && (dbg.is_valid === false || (dbg.app_id && dbg.app_id !== app.appId)))
+    throw new OnboardingError(
+      "token_invalido",
+      "Meta entregó un token que no es válido para Selichat. Vuelve a conectar.",
+    );
+  const targets = (dbg?.granular_scopes ?? [])
+    .filter((g) => REQUIRED_SCOPES.includes(g.scope))
+    .flatMap((g) => g.target_ids ?? []);
+  const noAccess = new OnboardingError(
+    "sin_permiso",
+    "Facebook no compartió con Selichat esa cuenta de WhatsApp o ese número. Vuelve a conectar y elige la cuenta y el número en el popup.",
+  );
+  if (targets.length && !targets.includes(input.wabaId)) throw noAccess;
+
+  let phones: Awaited<ReturnType<Graph["wabaPhoneNumbers"]>>;
+  try {
+    phones = await graph(accessToken, o).wabaPhoneNumbers(input.wabaId);
+  } catch (e) {
+    if (e instanceof GraphError && (e.code === 10 || e.code === 200 || e.status === 403))
+      throw noAccess;
+    if (e instanceof GraphError && e.tokenInvalid)
+      throw new OnboardingError("token_invalido", "Meta rechazó el token recién creado.");
+    throw new OnboardingError("meta_error", (e as Error).message);
+  }
+  const phone = phones.find((p) => p.id === input.phoneNumberId);
+  if (!phone) throw noAccess;
+  return { accessToken, phoneStatus: phone.status ?? null };
+}

@@ -71,6 +71,8 @@ El contenedor del API aplica las migraciones pendientes cada vez que arranca.
 
 ## Conectar WhatsApp (Cloud API de Meta)
 
+Con la app de Selichat configurada (ver [`docs/whatsapp-embedded-signup.md`](docs/whatsapp-embedded-signup.md)), la tienda solo pulsa **Conectar con Facebook** en Integraciones → WhatsApp. Lo de abajo es la **conexión avanzada** con una app de Meta propia.
+
 1. En [Meta for Developers](https://developers.facebook.com/apps) crea una app tipo **Empresa** y agrégale el producto **WhatsApp**.
 2. En el Business Manager crea un **usuario del sistema** con los permisos `whatsapp_business_messaging` y `whatsapp_business_management` y genera un **token permanente**.
 3. En chatea: **Integraciones → WhatsApp** pega Phone Number ID, WABA ID, el token y el **App Secret** (Configuración de la app → Básica). chatea valida el token contra Meta antes de guardar.
