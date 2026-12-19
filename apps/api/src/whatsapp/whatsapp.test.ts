@@ -189,6 +189,14 @@ describe("parseWebhook", () => {
       type: "document",
       document: { link: "https://x/a.pdf", caption: "c", filename: "a.pdf" },
     });
+    // Ogg/OPUS va como nota de voz; un mp3 queda como audio normal.
+    expect(
+      toPayload({ kind: "media", mediaType: "audio", url: "https://x/n.ogg", caption: "c" }),
+    ).toEqual({ type: "audio", audio: { link: "https://x/n.ogg", voice: true } });
+    expect(toPayload({ kind: "media", mediaType: "audio", url: "https://x/c.mp3" })).toEqual({
+      type: "audio",
+      audio: { link: "https://x/c.mp3" },
+    });
     expect(
       toPayload({ kind: "template", name: "t", language: "es", params: ["Ana"], preview: "" }),
     ).toEqual({

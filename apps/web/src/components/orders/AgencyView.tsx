@@ -14,6 +14,7 @@ import {
 } from "@chatea/shared";
 import {
   Bell,
+  Bot,
   CalendarClock,
   History,
   MapPin,
@@ -197,11 +198,14 @@ function Row({
   n,
   onChange,
   onOpen,
+  canCall = false,
 }: {
   o: AgencyOrder;
   n: number;
   onChange: () => void;
   onOpen: (id: string) => void;
+  /** La tienda conectó las llamadas con IA (Integraciones → Llamadas IA). */
+  canCall?: boolean;
 }) {
   /** Formulario abierto (con el canal elegido) o cerrado. */
   const [editing, setEditing] = useState<FollowupChannel | null>(null);
@@ -239,6 +243,26 @@ function Row({
     setNote("");
     try {
       await quick("otro", "ya_retiro");
+    } catch (e) {
+      setError(errorMessage(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function aiCall() {
+    if (!confirm(`¿Llamar con IA a ${o.name}? El agente le pregunta qué día retira.`)) return;
+    setBusy(true);
+    setError("");
+    setNote("");
+    try {
+      const r = await api<{ to: string }>(`/api/orders/${o.id}/call`, {
+        method: "POST",
+        body: {},
+      });
+      setNote(`Llamando al ${r.to}… el resultado aparece en el historial al colgar.`);
+      setVersion((v) => v + 1);
+      setHistory(true);
     } catch (e) {
       setError(errorMessage(e));
     } finally {
@@ -449,6 +473,17 @@ function Row({
           >
             <Phone className="size-3.5" /> Llamar
           </a>
+          {canCall && (
+            <button
+              type="button"
+              className="btn-secondary btn-sm"
+              disabled={busy}
+              onClick={aiCall}
+              title="El agente de voz llama al cliente y anota qué día retira"
+            >
+              <Bot className="size-3.5" /> Llamar con IA
+            </button>
+          )}
           <button
             type="button"
             className="btn-ghost btn-sm"
@@ -506,6 +541,13 @@ export function AgencyView({
   const [error, setError] = useState("");
   /** «Para hoy» primero: lo que el equipo tiene que gestionar en el día. */
   const [filter, setFilter] = useState<PickupStatus | "todos" | "hoy">("hoy");
+  /** Llamadas con IA conectadas (muestra «Llamar con IA» en cada fila). */
+  const [canCall, setCanCall] = useState(false);
+  useEffect(() => {
+    api<{ ready: boolean }>("/api/calls/status")
+      .then((r) => setCanCall(r.ready))
+      .catch(() => setCanCall(false));
+  }, []);
 
   const load = useCallback(() => {
     api<{ summary: Summary; orders: AgencyOrder[] }>("/api/orders/agency")
@@ -634,7 +676,7 @@ export function AgencyView({
             <span>WhatsApp</span>
           </li>
           {shown.map((o, i) => (
-            <Row key={o.id} o={o} n={i + 1} onChange={load} onOpen={onOpen} />
+            <Row key={o.id} o={o} n={i + 1} onChange={load} onOpen={onOpen} canCall={canCall} />
           ))}
         </ul>
       )}

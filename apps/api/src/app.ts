@@ -24,6 +24,7 @@ import { agencyRoutes } from "./routes/agency.js";
 import { aiRoutes } from "./routes/ai.js";
 import { authRoutes } from "./routes/auth.js";
 import { billingRoutes } from "./routes/billing.js";
+import { callsRoutes } from "./routes/calls.js";
 import { dashboardRoutes } from "./routes/dashboard.js";
 import { type ImportDeps, importRoutes } from "./routes/import.js";
 import { inboxRoutes } from "./routes/inbox.js";
@@ -55,6 +56,8 @@ export interface AppDeps extends ImportDeps {
   evolutionFetch?: typeof fetch;
   /** fetch hacia la API de Dropi (inyectable en pruebas). */
   dropiFetch?: typeof fetch;
+  /** fetch hacia ElevenLabs (llamadas con IA; inyectable en pruebas). */
+  callsFetch?: typeof fetch;
   /** fetch hacia el buscador de agencias Servientrega (inyectable en pruebas). */
   agencyFetch?: typeof fetch;
   /** fetch hacia el geocodificador (OpenStreetMap); en pruebas sin esto no se geocodifica. */
@@ -369,6 +372,15 @@ export async function buildApp(env: Env, deps: AppDeps = {}) {
     auth,
     db,
     remind: (tenantId, orderId) => remindPickupNow(notifyDeps, tenantId, orderId),
+    onPickup: (e) => notifyPickup(telegramDeps, e),
+  });
+  await app.register(callsRoutes, {
+    auth,
+    db,
+    encryptionKey: env.ENCRYPTION_KEY,
+    publicBaseUrl: env.WEB_URL,
+    uploadDir: env.UPLOAD_DIR,
+    fetchImpl: deps.callsFetch,
     onPickup: (e) => notifyPickup(telegramDeps, e),
   });
   await app.register(inboxRoutes, { auth, db, bus, wa, uploadDir: env.UPLOAD_DIR });

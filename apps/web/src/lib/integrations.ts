@@ -80,9 +80,10 @@ export const INTEGRATIONS: IntegrationInfo[] = [
   {
     key: "voz",
     icon: Mic,
-    name: "Voz con IA",
-    description: "Audios de cierre y llamadas de confirmación con IA (ElevenLabs).",
-    phase: "Fase 5",
+    name: "Llamadas y voz con IA",
+    description:
+      "ElevenLabs: un agente llama a los clientes con pedidos en la agencia, y la bandeja envía notas de voz con la voz de tu tienda.",
+    href: "/panel/integraciones/llamadas",
   },
   {
     key: "pagos",

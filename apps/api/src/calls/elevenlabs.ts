@@ -1,0 +1,527 @@
+/**
+ * Llamadas con IA (piloto: retiro en agencia) por medio de un agente de voz de ElevenLabs.
+ *
+ * - La tienda conecta su cuenta: API key, el agente y el número (Twilio importado en
+ *   ElevenLabs). Se guarda cifrado en `integrations` (kind «llamadas_ia»).
+ * - «Llamar con IA» inicia la llamada con los datos del pedido como variables del agente y
+ *   deja en el historial que se llamó.
+ * - Al colgar, ElevenLabs avisa al webhook firmado (HMAC) de la tienda: el resultado que sacó
+ *   el agente (retira, más días, no contesta…) queda como una gestión más del retiro.
+ * - Con la misma cuenta, la bandeja convierte texto en nota de voz con la voz elegida
+ *   («Enviar como audio»); los créditos salen de la cuenta de ElevenLabs de la tienda.
+ */
+import { createHmac, timingSafeEqual } from "node:crypto";
+import { type Database, schema, type Tx, withTenant } from "@chatea/db";
+import {
+  countryByCode,
+  decryptSecret,
+  encryptSecret,
+  FOLLOWUP_RESULT,
+  type FollowupResult,
+  internationalPhone,
+  maskSecret,
+} from "@chatea/shared";
+import { and, desc, eq, gte, sql } from "drizzle-orm";
+import { type AgencyOrder, listAgencyOrders, recordFollowup } from "../orders/agency.js";
+
+const { integrations, organization, orderEvents, tenantSettings } = schema;
+
+export const CALLS_KIND = "llamadas_ia";
+const API = "https://api.elevenlabs.io";
+
+export interface CallsConfig {
+  apiKey: string;
+  agentId: string;
+  /** Número importado en ElevenLabs (agent_phone_number_id). */
+  phoneNumberId: string;
+  /** Clave con la que ElevenLabs firma el webhook de fin de llamada. */
+  webhookSecret: string;
+  /** Voz para las notas de voz de la bandeja («Enviar como audio»). Vacía = sin audios. */
+  voiceId: string;
+  /** Nombre de la voz, para mostrarlo sin consultar a ElevenLabs. */
+  voiceName: string;
+}
+
+export interface CallsDeps {
+  db: Database;
+  encryptionKey: string;
+  fetchImpl?: typeof fetch;
+}
+
+export class CallError extends Error {
+  constructor(
+    public code: string,
+    message: string,
+    public status = 409,
+  ) {
+    super(message);
+  }
+}
+
+export async function loadCallsConfig(
+  db: Database,
+  tenantId: string,
+  encryptionKey: string,
+): Promise<CallsConfig | null> {
+  const [row] = await withTenant(db, tenantId, (tx) =>
+    tx.select().from(integrations).where(eq(integrations.kind, CALLS_KIND)),
+  );
+  if (row?.status !== "active") return null;
+  try {
+    const c = JSON.parse(decryptSecret(row.configEnc, encryptionKey)) as Partial<CallsConfig>;
+    return {
+      apiKey: c.apiKey ?? "",
+      agentId: c.agentId ?? "",
+      phoneNumberId: c.phoneNumberId ?? "",
+      webhookSecret: c.webhookSecret ?? "",
+      voiceId: c.voiceId ?? "",
+      voiceName: c.voiceName ?? "",
+    };
+  } catch {
+    return null;
+  }
+}
+
+/** Lo que ve la pantalla (sin la API key ni la clave del webhook). */
+export function publicCallsConfig(c: CallsConfig | null) {
+  return {
+    connected: Boolean(c?.apiKey && c.agentId),
+    /** Se puede llamar: falta solo si no hay número. */
+    ready: Boolean(c?.apiKey && c.agentId && c.phoneNumberId),
+    apiKeyHint: c?.apiKey ? maskSecret(c.apiKey) : null,
+    agentId: c?.agentId ?? "",
+    phoneNumberId: c?.phoneNumberId ?? "",
+    hasWebhookSecret: Boolean(c?.webhookSecret),
+    /** Se pueden enviar notas de voz generadas desde la bandeja. */
+    voiceReady: Boolean(c?.apiKey && c.voiceId),
+    voiceId: c?.voiceId ?? "",
+    voiceName: c?.voiceName ?? "",
+  };
+}
+
+export async function saveCallsConfig(
+  db: Database,
+  tenantId: string,
+  encryptionKey: string,
+  next: CallsConfig | null,
+) {
+  await withTenant(db, tenantId, async (tx) => {
+    if (!next) {
+      await tx.delete(integrations).where(eq(integrations.kind, CALLS_KIND));
+      return;
+    }
+    const values = {
+      status: "active",
+      configEnc: encryptSecret(JSON.stringify(next), encryptionKey),
+    };
+    const [row] = await tx
+      .select({ id: integrations.id })
+      .from(integrations)
+      .where(eq(integrations.kind, CALLS_KIND));
+    if (row) await tx.update(integrations).set(values).where(eq(integrations.id, row.id));
+    else await tx.insert(integrations).values({ kind: CALLS_KIND, ...values });
+  });
+}
+
+/** Comprueba la API key y el agente contra ElevenLabs (al guardar). */
+export async function checkAgent(c: Pick<CallsConfig, "apiKey" | "agentId">, f = fetch) {
+  const res = await f(`${API}/v1/convai/agents/${encodeURIComponent(c.agentId)}`, {
+    headers: { "xi-api-key": c.apiKey },
+    signal: AbortSignal.timeout(15_000),
+  }).catch(() => null);
+  if (!res) throw new CallError("sin_conexion", "No se pudo conectar con ElevenLabs.", 502);
+  if (res.status === 401 || res.status === 403)
+    throw new CallError("api_key_invalida", "ElevenLabs rechazó la API key.", 400);
+  if (res.status === 404 || res.status === 422)
+    throw new CallError(
+      "agente_no_existe",
+      "Ese agente no existe en tu cuenta de ElevenLabs.",
+      400,
+    );
+  if (!res.ok) throw new CallError("error_elevenlabs", `ElevenLabs respondió ${res.status}.`, 502);
+  const body = (await res.json().catch(() => ({}))) as { name?: string };
+  return { name: body.name ?? "" };
+}
+
+export interface Voice {
+  id: string;
+  name: string;
+  /** cloned, premade, professional, generated… */
+  category: string;
+  /** Acento / idioma que declara ElevenLabs (si lo trae). */
+  accent: string;
+}
+
+/** Voces de la cuenta (las propias y clonadas primero). */
+export async function listVoices(apiKey: string, f = fetch): Promise<Voice[]> {
+  const res = await f(`${API}/v1/voices`, {
+    headers: { "xi-api-key": apiKey },
+    signal: AbortSignal.timeout(15_000),
+  }).catch(() => null);
+  if (!res) throw new CallError("sin_conexion", "No se pudo conectar con ElevenLabs.", 502);
+  if (res.status === 401 || res.status === 403)
+    throw new CallError(
+      "api_key_invalida",
+      "ElevenLabs rechazó la API key (necesita permiso para Voices).",
+      400,
+    );
+  if (!res.ok) throw new CallError("error_elevenlabs", `ElevenLabs respondió ${res.status}.`, 502);
+  const body = (await res.json().catch(() => ({}))) as {
+    voices?: {
+      voice_id?: string;
+      name?: string;
+      category?: string;
+      labels?: Record<string, string>;
+    }[];
+  };
+  const own = (c: string) => (c === "cloned" || c === "generated" || c === "professional" ? 0 : 1);
+  return (body.voices ?? [])
+    .filter((v) => v.voice_id && v.name)
+    .map((v) => ({
+      id: v.voice_id as string,
+      name: v.name as string,
+      category: v.category ?? "",
+      accent: v.labels?.accent ?? v.labels?.language ?? "",
+    }))
+    .sort((a, b) => own(a.category) - own(b.category) || a.name.localeCompare(b.name));
+}
+
+/** Máximo de caracteres por audio (≈ 1 min hablado; cuida los créditos de la tienda). */
+export const TTS_MAX_CHARS = 1000;
+/** Multilingüe: lee bien el español latino con voces clonadas. */
+const TTS_MODEL = "eleven_multilingual_v2";
+
+/** Texto → audio (mp3) con la voz de la tienda. */
+export async function textToSpeech(
+  c: Pick<CallsConfig, "apiKey" | "voiceId">,
+  text: string,
+  f = fetch,
+): Promise<Buffer> {
+  const res = await f(
+    `${API}/v1/text-to-speech/${encodeURIComponent(c.voiceId)}?output_format=mp3_44100_128`,
+    {
+      method: "POST",
+      headers: {
+        "xi-api-key": c.apiKey,
+        "Content-Type": "application/json",
+        Accept: "audio/mpeg",
+      },
+      body: JSON.stringify({ text, model_id: TTS_MODEL, language_code: "es" }),
+      signal: AbortSignal.timeout(45_000),
+    },
+  ).catch(() => null);
+  if (!res) throw new CallError("sin_conexion", "No se pudo conectar con ElevenLabs.", 502);
+  if (!res.ok) {
+    const body = (await res.json().catch(() => ({}))) as {
+      detail?: { status?: string; message?: string } | string;
+    };
+    const d = typeof body.detail === "object" ? body.detail : null;
+    if (res.status === 401 && d?.status === "quota_exceeded")
+      throw new CallError(
+        "sin_creditos",
+        "Se acabaron los créditos de ElevenLabs de la tienda. Recárgalos en elevenlabs.io.",
+        402,
+      );
+    if (res.status === 401 || res.status === 403)
+      throw new CallError("api_key_invalida", "ElevenLabs rechazó la API key.", 400);
+    if (res.status === 404 || d?.status === "voice_not_found")
+      throw new CallError(
+        "voz_no_existe",
+        "La voz elegida ya no existe en ElevenLabs. Elige otra en Integraciones → Llamadas y voz IA.",
+        400,
+      );
+    const why = d?.message ?? (typeof body.detail === "string" ? body.detail : "");
+    throw new CallError(
+      "error_elevenlabs",
+      `ElevenLabs no generó el audio${why ? `: ${why}` : ` (${res.status})`}.`,
+      502,
+    );
+  }
+  const buf = Buffer.from(await res.arrayBuffer());
+  if (buf.length < 100)
+    throw new CallError("error_elevenlabs", "ElevenLabs devolvió un audio vacío.", 502);
+  return buf;
+}
+
+const firstName = (full: string) => full.trim().split(/\s+/)[0] ?? "";
+
+/** Variables que usa el guion del agente ({{nombre}}, {{agencia}}…). */
+export function callVariables(o: AgencyOrder, tienda: string, orderId: string, tenantId: string) {
+  const money = Number(o.total);
+  return {
+    nombre: firstName(o.name) || "cliente",
+    tienda: tienda || "la tienda",
+    producto: o.product || "su pedido",
+    agencia: [o.agencyName, o.city].filter(Boolean).join(", ") || "Servientrega",
+    direccion: o.agencyAddress || "la que le enviamos por WhatsApp",
+    horario: o.agencyHours || "el horario de la agencia",
+    guia: o.trackingCode ?? "",
+    cobro: o.cashOnDelivery
+      ? `${Number.isFinite(money) ? money.toFixed(2) : o.total} dólares`
+      : "nada, ya está pagado",
+    dias_restantes: o.left == null ? "pocos" : String(Math.max(0, o.left)),
+    // Para reconocer la llamada cuando avisa el webhook.
+    selichat_pedido: orderId,
+    selichat_tienda: tenantId,
+  };
+}
+
+/** Teléfono en formato E.164 (+593…) para llamar. */
+export function callNumber(o: AgencyOrder, country: string | null | undefined) {
+  const dial = countryByCode(country)?.dial ?? "593";
+  const fromContact = o.contactPhone?.replace(/\D/g, "") ?? "";
+  const digits = fromContact.length >= 10 ? fromContact : internationalPhone(dial, o.phone || "");
+  return digits ? `+${digits}` : "";
+}
+
+/** No se vuelve a llamar al mismo pedido antes de esto (evita dobles clics y repiques). */
+const CALL_GAP_MS = 10 * 60_000;
+
+/**
+ * Inicia la llamada del agente al cliente de un pedido en agencia y la deja en el historial.
+ */
+export async function startPickupCall(
+  deps: CallsDeps,
+  tenantId: string,
+  orderId: string,
+  by: { id: string; name: string },
+  now = new Date(),
+) {
+  const cfg = await loadCallsConfig(deps.db, tenantId, deps.encryptionKey);
+  if (!cfg?.apiKey || !cfg.agentId)
+    throw new CallError(
+      "sin_configurar",
+      "Conecta ElevenLabs en Integraciones → Llamadas y voz IA.",
+    );
+  if (!cfg.phoneNumberId)
+    throw new CallError(
+      "sin_numero",
+      "Falta el número para llamar: impórtalo en ElevenLabs y pégalo en Integraciones → Llamadas y voz IA.",
+    );
+
+  const prep = await withTenant(deps.db, tenantId, async (tx) => {
+    const [st] = await tx.select().from(tenantSettings);
+    const tz = st?.timezone || "America/Guayaquil";
+    const list = await listAgencyOrders(tx, now.getTime(), tz);
+    const order = list.find((x) => x.id === orderId);
+    const [recent] = await tx
+      .select({ id: orderEvents.id })
+      .from(orderEvents)
+      .where(
+        and(
+          eq(orderEvents.orderId, orderId),
+          sql`${orderEvents.payload} ? 'llamada'`,
+          gte(orderEvents.createdAt, new Date(now.getTime() - CALL_GAP_MS)),
+        ),
+      )
+      .orderBy(desc(orderEvents.createdAt))
+      .limit(1);
+    return { st, order, recent };
+  });
+  if (!prep.order)
+    throw new CallError("no_en_agencia", "Solo se llama a pedidos que están en la agencia.", 404);
+  if (prep.recent)
+    throw new CallError(
+      "llamada_reciente",
+      "Ya se llamó a este cliente hace menos de 10 minutos. Espera el resultado en el historial.",
+    );
+  const to = callNumber(prep.order, prep.st?.country);
+  if (!to) throw new CallError("sin_telefono", "El pedido no tiene un teléfono válido.", 400);
+
+  const [org] = await deps.db
+    .select({ name: organization.name })
+    .from(organization)
+    .where(eq(organization.id, tenantId));
+  const tienda = prep.st?.brandName?.trim() || org?.name || "";
+  const f = deps.fetchImpl ?? fetch;
+  const res = await f(`${API}/v1/convai/twilio/outbound-call`, {
+    method: "POST",
+    headers: { "xi-api-key": cfg.apiKey, "Content-Type": "application/json" },
+    body: JSON.stringify({
+      agent_id: cfg.agentId,
+      agent_phone_number_id: cfg.phoneNumberId,
+      to_number: to,
+      conversation_initiation_client_data: {
+        dynamic_variables: callVariables(prep.order, tienda, orderId, tenantId),
+      },
+    }),
+    signal: AbortSignal.timeout(20_000),
+  }).catch(() => null);
+  if (!res) throw new CallError("sin_conexion", "No se pudo conectar con ElevenLabs.", 502);
+  const body = (await res.json().catch(() => ({}))) as {
+    success?: boolean;
+    message?: string;
+    conversation_id?: string | null;
+    callSid?: string | null;
+    detail?: unknown;
+  };
+  if (!res.ok || body.success === false) {
+    const why =
+      typeof body.message === "string"
+        ? body.message
+        : typeof body.detail === "string"
+          ? body.detail
+          : `ElevenLabs respondió ${res.status}`;
+    throw new CallError("no_llamo", `No se pudo iniciar la llamada: ${why}`, 502);
+  }
+
+  await withTenant(deps.db, tenantId, async (tx) => {
+    const [o] = await tx
+      .select({ stage: schema.orders.stage })
+      .from(schema.orders)
+      .where(eq(schema.orders.id, orderId));
+    await tx.insert(orderEvents).values({
+      orderId,
+      source: "humano",
+      stage: o?.stage ?? "en_oficina",
+      message: `${by.name || "Equipo"} · Llamada con IA iniciada al ${to}.`,
+      payload: {
+        llamada: {
+          estado: "iniciada",
+          conversationId: body.conversation_id ?? null,
+          callSid: body.callSid ?? null,
+          to,
+        },
+        by: by.id,
+        byName: by.name,
+      },
+    });
+  });
+  return { conversationId: body.conversation_id ?? null, to };
+}
+
+/**
+ * Firma del webhook de ElevenLabs: «t=<segundos>,v0=<hex>», HMAC-SHA256 de «t.cuerpo» con la
+ * clave del webhook (igual que su SDK). Rechaza firmas de hace más de 30 minutos.
+ */
+export function verifyCallSignature(
+  raw: Buffer,
+  header: string | undefined,
+  secret: string,
+  now = Date.now(),
+): boolean {
+  if (!header || !secret) return false;
+  const parts = header.split(",");
+  const t = parts.find((p) => p.startsWith("t="))?.slice(2);
+  const v0 = parts.find((p) => p.startsWith("v0="));
+  if (!t || !v0 || !/^\d+$/.test(t)) return false;
+  if (Number(t) * 1000 < now - 30 * 60_000) return false;
+  const digest = `v0=${createHmac("sha256", secret).update(`${t}.`).update(raw).digest("hex")}`;
+  const a = Buffer.from(v0);
+  const b = Buffer.from(digest);
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+
+/** Firma para pruebas (mismo formato que ElevenLabs). */
+export function signCallWebhook(raw: string, secret: string, t = Math.floor(Date.now() / 1000)) {
+  return `t=${t},v0=${createHmac("sha256", secret).update(`${t}.${raw}`).digest("hex")}`;
+}
+
+export interface CallWebhookEvent {
+  type?: string;
+  data?: {
+    conversation_id?: string;
+    status?: string;
+    failure_reason?: string;
+    transcript?: { role?: string; message?: string | null }[];
+    metadata?: { call_duration_secs?: number };
+    analysis?: {
+      transcript_summary?: string;
+      data_collection_results?: Record<string, { value?: unknown } | undefined>;
+    };
+    conversation_initiation_client_data?: { dynamic_variables?: Record<string, unknown> };
+  };
+}
+
+const AI_BY = { id: "ia", name: "IA (llamada)" };
+const RESULTS = Object.keys(FOLLOWUP_RESULT) as FollowupResult[];
+
+const collected = (e: CallWebhookEvent, key: string) => {
+  const v = e.data?.analysis?.data_collection_results?.[key]?.value;
+  return typeof v === "string" ? v.trim() : "";
+};
+
+/** Resultado de la llamada a partir de lo que sacó el agente (y si el cliente habló). */
+export function callOutcome(e: CallWebhookEvent): {
+  result: FollowupResult;
+  promisedFor: string | null;
+  note: string;
+} {
+  if (e.type === "call_initiation_failure") {
+    const why = e.data?.failure_reason;
+    return {
+      result: "no_contesta",
+      promisedFor: null,
+      note:
+        why === "busy" ? "Ocupado." : why === "no-answer" ? "No contestó." : "No entró la llamada.",
+    };
+  }
+  const spoke = (e.data?.transcript ?? []).some((t) => t.role === "user" && t.message?.trim());
+  const picked = collected(e, "resultado") as FollowupResult;
+  const result: FollowupResult = !spoke
+    ? "no_contesta"
+    : RESULTS.includes(picked) && picked !== "mensaje_enviado"
+      ? picked
+      : "no_contesta";
+  const day = collected(e, "fecha_retiro");
+  const promisedFor =
+    (result === "retira" || result === "mas_dias") && /^\d{4}-\d{2}-\d{2}$/.test(day) ? day : null;
+  const note = (collected(e, "nota") || (spoke ? "" : "No contestó.")).slice(0, 300);
+  return { result, promisedFor, note };
+}
+
+/** Pedido al que pertenece la llamada (variable que mandó Selichat al iniciarla). */
+export const callOrderId = (e: CallWebhookEvent) => {
+  const v = e.data?.conversation_initiation_client_data?.dynamic_variables?.selichat_pedido;
+  return typeof v === "string" && /^[0-9a-f-]{36}$/i.test(v) ? v : null;
+};
+
+/**
+ * Registra el final de una llamada (una sola vez por conversación) como gestión del retiro.
+ * Devuelve el pedido y si quedó «ya retiró» (para el aviso por Telegram).
+ */
+export async function recordCallResult(tx: Tx, e: CallWebhookEvent, now = new Date()) {
+  if (e.type !== "post_call_transcription" && e.type !== "call_initiation_failure") return null;
+  const orderId = callOrderId(e);
+  if (!orderId) return null;
+  const conversationId = e.data?.conversation_id ?? "";
+  if (conversationId) {
+    const [done] = await tx
+      .select({ id: orderEvents.id })
+      .from(orderEvents)
+      .where(
+        and(
+          eq(orderEvents.orderId, orderId),
+          sql`${orderEvents.payload} ? 'seguimiento'`,
+          sql`${orderEvents.payload}->'llamada'->>'conversationId' = ${conversationId}`,
+        ),
+      )
+      .limit(1);
+    if (done) return null;
+  }
+  const { result, promisedFor, note } = callOutcome(e);
+  const transcript = (e.data?.transcript ?? [])
+    .filter((t) => t.message?.trim())
+    .map((t) => `${t.role === "agent" ? "IA" : "Cliente"}: ${t.message?.trim()}`)
+    .join("\n")
+    .slice(0, 6000);
+  return recordFollowup(
+    tx,
+    orderId,
+    { channel: "llamada", result, note, promisedFor, nextAt: null },
+    AI_BY,
+    now,
+    {
+      source: "ia",
+      extra: {
+        llamada: {
+          estado: e.type === "call_initiation_failure" ? "fallida" : "terminada",
+          conversationId: conversationId || null,
+          duracion: e.data?.metadata?.call_duration_secs ?? null,
+          resumen: e.data?.analysis?.transcript_summary ?? null,
+          transcripcion: transcript || null,
+        },
+      },
+    },
+  );
+}

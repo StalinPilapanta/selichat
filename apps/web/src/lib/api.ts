@@ -24,16 +24,21 @@ export async function api<T>(path: string, init?: { method?: string; body?: unkn
 }
 
 /** Sube un archivo a /api/uploads y devuelve su URL pública. */
-export async function uploadFile(file: File): Promise<{ url: string; kind: string }> {
+export async function uploadFile(
+  file: File,
+  opts: { voice?: boolean } = {},
+): Promise<{ url: string; kind: string }> {
   const form = new FormData();
   form.append("file", file);
-  const res = await fetch("/api/uploads", { method: "POST", body: form, credentials: "include" });
+  // ?voz=1: el servidor lo convierte en nota de voz de WhatsApp (Ogg/OPUS).
+  const url = opts.voice ? "/api/uploads?voz=1" : "/api/uploads";
+  const res = await fetch(url, { method: "POST", body: form, credentials: "include" });
   if (!res.ok) {
     const data = await res.json().catch(() => ({}));
     throw new ApiError(
       res.status,
       data.error ?? `http_${res.status}`,
-      data.maxMb ? `Máximo ${data.maxMb} MB` : undefined,
+      data.maxMb ? `Máximo ${data.maxMb} MB` : data.message,
     );
   }
   return res.json();
@@ -41,6 +46,8 @@ export async function uploadFile(file: File): Promise<{ url: string; kind: strin
 
 const MESSAGES: Record<string, string> = {
   datos_invalidos: "Revisa los datos del formulario.",
+  audio_invalido: "No se pudo convertir el audio. Graba de nuevo.",
+  sin_ffmpeg: "El servidor no puede convertir audios ahora.",
   rol_insuficiente: "Tu rol no permite esta acción.",
   base_url_requerida: "Este tipo de proveedor necesita una URL base.",
   proveedor_no_existe: "El proveedor seleccionado no existe.",

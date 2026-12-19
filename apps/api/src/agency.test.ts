@@ -3,6 +3,7 @@ import { agencyDays, followupDue } from "@chatea/shared";
 import { eq } from "drizzle-orm";
 import type { FastifyInstance } from "fastify";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { signCallWebhook, verifyCallSignature } from "./calls/elevenlabs.js";
 import type { AgencyOrder } from "./orders/agency.js";
 import { agencySummary } from "./orders/agency.js";
 import { pickupStopsReminder } from "./orders/notify.js";
@@ -328,5 +329,186 @@ describe("inicio: rango de fechas", () => {
       to: "2026-12-05",
     });
     expect(parseRange({ desde: "2020-01-01", hasta: "2026-12-10" }, today).from).toBe("2025-11-06");
+  });
+});
+
+describe.skipIf(!hasDb)("llamadas con IA (ElevenLabs): retiro en agencia", () => {
+  let app: FastifyInstance;
+  let h: ReturnType<typeof client>;
+  const { db, client: pg } = createDb(process.env.DATABASE_URL ?? "", { max: 2 });
+  const calls: { url: string; body: Record<string, unknown> | null }[] = [];
+  const callsFetch = (async (url: string, init?: RequestInit) => {
+    const body = init?.body ? JSON.parse(String(init.body)) : null;
+    calls.push({ url, body });
+    if (url.includes("/v1/convai/agents/"))
+      return Response.json(
+        url.endsWith("agent_malo") ? { detail: "not found" } : { name: "Retiro" },
+        { status: url.endsWith("agent_malo") ? 404 : 200 },
+      );
+    if (url.endsWith("/v1/convai/twilio/outbound-call"))
+      return Response.json({
+        success: true,
+        message: "ok",
+        conversation_id: "conv_1",
+        callSid: "CA1",
+      });
+    return new Response("no", { status: 500 });
+  }) as typeof fetch;
+
+  beforeAll(async () => {
+    app = await testApp({}, { callsFetch });
+    h = client(app);
+  });
+  afterAll(async () => {
+    await app?.close();
+    await pg.end();
+  });
+
+  it("configura, llama con los datos del pedido y registra el resultado del webhook", async () => {
+    const o = await h.owner("llamadas");
+    const product = await h.call(o.cookie, "POST", "/api/products", {
+      name: "Mega Red",
+      price: "19",
+      currency: "USD",
+    });
+    const r = await h.call(o.cookie, "POST", "/api/orders", {
+      customer: {
+        nombre: "Luis",
+        apellido: "Pérez",
+        telefono: "0991112233",
+        ciudad: "QUITO",
+        direccion: "Av. Amazonas 123",
+      },
+      items: [{ productId: product.json().id, quantity: 2 }],
+    });
+    const orderId = r.json().order.id as string;
+
+    // Sin configurar no llama.
+    let call = await h.call(o.cookie, "POST", `/api/orders/${orderId}/call`, {});
+    expect(call.json().error).toBe("sin_configurar");
+
+    // Agente inexistente: no se guarda.
+    const bad = await h.call(o.cookie, "PUT", "/api/integrations/llamadas", {
+      apiKey: "sk_test",
+      agentId: "agent_malo",
+    });
+    expect(bad.statusCode).toBe(400);
+    expect(bad.json().error).toBe("agente_no_existe");
+
+    const save = await h.call(o.cookie, "PUT", "/api/integrations/llamadas", {
+      apiKey: "sk_test",
+      agentId: "agent_bueno",
+      phoneNumberId: "phnum_1",
+      webhookSecret: "wsec_prueba",
+    });
+    expect(save.statusCode, save.body).toBe(200);
+    expect(save.json()).toMatchObject({ ready: true, hasWebhookSecret: true, agentName: "Retiro" });
+    expect(save.json().webhookUrl).toContain(`/api/webhooks/elevenlabs/${o.org.id}`);
+    expect(JSON.stringify(save.json())).not.toContain("sk_test");
+    expect((await h.call(o.cookie, "GET", "/api/calls/status")).json()).toEqual({
+      ready: true,
+      voice: false,
+    });
+
+    // Solo pedidos en agencia.
+    call = await h.call(o.cookie, "POST", `/api/orders/${orderId}/call`, {});
+    expect(call.json().error).toBe("no_en_agencia");
+
+    await withTenant(db, o.org.id, async (tx) => {
+      await tx
+        .update(schema.orders)
+        .set({ stage: "en_oficina" })
+        .where(eq(schema.orders.id, orderId));
+      await tx.insert(schema.orderEvents).values({
+        orderId,
+        source: "dropi",
+        stage: "en_oficina",
+        createdAt: new Date(Date.now() - 2 * DAY),
+      });
+    });
+    call = await h.call(o.cookie, "POST", `/api/orders/${orderId}/call`, {});
+    expect(call.statusCode, call.body).toBe(200);
+    expect(call.json()).toMatchObject({ to: "+593991112233", conversationId: "conv_1" });
+    const sent = calls.find((c) => c.url.endsWith("outbound-call"))?.body as {
+      agent_id: string;
+      to_number: string;
+      conversation_initiation_client_data: { dynamic_variables: Record<string, string> };
+    };
+    expect(sent).toMatchObject({ agent_id: "agent_bueno", to_number: "+593991112233" });
+    expect(sent.conversation_initiation_client_data.dynamic_variables).toMatchObject({
+      nombre: "Luis",
+      producto: "Mega Red x2",
+      cobro: "38.00 dólares",
+      dias_restantes: "5",
+      selichat_pedido: orderId,
+    });
+    // Doble clic: no vuelve a llamar enseguida.
+    const again = await h.call(o.cookie, "POST", `/api/orders/${orderId}/call`, {});
+    expect(again.json().error).toBe("llamada_reciente");
+
+    // Webhook de fin de llamada: firma obligatoria.
+    const event = {
+      type: "post_call_transcription",
+      event_timestamp: Math.floor(Date.now() / 1000),
+      data: {
+        conversation_id: "conv_1",
+        status: "done",
+        transcript: [
+          { role: "agent", message: "Hola, ¿hablo con Luis?" },
+          { role: "user", message: "Sí, paso el viernes." },
+        ],
+        metadata: { call_duration_secs: 41 },
+        analysis: {
+          transcript_summary: "Luis retira el viernes.",
+          data_collection_results: {
+            resultado: { value: "retira" },
+            fecha_retiro: { value: "2026-12-19" },
+            nota: { value: "Pasa el viernes en la tarde" },
+          },
+        },
+        conversation_initiation_client_data: { dynamic_variables: { selichat_pedido: orderId } },
+      },
+    };
+    const raw = JSON.stringify(event);
+    const hook = (sig: string) =>
+      app.inject({
+        method: "POST",
+        url: `/api/webhooks/elevenlabs/${o.org.id}`,
+        headers: { "content-type": "application/json", "elevenlabs-signature": sig },
+        payload: raw,
+      });
+    expect((await hook(signCallWebhook(raw, "otra_clave"))).statusCode).toBe(401);
+    const ok = await hook(signCallWebhook(raw, "wsec_prueba"));
+    expect(ok.statusCode, ok.body).toBe(200);
+    // Repetido (reintento de ElevenLabs): no se duplica.
+    expect((await hook(signCallWebhook(raw, "wsec_prueba"))).statusCode).toBe(200);
+
+    const v = (await h.call(o.cookie, "GET", "/api/orders/agency")).json().orders as AgencyOrder[];
+    expect(v[0]).toMatchObject({
+      status: "confirmo",
+      promisedFor: "2026-12-19",
+      note: "Pasa el viernes en la tarde",
+      attempts: 1,
+      lastAttempt: { channel: "llamada", result: "retira", byName: "IA (llamada)" },
+    });
+    const items = (await h.call(o.cookie, "GET", `/api/orders/${orderId}/followups`)).json()
+      .items as { channel: string; message: string; source: string }[];
+    expect(items.filter((i) => i.channel === "llamada")).toHaveLength(2);
+    expect(items[0]).toMatchObject({ source: "ia" });
+    expect(items[0]?.message).toContain("IA (llamada) · Llamada: contestó: retira");
+
+    // Otra tienda no puede llamar a este pedido.
+    const other = await h.owner("llamadas-ajena");
+    const foreign = await h.call(other.cookie, "POST", `/api/orders/${orderId}/call`, {});
+    expect(foreign.json().error).toBe("sin_configurar");
+  });
+
+  it("firma del webhook: formato de ElevenLabs y vencida", () => {
+    const raw = Buffer.from('{"a":1}');
+    const t = Math.floor(Date.now() / 1000);
+    expect(verifyCallSignature(raw, signCallWebhook('{"a":1}', "s", t), "s")).toBe(true);
+    expect(verifyCallSignature(raw, signCallWebhook('{"a":2}', "s", t), "s")).toBe(false);
+    expect(verifyCallSignature(raw, signCallWebhook('{"a":1}', "s", t - 3600), "s")).toBe(false);
+    expect(verifyCallSignature(raw, undefined, "s")).toBe(false);
   });
 });

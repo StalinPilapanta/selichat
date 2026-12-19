@@ -350,6 +350,8 @@ export async function recordFollowup(
   input: FollowupInput,
   by: { id: string; name: string },
   now = new Date(),
+  /** Quién lo anota (la IA en las llamadas) y datos extra para el historial. */
+  opts: { source?: "humano" | "ia"; extra?: Record<string, unknown> } = {},
 ): Promise<{ orderId: string; alert: PickupReport["alert"] } | null> {
   const [o] = await tx.select().from(orders).where(eq(orders.id, orderId));
   if (!o) return null;
@@ -366,10 +368,11 @@ export async function recordFollowup(
   ].join("");
   await tx.insert(orderEvents).values({
     orderId: o.id,
-    source: "humano",
+    source: opts.source ?? "humano",
     stage: o.stage,
     message,
     payload: {
+      ...opts.extra,
       seguimiento: { ...input, promisedFor },
       by: by.id,
       byName: by.name,
@@ -381,7 +384,7 @@ export async function recordFollowup(
     const r = await markPickedUp(
       tx,
       { orderId: o.id },
-      { source: "humano", by: by.id, note: input.note },
+      { source: opts.source ?? "humano", by: by.id, note: input.note },
       now,
     );
     alert = r?.alert ?? null;
@@ -439,7 +442,7 @@ export async function listFollowups(tx: Tx, orderId: string, limit = 50) {
     .where(
       and(
         eq(orderEvents.orderId, orderId),
-        sql`("order_events"."payload" ? 'seguimiento' or "order_events"."payload" ? 'gestion' or ("order_events"."payload"->>'aviso' in ('retiro', 'recordatorio') and coalesce("order_events"."payload"->>'enviado', 'true') <> 'false') or ("order_events"."source" = 'dropi' and "order_events"."stage" = 'en_oficina'))`,
+        sql`("order_events"."payload" ? 'seguimiento' or "order_events"."payload" ? 'llamada' or "order_events"."payload" ? 'gestion' or ("order_events"."payload"->>'aviso' in ('retiro', 'recordatorio') and coalesce("order_events"."payload"->>'enviado', 'true') <> 'false') or ("order_events"."source" = 'dropi' and "order_events"."stage" = 'en_oficina'))`,
       ),
     )
     .orderBy(desc(orderEvents.createdAt))
@@ -452,8 +455,8 @@ export async function listFollowups(tx: Tx, orderId: string, limit = 50) {
     return {
       at: r.at.toISOString(),
       source: r.source,
-      kind: seg || p.gestion ? "gestion" : p.aviso ? "aviso" : "estado",
-      channel: seg?.channel ?? null,
+      kind: seg || p.gestion || p.llamada ? "gestion" : p.aviso ? "aviso" : "estado",
+      channel: seg?.channel ?? (p.llamada ? "llamada" : null),
       result: seg?.result ?? null,
       byName: typeof p.byName === "string" ? p.byName : null,
       message: r.message,

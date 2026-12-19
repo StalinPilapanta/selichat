@@ -6,6 +6,7 @@ import type { Database } from "@chatea/db";
 import multipart from "@fastify/multipart";
 import type { FastifyInstance } from "fastify";
 import type { Auth } from "../auth.js";
+import { toVoiceNote, VoiceError } from "../media/voice.js";
 import { requireTenant } from "../plugins/tenant.js";
 
 /** Tipos que acepta WhatsApp Cloud API; la extensión sale del tipo, nunca del nombre del archivo. */
@@ -24,41 +25,76 @@ const ALLOWED: Record<
   "audio/mp4": { ext: "m4a", kind: "audio", maxMb: 16 },
   "application/pdf": { ext: "pdf", kind: "document", maxMb: 16 },
 };
+/**
+ * Grabaciones del navegador: no se guardan tal cual (WhatsApp no las acepta), solo se reciben
+ * para convertirlas a nota de voz (Ogg/OPUS).
+ */
+const RECORDINGS = new Set(["audio/webm", "video/webm", "audio/x-m4a", "audio/wav"]);
 const CONTENT_TYPE = Object.fromEntries(Object.entries(ALLOWED).map(([type, v]) => [v.ext, type]));
 const MAX_BYTES = 16 * 1024 * 1024;
+
+/** Guarda un archivo de la tienda y devuelve su URL pública. */
+export async function saveUpload(
+  root: string,
+  publicBaseUrl: string,
+  tenantId: string,
+  buf: Buffer,
+  ext: string,
+) {
+  const name = `${randomUUID()}.${ext}`;
+  const dir = join(root, tenantId);
+  await mkdir(dir, { recursive: true });
+  await writeFile(join(dir, name), buf);
+  return `${publicBaseUrl}/api/files/${tenantId}/${name}`;
+}
 
 export async function uploadRoutes(
   app: FastifyInstance,
   opts: { auth: Auth; db: Database; uploadDir: string; publicBaseUrl: string },
 ) {
   const root = resolve(opts.uploadDir);
-  const editors = requireTenant(opts.auth, opts.db, ["owner", "admin"]);
+  // Cualquier miembro (también los asesores) adjunta archivos desde la bandeja.
+  const members = requireTenant(opts.auth, opts.db);
   await app.register(multipart, { limits: { fileSize: MAX_BYTES, files: 1, fields: 0 } });
 
-  app.post("/api/uploads", { preHandler: editors }, async (req, reply) => {
-    const file = await req.file();
-    if (!file) return reply.code(400).send({ error: "archivo_requerido" });
-    const type = ALLOWED[file.mimetype];
-    if (!type) {
-      file.file.resume();
-      return reply.code(415).send({ error: "tipo_no_permitido" });
-    }
-    const buf = await file.toBuffer().catch(() => null);
-    if (!buf || file.file.truncated)
-      return reply.code(413).send({ error: "archivo_muy_grande", maxMb: type.maxMb });
-    if (buf.length > type.maxMb * 1024 * 1024)
-      return reply.code(413).send({ error: "archivo_muy_grande", maxMb: type.maxMb });
+  /** `?voz=1`: el audio se convierte a nota de voz de WhatsApp (Ogg/OPUS mono). */
+  app.post<{ Querystring: { voz?: string } }>(
+    "/api/uploads",
+    { preHandler: members },
+    async (req, reply) => {
+      const file = await req.file();
+      if (!file) return reply.code(400).send({ error: "archivo_requerido" });
+      // «audio/webm;codecs=opus» → «audio/webm»
+      const mime = file.mimetype.split(";")[0]?.trim().toLowerCase() ?? "";
+      const recording = RECORDINGS.has(mime);
+      const voice = recording || (req.query.voz === "1" && ALLOWED[mime]?.kind === "audio");
+      const type = voice ? ALLOWED["audio/ogg"] : ALLOWED[mime];
+      if (!type) {
+        file.file.resume();
+        return reply.code(415).send({ error: "tipo_no_permitido" });
+      }
+      const buf = await file.toBuffer().catch(() => null);
+      if (!buf || file.file.truncated)
+        return reply.code(413).send({ error: "archivo_muy_grande", maxMb: type.maxMb });
+      if (buf.length > type.maxMb * 1024 * 1024)
+        return reply.code(413).send({ error: "archivo_muy_grande", maxMb: type.maxMb });
 
-    const name = `${randomUUID()}.${type.ext}`;
-    const dir = join(root, req.ctx.tenantId);
-    await mkdir(dir, { recursive: true });
-    await writeFile(join(dir, name), buf);
-    return reply.code(201).send({
-      url: `${opts.publicBaseUrl}/api/files/${req.ctx.tenantId}/${name}`,
-      kind: type.kind,
-      bytes: buf.length,
-    });
-  });
+      let out = buf;
+      if (voice) {
+        try {
+          out = await toVoiceNote(buf);
+        } catch (e) {
+          if (!(e instanceof VoiceError)) throw e;
+          req.log.warn({ err: e.message }, "no se pudo convertir la nota de voz");
+          return reply
+            .code(e.code === "sin_ffmpeg" ? 503 : 422)
+            .send({ error: e.code, message: e.message.split(". ")[0] });
+        }
+      }
+      const url = await saveUpload(root, opts.publicBaseUrl, req.ctx.tenantId, out, type.ext);
+      return reply.code(201).send({ url, kind: type.kind, bytes: out.length, voice });
+    },
+  );
 
   /**
    * Público a propósito: WhatsApp descarga la media por URL sin cookies.

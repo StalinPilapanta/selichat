@@ -573,9 +573,11 @@ export type SendInput =
 export function toPayload(i: SendInput): OutgoingPayload {
   if (i.kind === "text") return { type: "text", text: { body: i.body, preview_url: true } };
   if (i.kind === "media") {
-    const media: Record<string, string> = { link: i.url };
+    const media: Record<string, string | boolean> = { link: i.url };
     if (i.caption && i.mediaType !== "audio") media.caption = i.caption;
     if (i.filename && i.mediaType === "document") media.filename = i.filename;
+    // Ogg/OPUS (grabado o generado aquí) llega como nota de voz: micrófono y transcripción.
+    if (i.mediaType === "audio" && /\.ogg$/i.test(new URL(i.url).pathname)) media.voice = true;
     return { type: i.mediaType, [i.mediaType]: media };
   }
   return {

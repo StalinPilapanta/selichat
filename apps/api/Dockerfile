@@ -10,6 +10,7 @@ RUN pnpm --filter @chatea/api deploy --prod /out
 FROM node:22-alpine
 ENV NODE_ENV=production
 WORKDIR /app
+RUN apk add --no-cache ffmpeg
 COPY --from=build /out .
 RUN mkdir -p /app/data/uploads && chown -R node:node /app/data
 ENV UPLOAD_DIR=/app/data/uploads

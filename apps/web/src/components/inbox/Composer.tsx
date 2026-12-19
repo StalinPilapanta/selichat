@@ -4,19 +4,26 @@
  * respuestas rápidas con «/», adjuntar con el clip, arrastrando o pegando una imagen (se ve
  * antes de enviar y el texto va como descripción), y si pasaron las 24 h, el envío de una
  * plantilla aprobada. También responde citando un mensaje y edita uno ya enviado (por QR).
+ *
+ * Notas de voz: 🎤 graba con el micrófono y «Enviar como audio» lee el texto con la voz de la
+ * tienda (ElevenLabs). Las dos llegan al cliente como nota de voz (el servidor las convierte a
+ * Ogg/OPUS) y se escuchan antes de enviarlas.
  */
 import { windowRemainingMs } from "@chatea/shared";
 import {
+  AudioLines,
   Check,
   Clock,
   FileText,
   LayoutTemplate,
   Lock,
+  Mic,
   Paperclip,
   Pencil,
   Plus,
   Reply,
   SendHorizontal,
+  Square,
   Trash2,
   X,
   Zap,
@@ -39,12 +46,43 @@ function sizeLabel(bytes: number) {
     : `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 }
 
-/** Archivo elegido que aún no se envía (se ve antes de mandarlo). */
-interface Pending {
-  file: File;
-  /** URL local para la vista previa (imagen o video). */
-  url: string | null;
-}
+/** Lo que se va a enviar (se ve o se escucha antes de mandarlo). */
+type Pending =
+  | {
+      kind: "file";
+      file: File;
+      /** URL local para la vista previa (imagen, video o audio). */
+      url: string | null;
+      /** Grabado con el micrófono: el servidor lo convierte a nota de voz. */
+      voice: boolean;
+    }
+  | {
+      /** Texto leído por la voz de la tienda; ya está subido. */
+      kind: "tts";
+      url: string;
+      text: string;
+      voiceName: string;
+    };
+
+/** Una nota de voz más larga no se ve con el botón de reproducir en WhatsApp. */
+const MAX_RECORDING_MS = 5 * 60_000;
+/** Formatos que graba cada navegador; el servidor los convierte todos a Ogg/OPUS. */
+const RECORDING_TYPES = [
+  "audio/ogg;codecs=opus",
+  "audio/webm;codecs=opus",
+  "audio/mp4",
+  "audio/webm",
+];
+const RECORDING_EXT: Record<string, string> = {
+  "audio/ogg": "ogg",
+  "audio/webm": "webm",
+  "audio/mp4": "m4a",
+};
+
+const clock = (ms: number) => {
+  const sec = Math.floor(ms / 1000);
+  return `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, "0")}`;
+};
 
 function remaining(lastInboundAt: string | null) {
   const ms = windowRemainingMs(lastInboundAt);
@@ -201,6 +239,12 @@ export function Composer({
   const [quickOpen, setQuickOpen] = useState(false);
   const [sel, setSel] = useState(0);
   const [pending, setPending] = useState<Pending | null>(null);
+  /** La tienda eligió voz en ElevenLabs («Enviar como audio»). */
+  const [voiceOk, setVoiceOk] = useState(false);
+  /** Grabación en curso (desde cuándo, y el reloj que se ve). */
+  const [rec, setRec] = useState<{ since: number; now: number } | null>(null);
+  const recorder = useRef<MediaRecorder | null>(null);
+  const discardRec = useRef(false);
   const fileRef = useRef<HTMLInputElement>(null);
   const area = useRef<HTMLTextAreaElement>(null);
   const open = conv.windowOpen;
@@ -215,11 +259,38 @@ export function Composer({
   }, [conv.id]);
   // La URL local de la vista previa se libera al quitarla o cambiarla.
   useEffect(() => {
-    const url = pending?.url;
+    const url = pending?.kind === "file" ? pending.url : null;
     return () => {
       if (url) URL.revokeObjectURL(url);
     };
   }, [pending]);
+
+  useEffect(() => {
+    api<{ voice?: boolean }>("/api/calls/status")
+      .then((r) => setVoiceOk(Boolean(r.voice)))
+      .catch(() => setVoiceOk(false));
+  }, []);
+
+  // Al cambiar de conversación (o salir) se descarta la grabación en curso.
+  useEffect(() => {
+    void conv.id;
+    return () => {
+      discardRec.current = true;
+      if (recorder.current?.state === "recording") recorder.current.stop();
+    };
+  }, [conv.id]);
+  // Reloj de la grabación y corte a los 5 minutos.
+  const recording = rec !== null;
+  useEffect(() => {
+    if (!recording) return;
+    const t = setInterval(() => {
+      setRec((r) => (r ? { ...r, now: Date.now() } : r));
+    }, 250);
+    return () => clearInterval(t);
+  }, [recording]);
+  useEffect(() => {
+    if (rec && rec.now - rec.since >= MAX_RECORDING_MS) stopRecording(false);
+  });
   /** Borrador que había antes de editar (vuelve al terminar o cancelar). */
   const draftBeforeEdit = useRef<string | null>(null);
   useEffect(() => {
@@ -344,6 +415,84 @@ export function Composer({
     }
   }
 
+  async function startRecording() {
+    setError("");
+    if (!open) {
+      setError("Con la ventana de 24 h cerrada solo se pueden enviar plantillas.");
+      return;
+    }
+    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
+      setError("Este navegador no permite grabar audio. Prueba con Chrome, Edge o Safari.");
+      return;
+    }
+    let stream: MediaStream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    } catch {
+      setError(
+        "No se pudo usar el micrófono. Dale permiso al navegador (ícono 🔒 junto a la dirección) y vuelve a intentar.",
+      );
+      return;
+    }
+    const mimeType = RECORDING_TYPES.find((t) => MediaRecorder.isTypeSupported(t));
+    const mr = new MediaRecorder(stream, mimeType ? { mimeType } : undefined);
+    const chunks: Blob[] = [];
+    discardRec.current = false;
+    mr.ondataavailable = (e) => {
+      if (e.data.size) chunks.push(e.data);
+    };
+    mr.onstop = () => {
+      for (const t of stream.getTracks()) t.stop();
+      recorder.current = null;
+      setRec(null);
+      if (discardRec.current) return;
+      const type = mr.mimeType || mimeType || "audio/webm";
+      const blob = new Blob(chunks, { type });
+      if (blob.size < 2000) {
+        setError("La grabación quedó muy corta. Mantén pulsado un poco más.");
+        return;
+      }
+      const ext = RECORDING_EXT[type.split(";")[0] ?? ""] ?? "webm";
+      const file = new File([blob], `nota-de-voz.${ext}`, { type });
+      setPending({ kind: "file", file, url: URL.createObjectURL(blob), voice: true });
+      setTimeout(() => area.current?.focus(), 0);
+    };
+    recorder.current = mr;
+    mr.start(250);
+    setPending(null);
+    setRec({ since: Date.now(), now: Date.now() });
+  }
+
+  /** Termina la grabación: queda para escucharla y enviarla (o se descarta). */
+  function stopRecording(discard: boolean) {
+    discardRec.current = discard;
+    if (recorder.current?.state === "recording") recorder.current.stop();
+    else setRec(null);
+  }
+
+  /** «Enviar como audio»: la voz de la tienda lee el texto; se escucha antes de enviarlo. */
+  async function generateAudio() {
+    const body = text.trim();
+    if (!body || busy) return;
+    if (!open) {
+      setError("Con la ventana de 24 h cerrada solo se pueden enviar plantillas.");
+      return;
+    }
+    setBusy(true);
+    setError("");
+    try {
+      const r = await api<{ url: string; voiceName: string }>("/api/voice/tts", {
+        method: "POST",
+        body: { text: body },
+      });
+      setPending({ kind: "tts", url: r.url, text: body, voiceName: r.voiceName });
+    } catch (e) {
+      setError(errorMessage(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   /** Adjunta el archivo y lo muestra; se envía con el botón (o Enter). */
   function pick(file: File) {
     setError("");
@@ -361,8 +510,13 @@ export function Composer({
       );
       return;
     }
-    const visual = file.type.startsWith("image/") || file.type.startsWith("video/");
-    setPending({ file, url: visual ? URL.createObjectURL(file) : null });
+    const preview = /^(image|video|audio)\//.test(file.type);
+    setPending({
+      kind: "file",
+      file,
+      url: preview ? URL.createObjectURL(file) : null,
+      voice: false,
+    });
     setTimeout(() => area.current?.focus(), 0);
   }
 
@@ -370,7 +524,11 @@ export function Composer({
     const body = text.trim();
     if (busy) return;
     if (pending && mode === "reply") {
-      if (await sendFile(pending.file)) setPending(null);
+      if (pending.kind === "tts" && body !== pending.text) {
+        setError("Cambiaste el texto: genera el audio de nuevo o quítalo.");
+        return;
+      }
+      if (await sendPending(pending)) setPending(null);
       return;
     }
     if (!body) return;
@@ -409,7 +567,7 @@ export function Composer({
     }
   }
 
-  async function sendFile(file: File) {
+  async function sendPending(p: Pending) {
     if (!open) {
       setError("Con la ventana de 24 h cerrada solo se pueden enviar plantillas.");
       return false;
@@ -417,15 +575,19 @@ export function Composer({
     setBusy(true);
     setError("");
     try {
-      const up = await uploadFile(file);
-      const caption = text.trim();
+      const up =
+        p.kind === "tts"
+          ? { url: p.url, kind: "audio" }
+          : await uploadFile(p.file, { voice: p.voice });
+      // El audio generado ya dice el texto: no se manda aparte.
+      const caption = p.kind === "tts" ? "" : text.trim();
       // Los audios no llevan descripción en WhatsApp: el texto se manda aparte.
       const ok = await send({
         kind: "media",
         mediaType: up.kind,
         url: up.url,
         caption: up.kind === "audio" ? undefined : caption || undefined,
-        filename: up.kind === "document" ? file.name : undefined,
+        filename: up.kind === "document" && p.kind === "file" ? p.file.name : undefined,
         ...(replyTo ? { replyTo: replyTo.id } : {}),
       });
       if (ok) onCancelReply?.();
@@ -668,7 +830,48 @@ export function Composer({
           </button>
         </div>
       )}
-      {pending && !note && (
+      {pending?.kind === "tts" && !note && (
+        <div className="mb-2 flex items-start gap-3 rounded-2xl border border-zinc-200 bg-zinc-50 p-2 dark:border-zinc-800 dark:bg-zinc-950">
+          <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-brand-50 text-brand-700 dark:bg-brand-950 dark:text-brand-300">
+            <AudioLines />
+          </span>
+          <div className="min-w-0 flex-1 space-y-1 text-sm">
+            <div className="font-medium">
+              Nota de voz{pending.voiceName ? ` con la voz «${pending.voiceName}»` : ""}
+            </div>
+            {/* biome-ignore lint/a11y/useMediaCaption: nota de voz generada del texto de abajo */}
+            <audio src={pending.url} controls className="h-10 w-full max-w-sm" />
+            {text.trim() === pending.text ? (
+              <p className="text-xs text-zinc-500">
+                Lee el texto de abajo. Escúchala y pulsa enviar; el texto no se manda aparte.
+              </p>
+            ) : (
+              <p className="text-xs text-amber-700 dark:text-amber-400">
+                Cambiaste el texto.{" "}
+                <button
+                  type="button"
+                  className="font-semibold underline"
+                  disabled={busy}
+                  onClick={generateAudio}
+                >
+                  Generar de nuevo
+                </button>
+              </p>
+            )}
+          </div>
+          <button
+            type="button"
+            className="btn-quiet btn-icon btn-sm"
+            aria-label="Quitar audio"
+            title="Quitar (Esc)"
+            disabled={busy}
+            onClick={() => setPending(null)}
+          >
+            <X />
+          </button>
+        </div>
+      )}
+      {pending?.kind === "file" && !note && (
         <div className="mb-2 flex items-start gap-3 rounded-2xl border border-zinc-200 bg-zinc-50 p-2 dark:border-zinc-800 dark:bg-zinc-950">
           {pending.url && pending.file.type.startsWith("image/") ? (
             // biome-ignore lint/performance/noImgElement: vista previa local (blob:), no pasa por next/image
@@ -677,16 +880,27 @@ export function Composer({
               alt="Vista previa de la imagen a enviar"
               className="max-h-48 max-w-[60%] rounded-xl object-contain"
             />
-          ) : pending.url ? (
+          ) : pending.url && pending.file.type.startsWith("video/") ? (
             <video src={pending.url} className="max-h-48 max-w-[60%] rounded-xl" controls muted />
+          ) : pending.file.type.startsWith("audio/") ? (
+            <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-white text-zinc-500 dark:bg-zinc-900">
+              <Mic />
+            </span>
           ) : (
             <span className="grid size-14 shrink-0 place-items-center rounded-xl bg-white text-zinc-500 dark:bg-zinc-900">
               <FileText />
             </span>
           )}
           <div className="min-w-0 flex-1 text-sm">
-            <div className="truncate font-medium">{pending.file.name || "Imagen pegada"}</div>
-            <div className="text-xs text-zinc-500">{sizeLabel(pending.file.size)}</div>
+            <div className="truncate font-medium">
+              {pending.voice ? "Nota de voz" : pending.file.name || "Imagen pegada"}
+            </div>
+            {pending.url && pending.file.type.startsWith("audio/") ? (
+              // biome-ignore lint/a11y/useMediaCaption: grabación del asesor antes de enviarla
+              <audio src={pending.url} controls className="my-1 h-10 w-full max-w-sm" />
+            ) : (
+              <div className="text-xs text-zinc-500">{sizeLabel(pending.file.size)}</div>
+            )}
             <p className="mt-1 text-xs text-zinc-500">
               {pending.file.type.startsWith("audio/")
                 ? "Lo que escribas se envía como un mensaje aparte."
@@ -706,7 +920,37 @@ export function Composer({
           </button>
         </div>
       )}
-      <div className="flex items-end gap-2">
+      {rec && (
+        <div className="flex items-center gap-3 rounded-2xl border border-red-200 bg-red-50 px-3 py-2 dark:border-red-900 dark:bg-red-950/40">
+          <span className="relative flex size-3">
+            <span className="absolute inline-flex size-full animate-ping rounded-full bg-red-400 opacity-75" />
+            <span className="relative inline-flex size-3 rounded-full bg-red-500" />
+          </span>
+          <span className="text-sm font-medium text-red-800 tabular-nums dark:text-red-200">
+            Grabando {clock(rec.now - rec.since)}
+          </span>
+          <span className="text-xs text-zinc-500">máx. {clock(MAX_RECORDING_MS)}</span>
+          <button
+            type="button"
+            className="btn-quiet btn-icon ml-auto"
+            aria-label="Descartar grabación"
+            title="Descartar (Esc)"
+            onClick={() => stopRecording(true)}
+          >
+            <Trash2 />
+          </button>
+          <button
+            type="button"
+            className="btn btn-sm"
+            aria-label="Terminar grabación"
+            onClick={() => stopRecording(false)}
+          >
+            <Square className="fill-current" />
+            Listo
+          </button>
+        </div>
+      )}
+      <div className={`flex items-end gap-2 ${rec ? "hidden" : ""}`}>
         {!note && (
           <>
             <button
@@ -719,6 +963,18 @@ export function Composer({
             >
               <Paperclip />
             </button>
+            {!editing && (
+              <button
+                type="button"
+                className="btn-quiet btn-icon"
+                aria-label="Grabar nota de voz"
+                title="Grabar nota de voz"
+                disabled={busy || Boolean(pending)}
+                onClick={startRecording}
+              >
+                <Mic />
+              </button>
+            )}
             <button
               type="button"
               className="btn-quiet btn-icon"
@@ -752,9 +1008,11 @@ export function Composer({
           placeholder={
             note
               ? "Nota para tu equipo (el cliente no la ve)…"
-              : pending
-                ? "Añade una descripción (opcional)…"
-                : "Escribe un mensaje… «/» para respuestas rápidas"
+              : pending?.kind === "file" && pending.file.type.startsWith("audio/")
+                ? "Mensaje aparte (opcional)…"
+                : pending?.kind === "file"
+                  ? "Añade una descripción (opcional)…"
+                  : "Escribe un mensaje… «/» para respuestas rápidas"
           }
           aria-label={note ? "Nota interna" : "Mensaje"}
           value={text}
@@ -785,6 +1043,11 @@ export function Composer({
                 return;
               }
             }
+            if (e.key === "Escape" && rec) {
+              e.preventDefault();
+              stopRecording(true);
+              return;
+            }
             if (e.key === "Escape" && pending) {
               e.preventDefault();
               setPending(null);
@@ -802,6 +1065,18 @@ export function Composer({
             }
           }}
         />
+        {voiceOk && !note && !editing && !pending && text.trim() && (
+          <button
+            type="button"
+            className="btn-secondary btn-icon"
+            aria-label="Enviar como audio"
+            title="Enviar como audio: la voz de tu tienda lee el mensaje (lo escuchas antes)"
+            disabled={busy || text.trim().length > 1000}
+            onClick={generateAudio}
+          >
+            <AudioLines />
+          </button>
+        )}
         <button
           type="button"
           className={note ? "btn bg-amber-500 hover:bg-amber-600" : "btn btn-icon"}
