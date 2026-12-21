@@ -370,18 +370,24 @@ async function placeCall(
     detail?: unknown;
   };
   if (!res.ok || body.success === false) {
-    const detailMsg = Array.isArray(body.detail)
-      ? (body.detail as { msg?: string }[])
-          .map((d) => d?.msg)
+    // ElevenLabs responde el motivo como texto, lista de validación ({msg}) u objeto
+    // ({status, message}); si no viene en ninguna forma conocida, se muestra crudo.
+    const d = body.detail;
+    const detailMsg = Array.isArray(d)
+      ? (d as { msg?: string }[])
+          .map((x) => x?.msg)
           .filter(Boolean)
           .join("; ")
-      : typeof body.detail === "string"
-        ? body.detail
-        : "";
+      : typeof d === "string"
+        ? d
+        : d && typeof d === "object"
+          ? String((d as { message?: unknown }).message ?? JSON.stringify(d))
+          : "";
+    const raw = JSON.stringify(body);
     const why =
-      typeof body.message === "string" && body.message
-        ? body.message
-        : detailMsg || `ElevenLabs respondió ${res.status}`;
+      (typeof body.message === "string" && body.message) ||
+      detailMsg ||
+      `ElevenLabs respondió ${res.status}${raw && raw !== "{}" ? ` ${raw.slice(0, 300)}` : ""}`;
     throw new CallError("no_llamo", `No se pudo iniciar la llamada: ${why}`, 502);
   }
   return body;
