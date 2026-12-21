@@ -40,6 +40,21 @@ const configBody = z.object({
   webhookSecret: z.string().trim().max(300).optional(),
   /** Voz para «Enviar como audio». Vacío = sin notas de voz. */
   voiceId: z.string().trim().max(100).default(""),
+  /** Por dónde llama el agente. */
+  channel: z.enum(["telefono", "whatsapp"]).default("telefono"),
+  /** WhatsApp: número importado en ElevenLabs y plantilla aprobada de permiso de llamada. */
+  waPhoneNumberId: z.string().trim().max(100).default(""),
+  waTemplate: z
+    .string()
+    .trim()
+    .max(512)
+    .regex(/^[a-z0-9_]*$/, "Solo minúsculas, números y _ (como en WhatsApp Manager).")
+    .default(""),
+  waTemplateLang: z
+    .string()
+    .trim()
+    .regex(/^[a-z]{2}(_[A-Z]{2})?$/)
+    .default("es"),
 });
 
 const voicesBody = z.object({
@@ -160,6 +175,10 @@ export async function callsRoutes(
       webhookSecret: body.data.webhookSecret || prev?.webhookSecret || "",
       voiceId: body.data.voiceId,
       voiceName: "",
+      channel: body.data.channel,
+      waPhoneNumberId: body.data.waPhoneNumberId,
+      waTemplate: body.data.waTemplate,
+      waTemplateLang: body.data.waTemplateLang,
     };
     if (!next.apiKey)
       return reply

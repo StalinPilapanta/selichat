@@ -256,11 +256,15 @@ function Row({
     setError("");
     setNote("");
     try {
-      const r = await api<{ to: string }>(`/api/orders/${o.id}/call`, {
+      const r = await api<{ to: string; channel?: string }>(`/api/orders/${o.id}/call`, {
         method: "POST",
         body: {},
       });
-      setNote(`Llamando al ${r.to}… el resultado aparece en el historial al colgar.`);
+      setNote(
+        r.channel === "whatsapp"
+          ? `Llamando por WhatsApp al ${r.to}… si aún no dio permiso, primero le llega la solicitud; el resultado aparece en el historial al colgar.`
+          : `Llamando al ${r.to}… el resultado aparece en el historial al colgar.`,
+      );
       setVersion((v) => v + 1);
       setHistory(true);
     } catch (e) {

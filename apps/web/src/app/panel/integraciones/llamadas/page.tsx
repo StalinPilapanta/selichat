@@ -24,7 +24,13 @@ type Info = {
   voiceReady: boolean;
   voiceId: string;
   voiceName: string;
+  channel: Channel;
+  waPhoneNumberId: string;
+  waTemplate: string;
+  waTemplateLang: string;
 };
+
+type Channel = "telefono" | "whatsapp";
 
 type Voice = { id: string; name: string; category: string; accent: string };
 
@@ -68,6 +74,10 @@ export default function CallsIntegrationPage() {
   const [apiKey, setApiKey] = useState("");
   const [agentId, setAgentId] = useState("");
   const [phoneNumberId, setPhoneNumberId] = useState("");
+  const [channel, setChannel] = useState<Channel>("telefono");
+  const [waPhoneNumberId, setWaPhoneNumberId] = useState("");
+  const [waTemplate, setWaTemplate] = useState("");
+  const [waTemplateLang, setWaTemplateLang] = useState("es");
   const [webhookSecret, setWebhookSecret] = useState("");
   const [voiceId, setVoiceId] = useState("");
   const [voices, setVoices] = useState<Voice[] | null>(null);
@@ -83,6 +93,10 @@ export default function CallsIntegrationPage() {
       setInfo(i);
       setAgentId(i.agentId);
       setPhoneNumberId(i.phoneNumberId);
+      setChannel(i.channel ?? "telefono");
+      setWaPhoneNumberId(i.waPhoneNumberId ?? "");
+      setWaTemplate(i.waTemplate ?? "");
+      setWaTemplateLang(i.waTemplateLang || "es");
       setVoiceId(i.voiceId);
     } catch (e) {
       setError(errorMessage(e));
@@ -122,6 +136,10 @@ export default function CallsIntegrationPage() {
           phoneNumberId,
           webhookSecret: webhookSecret || undefined,
           voiceId,
+          channel,
+          waPhoneNumberId,
+          waTemplate,
+          waTemplateLang: waTemplateLang || "es",
         },
       });
       setInfo(i);
@@ -186,7 +204,9 @@ export default function CallsIntegrationPage() {
             <>
               <XCircle className="size-4 text-amber-600" />
               {info.connected
-                ? "Falta el número para llamar (paso 2)."
+                ? info.channel === "whatsapp"
+                  ? "Falta el número de WhatsApp o la plantilla de permiso (paso 2)."
+                  : "Falta el número para llamar (paso 2)."
                 : "Las llamadas aún no están conectadas."}
             </>
           )}
@@ -235,18 +255,93 @@ export default function CallsIntegrationPage() {
           />
         </Step>
 
-        <Step n={2} done={Boolean(info?.phoneNumberId)} title="Número desde el que llama">
-          <p>
-            Importa tu número de Twilio en ElevenLabs (Agents → Phone numbers), asígnalo al agente y
-            pega aquí su ID (empieza con <code>phnum_</code>). Un número local de Ecuador suele
-            tener más respuesta que uno extranjero.
-          </p>
-          <input
-            className="input"
-            placeholder="ID del número (phnum_…)"
-            value={phoneNumberId}
-            onChange={(e) => setPhoneNumberId(e.target.value)}
-          />
+        <Step
+          n={2}
+          done={Boolean(
+            info?.channel === "whatsapp"
+              ? info.waPhoneNumberId && info.waTemplate
+              : info?.phoneNumberId,
+          )}
+          title="Por dónde llama el agente"
+        >
+          <div className="flex gap-2">
+            {(
+              [
+                ["whatsapp", "WhatsApp Business"],
+                ["telefono", "Línea telefónica (Twilio)"],
+              ] as const
+            ).map(([v, label]) => (
+              <button
+                key={v}
+                type="button"
+                aria-pressed={channel === v}
+                className={channel === v ? "btn btn-sm" : "btn-secondary btn-sm opacity-70"}
+                onClick={() => setChannel(v)}
+              >
+                {channel === v && <CheckCircle2 className="size-3.5" />}
+                {label}
+              </button>
+            ))}
+          </div>
+          {channel === "whatsapp" ? (
+            <>
+              <p>
+                El cliente ve el nombre de tu tienda y cuesta menos que un minuto de teléfono. Si
+                aún no te dio permiso, primero le llega la plantilla para aceptar las llamadas y el
+                agente llama en cuanto acepta.
+              </p>
+              <ol className="list-decimal space-y-1 pl-5">
+                <li>
+                  En ElevenLabs → Channels → WhatsApp → «Import account», conecta el número,
+                  asígnale este agente y <b>apaga «Enable messaging»</b> para que los mensajes sigan
+                  llegando a Selichat.
+                </li>
+                <li>
+                  En WhatsApp Manager crea una plantilla con el botón «Permiso de llamada» y espera
+                  a que Meta la apruebe.
+                </li>
+                <li>
+                  Pega aquí el ID del número (el que muestra ElevenLabs) y el nombre de la
+                  plantilla.
+                </li>
+              </ol>
+              <input
+                className="input"
+                placeholder="ID del número de WhatsApp (solo números)"
+                value={waPhoneNumberId}
+                onChange={(e) => setWaPhoneNumberId(e.target.value)}
+              />
+              <div className="flex gap-2">
+                <input
+                  className="input flex-1"
+                  placeholder="Nombre de la plantilla (ej. permiso_llamada)"
+                  value={waTemplate}
+                  onChange={(e) => setWaTemplate(e.target.value.trim().toLowerCase())}
+                />
+                <input
+                  className="input w-24"
+                  aria-label="Idioma de la plantilla"
+                  placeholder="es"
+                  value={waTemplateLang}
+                  onChange={(e) => setWaTemplateLang(e.target.value.trim())}
+                />
+              </div>
+            </>
+          ) : (
+            <>
+              <p>
+                Importa tu número de Twilio en ElevenLabs (Agents → Phone numbers), asígnalo al
+                agente y pega aquí su ID (empieza con <code>phnum_</code>). Un número local de
+                Ecuador suele tener más respuesta que uno extranjero.
+              </p>
+              <input
+                className="input"
+                placeholder="ID del número (phnum_…)"
+                value={phoneNumberId}
+                onChange={(e) => setPhoneNumberId(e.target.value)}
+              />
+            </>
+          )}
         </Step>
 
         <Step

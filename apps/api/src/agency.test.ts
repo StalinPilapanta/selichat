@@ -3,7 +3,7 @@ import { agencyDays, followupDue } from "@chatea/shared";
 import { eq } from "drizzle-orm";
 import type { FastifyInstance } from "fastify";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { signCallWebhook, verifyCallSignature } from "./calls/elevenlabs.js";
+import { callOutcome, signCallWebhook, verifyCallSignature } from "./calls/elevenlabs.js";
 import type { AgencyOrder } from "./orders/agency.js";
 import { agencySummary } from "./orders/agency.js";
 import { pickupStopsReminder } from "./orders/notify.js";
@@ -345,6 +345,8 @@ describe.skipIf(!hasDb)("llamadas con IA (ElevenLabs): retiro en agencia", () =>
         url.endsWith("agent_malo") ? { detail: "not found" } : { name: "Retiro" },
         { status: url.endsWith("agent_malo") ? 404 : 200 },
       );
+    if (url.endsWith("/v1/convai/whatsapp/outbound-call"))
+      return Response.json({ success: true, message: "ok", conversation_id: "conv_wa" });
     if (url.endsWith("/v1/convai/twilio/outbound-call"))
       return Response.json({
         success: true,
@@ -501,6 +503,97 @@ describe.skipIf(!hasDb)("llamadas con IA (ElevenLabs): retiro en agencia", () =>
     const other = await h.owner("llamadas-ajena");
     const foreign = await h.call(other.cookie, "POST", `/api/orders/${orderId}/call`, {});
     expect(foreign.json().error).toBe("sin_configurar");
+  });
+
+  it("por WhatsApp: pide la plantilla de permiso y llama al número del cliente", async () => {
+    const o = await h.owner("llamadas-wa");
+    const product = await h.call(o.cookie, "POST", "/api/products", {
+      name: "Mega Red",
+      price: "19",
+      currency: "USD",
+    });
+    const r = await h.call(o.cookie, "POST", "/api/orders", {
+      customer: {
+        nombre: "Ana",
+        apellido: "Ruiz",
+        telefono: "0987654321",
+        ciudad: "QUITO",
+        direccion: "Av. Amazonas 123",
+      },
+      items: [{ productId: product.json().id, quantity: 1 }],
+    });
+    const orderId = r.json().order.id as string;
+    await withTenant(db, o.org.id, async (tx) => {
+      await tx
+        .update(schema.orders)
+        .set({ stage: "en_oficina" })
+        .where(eq(schema.orders.id, orderId));
+      await tx.insert(schema.orderEvents).values({
+        orderId,
+        source: "dropi",
+        stage: "en_oficina",
+        createdAt: new Date(Date.now() - DAY),
+      });
+    });
+
+    // Sin plantilla no está listo.
+    let save = await h.call(o.cookie, "PUT", "/api/integrations/llamadas", {
+      apiKey: "sk_test",
+      agentId: "agent_bueno",
+      channel: "whatsapp",
+      waPhoneNumberId: "524029457612345",
+    });
+    expect(save.json()).toMatchObject({ ready: false, channel: "whatsapp" });
+    expect((await h.call(o.cookie, "POST", `/api/orders/${orderId}/call`, {})).json().error).toBe(
+      "sin_numero",
+    );
+    // Nombre de plantilla inválido.
+    save = await h.call(o.cookie, "PUT", "/api/integrations/llamadas", {
+      agentId: "agent_bueno",
+      channel: "whatsapp",
+      waPhoneNumberId: "524029457612345",
+      waTemplate: "Permiso Llamada",
+    });
+    expect(save.statusCode).toBe(400);
+    save = await h.call(o.cookie, "PUT", "/api/integrations/llamadas", {
+      agentId: "agent_bueno",
+      channel: "whatsapp",
+      waPhoneNumberId: "524029457612345",
+      waTemplate: "permiso_llamada",
+    });
+    expect(save.json()).toMatchObject({ ready: true, waTemplateLang: "es" });
+
+    const call = await h.call(o.cookie, "POST", `/api/orders/${orderId}/call`, {});
+    expect(call.statusCode, call.body).toBe(200);
+    expect(call.json()).toMatchObject({ channel: "whatsapp", conversationId: "conv_wa" });
+    const sent = calls.find((c) => c.url.endsWith("/whatsapp/outbound-call"))?.body;
+    expect(sent).toMatchObject({
+      agent_id: "agent_bueno",
+      whatsapp_phone_number_id: "524029457612345",
+      whatsapp_user_id: "593987654321",
+      whatsapp_call_permission_request_template_name: "permiso_llamada",
+      whatsapp_call_permission_request_template_language_code: "es",
+      conversation_initiation_client_data: {
+        dynamic_variables: { nombre: "Ana", selichat_pedido: orderId },
+      },
+    });
+  });
+
+  it("si rechaza el permiso por WhatsApp queda «no contesta» con nota", () => {
+    expect(
+      callOutcome({
+        type: "post_call_transcription",
+        data: {
+          status: "failed",
+          transcript: [],
+          metadata: { termination_reason: "User declined the call permission request." },
+        } as never,
+      }),
+    ).toEqual({
+      result: "no_contesta",
+      promisedFor: null,
+      note: "No aceptó la llamada por WhatsApp.",
+    });
   });
 
   it("firma del webhook: formato de ElevenLabs y vencida", () => {

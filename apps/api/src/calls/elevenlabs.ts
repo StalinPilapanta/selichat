@@ -40,7 +40,24 @@ export interface CallsConfig {
   voiceId: string;
   /** Nombre de la voz, para mostrarlo sin consultar a ElevenLabs. */
   voiceName: string;
+  /** Por dónde llama el agente: línea telefónica (Twilio/SIP) o WhatsApp Business. */
+  channel: CallChannel;
+  /** WhatsApp: ID del número de WhatsApp Business importado en ElevenLabs. */
+  waPhoneNumberId: string;
+  /** WhatsApp: plantilla aprobada de «permiso de llamada» y su idioma. */
+  waTemplate: string;
+  waTemplateLang: string;
 }
+
+export type CallChannel = "telefono" | "whatsapp";
+
+/** Hay todo lo necesario para llamar por el canal elegido. */
+const canCall = (c: CallsConfig | null) =>
+  Boolean(
+    c?.apiKey &&
+      c.agentId &&
+      (c.channel === "whatsapp" ? c.waPhoneNumberId && c.waTemplate : c.phoneNumberId),
+  );
 
 export interface CallsDeps {
   db: Database;
@@ -76,6 +93,10 @@ export async function loadCallsConfig(
       webhookSecret: c.webhookSecret ?? "",
       voiceId: c.voiceId ?? "",
       voiceName: c.voiceName ?? "",
+      channel: c.channel === "whatsapp" ? "whatsapp" : "telefono",
+      waPhoneNumberId: c.waPhoneNumberId ?? "",
+      waTemplate: c.waTemplate ?? "",
+      waTemplateLang: c.waTemplateLang || "es",
     };
   } catch {
     return null;
@@ -86,8 +107,12 @@ export async function loadCallsConfig(
 export function publicCallsConfig(c: CallsConfig | null) {
   return {
     connected: Boolean(c?.apiKey && c.agentId),
-    /** Se puede llamar: falta solo si no hay número. */
-    ready: Boolean(c?.apiKey && c.agentId && c.phoneNumberId),
+    /** Se puede llamar por el canal elegido. */
+    ready: canCall(c),
+    channel: c?.channel ?? "telefono",
+    waPhoneNumberId: c?.waPhoneNumberId ?? "",
+    waTemplate: c?.waTemplate ?? "",
+    waTemplateLang: c?.waTemplateLang || "es",
     apiKeyHint: c?.apiKey ? maskSecret(c.apiKey) : null,
     agentId: c?.agentId ?? "",
     phoneNumberId: c?.phoneNumberId ?? "",
@@ -293,10 +318,13 @@ export async function startPickupCall(
       "sin_configurar",
       "Conecta ElevenLabs en Integraciones → Llamadas y voz IA.",
     );
-  if (!cfg.phoneNumberId)
+  const byWhatsapp = cfg.channel === "whatsapp";
+  if (byWhatsapp ? !cfg.waPhoneNumberId || !cfg.waTemplate : !cfg.phoneNumberId)
     throw new CallError(
       "sin_numero",
-      "Falta el número para llamar: impórtalo en ElevenLabs y pégalo en Integraciones → Llamadas y voz IA.",
+      byWhatsapp
+        ? "Falta el número de WhatsApp o la plantilla de permiso en Integraciones → Llamadas y voz IA."
+        : "Falta el número para llamar: impórtalo en ElevenLabs y pégalo en Integraciones → Llamadas y voz IA.",
     );
 
   const prep = await withTenant(deps.db, tenantId, async (tx) => {
@@ -334,17 +362,36 @@ export async function startPickupCall(
     .where(eq(organization.id, tenantId));
   const tienda = prep.st?.brandName?.trim() || org?.name || "";
   const f = deps.fetchImpl ?? fetch;
-  const res = await f(`${API}/v1/convai/twilio/outbound-call`, {
+  const clientData = {
+    dynamic_variables: callVariables(prep.order, tienda, orderId, tenantId),
+  };
+  // WhatsApp: si el cliente aún no dio permiso, ElevenLabs le envía la plantilla y llama
+  // cuando acepta. Teléfono: llamada normal por el número importado (Twilio).
+  const call = byWhatsapp
+    ? {
+        url: `${API}/v1/convai/whatsapp/outbound-call`,
+        body: {
+          agent_id: cfg.agentId,
+          whatsapp_phone_number_id: cfg.waPhoneNumberId,
+          whatsapp_user_id: to.replace(/\D/g, ""),
+          whatsapp_call_permission_request_template_name: cfg.waTemplate,
+          whatsapp_call_permission_request_template_language_code: cfg.waTemplateLang || "es",
+          conversation_initiation_client_data: clientData,
+        },
+      }
+    : {
+        url: `${API}/v1/convai/twilio/outbound-call`,
+        body: {
+          agent_id: cfg.agentId,
+          agent_phone_number_id: cfg.phoneNumberId,
+          to_number: to,
+          conversation_initiation_client_data: clientData,
+        },
+      };
+  const res = await f(call.url, {
     method: "POST",
     headers: { "xi-api-key": cfg.apiKey, "Content-Type": "application/json" },
-    body: JSON.stringify({
-      agent_id: cfg.agentId,
-      agent_phone_number_id: cfg.phoneNumberId,
-      to_number: to,
-      conversation_initiation_client_data: {
-        dynamic_variables: callVariables(prep.order, tienda, orderId, tenantId),
-      },
-    }),
+    body: JSON.stringify(call.body),
     signal: AbortSignal.timeout(20_000),
   }).catch(() => null);
   if (!res) throw new CallError("sin_conexion", "No se pudo conectar con ElevenLabs.", 502);
@@ -356,12 +403,18 @@ export async function startPickupCall(
     detail?: unknown;
   };
   if (!res.ok || body.success === false) {
+    const detailMsg = Array.isArray(body.detail)
+      ? (body.detail as { msg?: string }[])
+          .map((d) => d?.msg)
+          .filter(Boolean)
+          .join("; ")
+      : typeof body.detail === "string"
+        ? body.detail
+        : "";
     const why =
-      typeof body.message === "string"
+      typeof body.message === "string" && body.message
         ? body.message
-        : typeof body.detail === "string"
-          ? body.detail
-          : `ElevenLabs respondió ${res.status}`;
+        : detailMsg || `ElevenLabs respondió ${res.status}`;
     throw new CallError("no_llamo", `No se pudo iniciar la llamada: ${why}`, 502);
   }
 
@@ -374,20 +427,23 @@ export async function startPickupCall(
       orderId,
       source: "humano",
       stage: o?.stage ?? "en_oficina",
-      message: `${by.name || "Equipo"} · Llamada con IA iniciada al ${to}.`,
+      message: byWhatsapp
+        ? `${by.name || "Equipo"} · Llamada con IA por WhatsApp al ${to} (si no ha dado permiso, primero le llega la solicitud).`
+        : `${by.name || "Equipo"} · Llamada con IA iniciada al ${to}.`,
       payload: {
         llamada: {
           estado: "iniciada",
           conversationId: body.conversation_id ?? null,
           callSid: body.callSid ?? null,
           to,
+          canal: byWhatsapp ? "whatsapp" : "telefono",
         },
         by: by.id,
         byName: by.name,
       },
     });
   });
-  return { conversationId: body.conversation_id ?? null, to };
+  return { conversationId: body.conversation_id ?? null, to, channel: cfg.channel };
 }
 
 /**
@@ -457,6 +513,9 @@ export function callOutcome(e: CallWebhookEvent): {
     };
   }
   const spoke = (e.data?.transcript ?? []).some((t) => t.role === "user" && t.message?.trim());
+  // WhatsApp: el cliente rechazó la solicitud de permiso para llamarlo.
+  if (!spoke && /declined the call permission/i.test(JSON.stringify(e.data ?? {})))
+    return { result: "no_contesta", promisedFor: null, note: "No aceptó la llamada por WhatsApp." };
   const picked = collected(e, "resultado") as FollowupResult;
   const result: FollowupResult = !spoke
     ? "no_contesta"
