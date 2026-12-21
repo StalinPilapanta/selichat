@@ -302,6 +302,163 @@ export function callNumber(o: AgencyOrder, country: string | null | undefined) {
 /** No se vuelve a llamar al mismo pedido antes de esto (evita dobles clics y repiques). */
 const CALL_GAP_MS = 10 * 60_000;
 
+/** Configuración lista para llamar por el canal elegido (o el error que hay que mostrar). */
+async function readyCallsConfig(deps: CallsDeps, tenantId: string) {
+  const cfg = await loadCallsConfig(deps.db, tenantId, deps.encryptionKey);
+  if (!cfg?.apiKey || !cfg.agentId)
+    throw new CallError(
+      "sin_configurar",
+      "Conecta ElevenLabs en Integraciones → Llamadas y voz IA.",
+    );
+  if (!canCall(cfg))
+    throw new CallError(
+      "sin_numero",
+      cfg.channel === "whatsapp"
+        ? "Falta el número de WhatsApp o la plantilla de permiso en Integraciones → Llamadas y voz IA."
+        : "Falta el número para llamar: impórtalo en ElevenLabs y pégalo en Integraciones → Llamadas y voz IA.",
+    );
+  return cfg;
+}
+
+/**
+ * Pide a ElevenLabs que el agente llame a `to` (E.164) con estas variables.
+ * WhatsApp: si el cliente aún no dio permiso, ElevenLabs le envía la plantilla y llama
+ * cuando acepta. Teléfono: llamada normal por el número importado (Twilio).
+ */
+async function placeCall(
+  cfg: CallsConfig,
+  to: string,
+  variables: Record<string, string>,
+  fetchImpl?: typeof fetch,
+) {
+  const f = fetchImpl ?? fetch;
+  const clientData = { dynamic_variables: variables };
+  const call =
+    cfg.channel === "whatsapp"
+      ? {
+          url: `${API}/v1/convai/whatsapp/outbound-call`,
+          body: {
+            agent_id: cfg.agentId,
+            whatsapp_phone_number_id: cfg.waPhoneNumberId,
+            whatsapp_user_id: to.replace(/\D/g, ""),
+            whatsapp_call_permission_request_template_name: cfg.waTemplate,
+            whatsapp_call_permission_request_template_language_code: cfg.waTemplateLang || "es",
+            conversation_initiation_client_data: clientData,
+          },
+        }
+      : {
+          url: `${API}/v1/convai/twilio/outbound-call`,
+          body: {
+            agent_id: cfg.agentId,
+            agent_phone_number_id: cfg.phoneNumberId,
+            to_number: to,
+            conversation_initiation_client_data: clientData,
+          },
+        };
+  const res = await f(call.url, {
+    method: "POST",
+    headers: { "xi-api-key": cfg.apiKey, "Content-Type": "application/json" },
+    body: JSON.stringify(call.body),
+    signal: AbortSignal.timeout(20_000),
+  }).catch(() => null);
+  if (!res) throw new CallError("sin_conexion", "No se pudo conectar con ElevenLabs.", 502);
+  const body = (await res.json().catch(() => ({}))) as {
+    success?: boolean;
+    message?: string;
+    conversation_id?: string | null;
+    callSid?: string | null;
+    detail?: unknown;
+  };
+  if (!res.ok || body.success === false) {
+    const detailMsg = Array.isArray(body.detail)
+      ? (body.detail as { msg?: string }[])
+          .map((d) => d?.msg)
+          .filter(Boolean)
+          .join("; ")
+      : typeof body.detail === "string"
+        ? body.detail
+        : "";
+    const why =
+      typeof body.message === "string" && body.message
+        ? body.message
+        : detailMsg || `ElevenLabs respondió ${res.status}`;
+    throw new CallError("no_llamo", `No se pudo iniciar la llamada: ${why}`, 502);
+  }
+  return body;
+}
+
+/** Entre llamadas de prueba de una tienda (evita repiques y el límite de permisos de Meta). */
+const TEST_GAP_MS = 2 * 60_000;
+
+/**
+ * Llamada de prueba a un número cualquiera (el del dueño) con un pedido ficticio: prueba el
+ * agente, el canal y el permiso de WhatsApp sin tocar pedidos ni clientes reales. El webhook
+ * la ignora (no trae un pedido) y el resultado se ve en ElevenLabs.
+ */
+export async function startTestCall(
+  deps: CallsDeps,
+  tenantId: string,
+  phone: string,
+  by: { id: string; name: string },
+  now = new Date(),
+) {
+  const cfg = await readyCallsConfig(deps, tenantId);
+  const { st, recent } = await withTenant(deps.db, tenantId, async (tx) => {
+    const [st] = await tx.select().from(tenantSettings);
+    const [recent] = await tx
+      .select({ id: schema.auditLog.id })
+      .from(schema.auditLog)
+      .where(
+        and(
+          eq(schema.auditLog.action, "llamadas.prueba"),
+          gte(schema.auditLog.createdAt, new Date(now.getTime() - TEST_GAP_MS)),
+        ),
+      )
+      .limit(1);
+    return { st, recent };
+  });
+  if (recent)
+    throw new CallError(
+      "llamada_reciente",
+      "Ya hiciste una llamada de prueba hace menos de 2 minutos. Espera un momento.",
+    );
+  const dial = countryByCode(st?.country)?.dial ?? "593";
+  const digits = internationalPhone(dial, phone);
+  if (!digits) throw new CallError("sin_telefono", "Escribe un número de celular válido.", 400);
+  const to = `+${digits}`;
+  const [org] = await deps.db
+    .select({ name: organization.name })
+    .from(organization)
+    .where(eq(organization.id, tenantId));
+  const tienda = st?.brandName?.trim() || org?.name || "la tienda";
+  const body = await placeCall(
+    cfg,
+    to,
+    {
+      nombre: firstName(by.name) || "cliente",
+      tienda,
+      producto: "su pedido de prueba",
+      agencia: "Servientrega Quito Norte",
+      direccion: "Avenida Amazonas y Naciones Unidas",
+      horario: "de lunes a viernes de 8 a 18 horas",
+      guia: "PRUEBA123",
+      cobro: "25.00 dólares",
+      dias_restantes: "5",
+      selichat_pedido: "prueba",
+      selichat_tienda: tenantId,
+    },
+    deps.fetchImpl,
+  );
+  await withTenant(deps.db, tenantId, (tx) =>
+    tx.insert(schema.auditLog).values({
+      actorUserId: by.id,
+      action: "llamadas.prueba",
+      data: { to, canal: cfg.channel, conversationId: body.conversation_id ?? null },
+    }),
+  );
+  return { conversationId: body.conversation_id ?? null, to, channel: cfg.channel };
+}
+
 /**
  * Inicia la llamada del agente al cliente de un pedido en agencia y la deja en el historial.
  */
@@ -312,20 +469,8 @@ export async function startPickupCall(
   by: { id: string; name: string },
   now = new Date(),
 ) {
-  const cfg = await loadCallsConfig(deps.db, tenantId, deps.encryptionKey);
-  if (!cfg?.apiKey || !cfg.agentId)
-    throw new CallError(
-      "sin_configurar",
-      "Conecta ElevenLabs en Integraciones → Llamadas y voz IA.",
-    );
+  const cfg = await readyCallsConfig(deps, tenantId);
   const byWhatsapp = cfg.channel === "whatsapp";
-  if (byWhatsapp ? !cfg.waPhoneNumberId || !cfg.waTemplate : !cfg.phoneNumberId)
-    throw new CallError(
-      "sin_numero",
-      byWhatsapp
-        ? "Falta el número de WhatsApp o la plantilla de permiso en Integraciones → Llamadas y voz IA."
-        : "Falta el número para llamar: impórtalo en ElevenLabs y pégalo en Integraciones → Llamadas y voz IA.",
-    );
 
   const prep = await withTenant(deps.db, tenantId, async (tx) => {
     const [st] = await tx.select().from(tenantSettings);
@@ -361,62 +506,12 @@ export async function startPickupCall(
     .from(organization)
     .where(eq(organization.id, tenantId));
   const tienda = prep.st?.brandName?.trim() || org?.name || "";
-  const f = deps.fetchImpl ?? fetch;
-  const clientData = {
-    dynamic_variables: callVariables(prep.order, tienda, orderId, tenantId),
-  };
-  // WhatsApp: si el cliente aún no dio permiso, ElevenLabs le envía la plantilla y llama
-  // cuando acepta. Teléfono: llamada normal por el número importado (Twilio).
-  const call = byWhatsapp
-    ? {
-        url: `${API}/v1/convai/whatsapp/outbound-call`,
-        body: {
-          agent_id: cfg.agentId,
-          whatsapp_phone_number_id: cfg.waPhoneNumberId,
-          whatsapp_user_id: to.replace(/\D/g, ""),
-          whatsapp_call_permission_request_template_name: cfg.waTemplate,
-          whatsapp_call_permission_request_template_language_code: cfg.waTemplateLang || "es",
-          conversation_initiation_client_data: clientData,
-        },
-      }
-    : {
-        url: `${API}/v1/convai/twilio/outbound-call`,
-        body: {
-          agent_id: cfg.agentId,
-          agent_phone_number_id: cfg.phoneNumberId,
-          to_number: to,
-          conversation_initiation_client_data: clientData,
-        },
-      };
-  const res = await f(call.url, {
-    method: "POST",
-    headers: { "xi-api-key": cfg.apiKey, "Content-Type": "application/json" },
-    body: JSON.stringify(call.body),
-    signal: AbortSignal.timeout(20_000),
-  }).catch(() => null);
-  if (!res) throw new CallError("sin_conexion", "No se pudo conectar con ElevenLabs.", 502);
-  const body = (await res.json().catch(() => ({}))) as {
-    success?: boolean;
-    message?: string;
-    conversation_id?: string | null;
-    callSid?: string | null;
-    detail?: unknown;
-  };
-  if (!res.ok || body.success === false) {
-    const detailMsg = Array.isArray(body.detail)
-      ? (body.detail as { msg?: string }[])
-          .map((d) => d?.msg)
-          .filter(Boolean)
-          .join("; ")
-      : typeof body.detail === "string"
-        ? body.detail
-        : "";
-    const why =
-      typeof body.message === "string" && body.message
-        ? body.message
-        : detailMsg || `ElevenLabs respondió ${res.status}`;
-    throw new CallError("no_llamo", `No se pudo iniciar la llamada: ${why}`, 502);
-  }
+  const body = await placeCall(
+    cfg,
+    to,
+    callVariables(prep.order, tienda, orderId, tenantId),
+    deps.fetchImpl,
+  );
 
   await withTenant(deps.db, tenantId, async (tx) => {
     const [o] = await tx

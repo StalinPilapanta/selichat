@@ -20,6 +20,7 @@ import {
   recordCallResult,
   saveCallsConfig,
   startPickupCall,
+  startTestCall,
   TTS_MAX_CHARS,
   textToSpeech,
   verifyCallSignature,
@@ -63,6 +64,8 @@ const voicesBody = z.object({
 });
 
 const ttsBody = z.object({ text: z.string().trim().min(1).max(TTS_MAX_CHARS) });
+
+const testCallBody = z.object({ phone: z.string().trim().min(7).max(20) });
 
 const isUuid = (v: string) => z.uuid().safeParse(v).success;
 
@@ -221,6 +224,29 @@ export async function callsRoutes(
   app.delete("/api/integrations/llamadas", { preHandler: admins }, async (req) => {
     await saveCallsConfig(db, req.ctx.tenantId, encryptionKey, null);
     return { ok: true };
+  });
+
+  /** «Llamada de prueba»: el agente llama al número que pongas con un pedido ficticio. */
+  app.post("/api/integrations/llamadas/test", { preHandler: admins }, async (req, reply) => {
+    const body = testCallBody.safeParse(req.body);
+    if (!body.success)
+      return reply
+        .code(400)
+        .send({ error: "datos_invalidos", message: "Escribe tu número de celular." });
+    const [me] = await db.select({ name: user.name }).from(user).where(eq(user.id, req.ctx.userId));
+    try {
+      const r = await startTestCall(
+        { db, encryptionKey, fetchImpl: opts.fetchImpl },
+        req.ctx.tenantId,
+        body.data.phone,
+        { id: req.ctx.userId, name: me?.name ?? "" },
+      );
+      return { ok: true, ...r };
+    } catch (e) {
+      if (e instanceof CallError)
+        return reply.code(e.status).send({ error: e.code, message: e.message });
+      throw e;
+    }
   });
 
   /** «Llamar con IA»: el agente llama al cliente de un pedido en agencia. */

@@ -579,6 +579,36 @@ describe.skipIf(!hasDb)("llamadas con IA (ElevenLabs): retiro en agencia", () =>
     });
   });
 
+  it("llamada de prueba: llama al número del dueño con un pedido ficticio, sin repiques", async () => {
+    const o = await h.owner("llamadas-prueba");
+    const path = "/api/integrations/llamadas/test";
+    expect((await h.call(o.cookie, "POST", path, { phone: "0987000111" })).json().error).toBe(
+      "sin_configurar",
+    );
+    await h.call(o.cookie, "PUT", "/api/integrations/llamadas", {
+      apiKey: "sk_test",
+      agentId: "agent_bueno",
+      channel: "whatsapp",
+      waPhoneNumberId: "524029457612345",
+      waTemplate: "permiso_llamada",
+    });
+    expect((await h.call(o.cookie, "POST", path, { phone: "12" })).statusCode).toBe(400);
+    const before = calls.length;
+    const r = await h.call(o.cookie, "POST", path, { phone: "098 700 0111" });
+    expect(r.statusCode, r.body).toBe(200);
+    expect(r.json()).toMatchObject({ to: "+593987000111", channel: "whatsapp" });
+    const sent = calls.slice(before).find((c) => c.url.endsWith("/whatsapp/outbound-call"))?.body;
+    expect(sent).toMatchObject({
+      whatsapp_user_id: "593987000111",
+      conversation_initiation_client_data: {
+        dynamic_variables: { selichat_pedido: "prueba", guia: "PRUEBA123" },
+      },
+    });
+    // Un segundo intento enseguida se frena.
+    const again = await h.call(o.cookie, "POST", path, { phone: "0987000111" });
+    expect(again.json().error).toBe("llamada_reciente");
+  });
+
   it("si rechaza el permiso por WhatsApp queda «no contesta» con nota", () => {
     expect(
       callOutcome({

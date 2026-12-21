@@ -6,7 +6,7 @@
  * - Notas de voz: la voz elegida lee lo que escribe el asesor («Enviar como audio» en la bandeja).
  * Cada parte es opcional: basta la API key con un agente o con una voz.
  */
-import { CheckCircle2, Copy, Mic, Phone, RefreshCw, XCircle } from "lucide-react";
+import { Bot, CheckCircle2, Copy, Mic, Phone, RefreshCw, XCircle } from "lucide-react";
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import { ErrorText, PageHeader } from "@/components/ui";
@@ -86,6 +86,10 @@ export default function CallsIntegrationPage() {
   const [error, setError] = useState("");
   const [saved, setSaved] = useState("");
   const [copied, setCopied] = useState(false);
+  const [testPhone, setTestPhone] = useState("");
+  const [testBusy, setTestBusy] = useState(false);
+  const [testMsg, setTestMsg] = useState("");
+  const [testError, setTestError] = useState("");
 
   const load = useCallback(async () => {
     try {
@@ -172,6 +176,28 @@ export default function CallsIntegrationPage() {
       await load();
     } catch (err) {
       setError(errorMessage(err));
+    }
+  }
+
+  async function testCall(e: React.FormEvent) {
+    e.preventDefault();
+    setTestBusy(true);
+    setTestError("");
+    setTestMsg("");
+    try {
+      const r = await api<{ to: string; channel: Channel }>("/api/integrations/llamadas/test", {
+        method: "POST",
+        body: { phone: testPhone },
+      });
+      setTestMsg(
+        r.channel === "whatsapp"
+          ? `Llamando por WhatsApp al ${r.to}. Si es la primera vez, te llega antes el mensaje para permitir la llamada: acéptalo y entra la llamada.`
+          : `Llamando al ${r.to}…`,
+      );
+    } catch (err) {
+      setTestError(errorMessage(err));
+    } finally {
+      setTestBusy(false);
     }
   }
 
@@ -431,6 +457,40 @@ export default function CallsIntegrationPage() {
           )}
         </div>
       </form>
+
+      {info?.ready && (
+        <form onSubmit={testCall} className="card mt-6 max-w-2xl space-y-2">
+          <div className="flex items-center gap-2 font-medium">
+            <Bot className="size-5" /> Llamada de prueba
+          </div>
+          <p className="text-sm text-zinc-600 dark:text-zinc-400">
+            El agente te llama con un pedido ficticio (agencia Servientrega Quito Norte, cobro de
+            $25) para que escuches cómo suena. No toca pedidos ni clientes reales y el resultado no
+            va a ningún historial: la conversación queda en ElevenLabs → Conversaciones. Usa un
+            número distinto al de tu WhatsApp Business.
+          </p>
+          <div className="flex items-center gap-2">
+            <input
+              className="input flex-1"
+              type="tel"
+              inputMode="tel"
+              placeholder="Tu celular, ej. 0987654321"
+              aria-label="Número para la llamada de prueba"
+              value={testPhone}
+              onChange={(e) => setTestPhone(e.target.value)}
+            />
+            <button
+              type="submit"
+              className="btn"
+              disabled={testBusy || testPhone.trim().length < 7}
+            >
+              <Phone className="size-4" /> {testBusy ? "Llamando…" : "Llamarme"}
+            </button>
+          </div>
+          {testMsg && <p className="text-sm text-emerald-700">{testMsg}</p>}
+          <ErrorText>{testError}</ErrorText>
+        </form>
+      )}
     </>
   );
 }
