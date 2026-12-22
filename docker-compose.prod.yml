@@ -44,6 +44,8 @@ services:
       META_APP_ID: ${META_APP_ID:-}
       META_APP_SECRET: ${META_APP_SECRET:-}
       META_ES_CONFIG_ID: ${META_ES_CONFIG_ID:-}
+      # Messenger e Instagram («Conectar con Facebook»); vacía = el botón no aparece.
+      META_MSG_CONFIG_ID: ${META_MSG_CONFIG_ID:-}
       # WhatsApp por QR (no oficial): servicio «evolution» de este mismo compose, en la red interna.
       EVOLUTION_URL: http://evolution:8080
       EVOLUTION_API_KEY: ${SERVICE_PASSWORD_64_EVOLUTION}
