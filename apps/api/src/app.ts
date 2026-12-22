@@ -350,6 +350,15 @@ export async function buildApp(env: Env, deps: AppDeps = {}) {
     wa,
     publicBaseUrl: env.WEB_URL,
     onInbound: (t, c) => scheduler.schedule(t, c),
+    ...(env.META_APP_ID && env.META_APP_SECRET
+      ? {
+          platform: {
+            appId: env.META_APP_ID,
+            appSecret: env.META_APP_SECRET,
+            loginConfigId: env.META_MSG_CONFIG_ID,
+          },
+        }
+      : {}),
   });
   await app.register(metaRoutes, { auth, db, wa });
   const platform = { mail, adminEmails: env.PLATFORM_ADMIN_EMAILS, webUrl: env.WEB_URL };

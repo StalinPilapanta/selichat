@@ -23,8 +23,8 @@ export type EmbeddedSignupResult = {
   register: StepResult;
 };
 
-type FbLoginResponse = { authResponse?: { code?: string } | null; status?: string };
-type FbSdk = {
+export type FbLoginResponse = { authResponse?: { code?: string } | null; status?: string };
+export type FbSdk = {
   init: (o: Record<string, unknown>) => void;
   login: (cb: (r: FbLoginResponse) => void, o: Record<string, unknown>) => void;
 };
@@ -64,7 +64,7 @@ export function useEmbeddedSignup(): EmbeddedSignupSettings | null | undefined {
 }
 
 /** Carga el SDK de Facebook una sola vez y lo inicializa con la app de Selichat. */
-function loadSdk(s: EmbeddedSignupSettings): Promise<FbSdk> {
+export function loadSdk(s: Pick<EmbeddedSignupSettings, "appId" | "graphVersion">): Promise<FbSdk> {
   return new Promise((resolve, reject) => {
     const init = () => {
       if (!window.FB) return reject(new Error("sdk"));

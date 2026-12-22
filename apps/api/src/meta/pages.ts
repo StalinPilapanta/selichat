@@ -66,6 +66,20 @@ const s = (v: unknown): string =>
   typeof v === "string" ? v : typeof v === "number" ? String(v) : "";
 const arr = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
 
+const PAGE_QUERY = "id,name,access_token,tasks,instagram_business_account{id,username,name}";
+
+function toPage(x: unknown): MetaPage {
+  const p = o(x);
+  const ig = o(p.instagram_business_account);
+  return {
+    id: s(p.id),
+    name: s(p.name),
+    accessToken: s(p.access_token),
+    tasks: arr(p.tasks).map(s),
+    instagram: s(ig.id) ? { id: s(ig.id), username: s(ig.username), name: s(ig.name) } : null,
+  };
+}
+
 export class MetaPages {
   private base: string;
   private f: typeof fetch;
@@ -110,19 +124,49 @@ export class MetaPages {
   async pages(): Promise<MetaPage[]> {
     const r = await this.call<{ data: unknown }>(
       "GET",
-      "me/accounts?fields=id,name,access_token,tasks,instagram_business_account{id,username,name}&limit=100",
+      `me/accounts?fields=${PAGE_QUERY}&limit=100`,
     );
-    return arr(r.data).map((x) => {
-      const p = o(x);
-      const ig = o(p.instagram_business_account);
-      return {
-        id: s(p.id),
-        name: s(p.name),
-        accessToken: s(p.access_token),
-        tasks: arr(p.tasks).map(s),
-        instagram: s(ig.id) ? { id: s(ig.id), username: s(ig.username), name: s(ig.name) } : null,
+    return arr(r.data).map(toPage);
+  }
+
+  /** Una página por id (respaldo cuando `me/accounts` no la lista, p. ej. usuario del sistema). */
+  async page(pageId: string): Promise<MetaPage> {
+    return toPage(
+      await this.call<unknown>("GET", `${encodeURIComponent(pageId)}?fields=${PAGE_QUERY}`),
+    );
+  }
+
+  /**
+   * «Conectar con Facebook»: cambia el código del popup por el token de la tienda.
+   * Meta exige el App Secret en la consulta; nunca se registra en logs.
+   */
+  async exchangeCode(appId: string, appSecret: string, code: string): Promise<string> {
+    const q = new URLSearchParams({ client_id: appId, client_secret: appSecret, code });
+    const r = await this.call<{ access_token?: string }>("GET", `oauth/access_token?${q}`);
+    if (!r.access_token) throw new MetaError(200, undefined, "Meta no devolvió el token");
+    return r.access_token;
+  }
+
+  /** Con un token de app: de qué app es el token y a qué páginas / cuentas da acceso. */
+  async debugToken(inputToken: string) {
+    const r = await this.call<{
+      data?: {
+        is_valid?: boolean;
+        app_id?: string;
+        granular_scopes?: { scope: string; target_ids?: string[] }[];
       };
-    });
+    }>("GET", `debug_token?input_token=${encodeURIComponent(inputToken)}`);
+    return r.data ?? {};
+  }
+
+  /** Quita la app de la página (al desconectarla de Selichat). */
+  unsubscribePage(pageId: string, pageToken: string) {
+    return this.call<{ success: boolean }>(
+      "DELETE",
+      `${pageId}/subscribed_apps`,
+      undefined,
+      pageToken,
+    );
   }
 
   /** App dueña del token (para configurar su webhook). */

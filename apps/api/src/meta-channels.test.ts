@@ -2,6 +2,7 @@ import type { FastifyInstance } from "fastify";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { isMetaCdn, mediaKey, parseMetaWebhook } from "./meta/pages.js";
 import { RealtimeBus } from "./realtime.js";
+import { platformVerifyToken } from "./routes/meta-channels.js";
 import { client, hasDb, testApp } from "./test-helpers.js";
 import { sign } from "./whatsapp/signature.js";
 
@@ -301,3 +302,199 @@ describe.skipIf(!hasDb)("Messenger e Instagram", () => {
     expect((await h.call(owner.cookie, "GET", "/api/meta-channels")).json()).toHaveLength(1);
   });
 });
+
+describe.skipIf(!hasDb)(
+  "Messenger e Instagram con la app de Selichat («Conectar con Facebook»)",
+  () => {
+    const SELICHAT_APP = "999888777";
+    const SELICHAT_SECRET = "0123456789abcdef0123456789abcdef";
+    const TOKEN = "EAAG-token-de-la-tienda-555";
+    const stamp = Date.now();
+    // Dos tiendas, cada una con su página; la tienda A además tiene una página que no eligió.
+    const PAGE_A = `55${stamp}`;
+    const IG_A = `1785${stamp}`;
+    const PAGE_A_OTRA = `56${stamp}`;
+    const PAGE_B = `57${stamp}`;
+    let chosen: string[] = [];
+    const sent: { url: string; method: string; body: Record<string, unknown>; auth?: string }[] =
+      [];
+    const f = (async (
+      url: string,
+      init?: { method?: string; body?: string; headers?: Record<string, string> },
+    ) => {
+      const body = init?.body ? JSON.parse(init.body) : {};
+      sent.push({ url, method: init?.method ?? "GET", body, auth: init?.headers?.Authorization });
+      if (url.includes("oauth/access_token")) {
+        if (url.includes("code=vencido"))
+          return Response.json({ error: { message: "expired", code: 100 } }, { status: 400 });
+        return Response.json({ access_token: TOKEN });
+      }
+      if (url.includes("debug_token"))
+        return Response.json({
+          data: {
+            is_valid: true,
+            app_id: SELICHAT_APP,
+            granular_scopes: [{ scope: "pages_messaging", target_ids: chosen }],
+          },
+        });
+      if (url.includes("/me/accounts"))
+        return Response.json({
+          data: [
+            {
+              id: PAGE_A,
+              name: "Tienda A",
+              access_token: "EAAG-pagina-A",
+              tasks: ["MODERATE"],
+              instagram_business_account: { id: IG_A, username: "tienda_a" },
+            },
+            { id: PAGE_A_OTRA, name: "Otra de A", access_token: "EAAG-otra", tasks: ["MODERATE"] },
+          ],
+        });
+      // Página que `me/accounts` no lista (usuario del sistema): se pide por id.
+      if (url.includes(`/${PAGE_B}?fields=`))
+        return Response.json({ id: PAGE_B, name: "Tienda B", access_token: "EAAG-pagina-B" });
+      if (url.includes("/subscribed_apps") || url.includes("/subscriptions"))
+        return Response.json({ success: true });
+      if (url.includes("fields=first_name")) return Response.json({ first_name: "Ana" });
+      return Response.json({ error: { message: "no simulado" } }, { status: 404 });
+    }) as unknown as typeof fetch;
+
+    let app: FastifyInstance;
+    let h: ReturnType<typeof client>;
+    beforeAll(async () => {
+      app = await testApp(
+        {
+          META_APP_ID: SELICHAT_APP,
+          META_APP_SECRET: SELICHAT_SECRET,
+          META_MSG_CONFIG_ID: "cfg_msg_1",
+        },
+        { metaFetch: f },
+      );
+      h = client(app);
+    });
+    afterAll(async () => app.close());
+
+    const hook = (payload: object, secret = SELICHAT_SECRET) => {
+      const raw = JSON.stringify(payload);
+      return app.inject({
+        method: "POST",
+        url: "/api/webhooks/meta",
+        headers: { "content-type": "application/json", "x-hub-signature-256": sign(raw, secret) },
+        payload: raw,
+      });
+    };
+    const msg = (owner: string, psid: string, mid: string, text: string) => ({
+      id: owner,
+      messaging: [
+        {
+          sender: { id: psid },
+          recipient: { id: owner },
+          timestamp: Date.now(),
+          message: { mid, text },
+        },
+      ],
+    });
+
+    it("conecta solo las páginas elegidas y reparte el webhook de plataforma por tienda", async () => {
+      const a = await h.owner("fba");
+      const b = await h.owner("fbb");
+      expect((await h.call(a.cookie, "GET", "/api/meta-channels/facebook")).json()).toMatchObject({
+        available: true,
+        appId: SELICHAT_APP,
+        configId: "cfg_msg_1",
+      });
+
+      // Código vencido.
+      const bad = await h.call(a.cookie, "POST", "/api/meta-channels/facebook", {
+        code: "vencido-123456",
+      });
+      expect(bad.json().error).toBe("codigo_invalido");
+
+      // Tienda A eligió solo su página principal (con Instagram).
+      chosen = [PAGE_A];
+      const ra = await h.call(a.cookie, "POST", "/api/meta-channels/facebook", {
+        code: "codigo-a-123456",
+      });
+      expect(ra.statusCode, ra.body).toBe(201);
+      expect(ra.json().ready).toBe(true);
+      const chA = ra.json().channels as { kind: string; accountId: string; viaSelichat: boolean }[];
+      expect(chA.map((c) => c.accountId).sort()).toEqual([IG_A, PAGE_A].sort());
+      expect(chA.every((c) => c.viaSelichat)).toBe(true);
+      expect(JSON.stringify(ra.json())).not.toContain("EAAG-");
+      // La página se suscribió con su token y la app al webhook de plataforma.
+      expect(
+        sent.some(
+          (s) => s.url.includes(`${PAGE_A}/subscribed_apps`) && s.auth === "Bearer EAAG-pagina-A",
+        ),
+      ).toBe(true);
+      const sub = sent.find(
+        (s) => s.url.includes(`${SELICHAT_APP}/subscriptions`) && s.body.object === "page",
+      );
+      expect(sub?.body.callback_url).toMatch(/\/api\/webhooks\/meta$/);
+      expect(
+        sent.some(
+          (s) => s.url.includes(`${SELICHAT_APP}/subscriptions`) && s.body.object === "instagram",
+        ),
+      ).toBe(true);
+
+      // Tienda B: su página no sale en me/accounts; se pide por id.
+      chosen = [PAGE_B];
+      const rb = await h.call(b.cookie, "POST", "/api/meta-channels/facebook", {
+        code: "codigo-b-123456",
+      });
+      expect(rb.statusCode, rb.body).toBe(201);
+      expect(rb.json().channels.map((c: { accountId: string }) => c.accountId)).toEqual([PAGE_B]);
+
+      // La página de A no se puede conectar en otra tienda.
+      chosen = [PAGE_A];
+      const dup = await h.call(b.cookie, "POST", "/api/meta-channels/facebook", {
+        code: "codigo-c-123456",
+      });
+      expect(dup.statusCode).toBe(409);
+
+      // Verificación del webhook de plataforma.
+      const token = platformVerifyToken(SELICHAT_SECRET);
+      const ok = await app.inject({
+        url: `/api/webhooks/meta?hub.mode=subscribe&hub.verify_token=${token}&hub.challenge=77`,
+      });
+      expect(ok.body).toBe("77");
+      expect(
+        (
+          await app.inject({
+            url: "/api/webhooks/meta?hub.mode=subscribe&hub.verify_token=x&hub.challenge=1",
+          })
+        ).statusCode,
+      ).toBe(403);
+
+      // Un solo POST con eventos de las dos tiendas: cada una recibe lo suyo.
+      const payload = {
+        object: "page",
+        entry: [
+          msg(PAGE_A, "PSA", `mA${stamp}`, "Hola A"),
+          msg(PAGE_B, "PSB", `mB${stamp}`, "Hola B"),
+        ],
+      };
+      expect((await hook(payload, "f".repeat(32))).statusCode).toBe(401);
+      expect((await hook(payload)).statusCode).toBe(200);
+      const listA = (await h.call(a.cookie, "GET", "/api/conversations")).json();
+      const listB = (await h.call(b.cookie, "GET", "/api/conversations")).json();
+      expect(listA.map((c: { contact: { phone: string } }) => c.contact.phone)).toEqual(["fb:PSA"]);
+      expect(listB.map((c: { contact: { phone: string } }) => c.contact.phone)).toEqual(["fb:PSB"]);
+
+      // Instagram de A también llega por el webhook de plataforma.
+      await hook({ object: "instagram", entry: [msg(IG_A, "IGS", `iA${stamp}`, "Hola IG")] });
+      expect((await h.call(a.cookie, "GET", "/api/conversations")).json()).toHaveLength(2);
+
+      // Al quitar los dos canales de la página, la app deja de estar suscrita a ella.
+      for (const c of (await h.call(a.cookie, "GET", "/api/meta-channels")).json() as {
+        id: string;
+      }[])
+        expect((await h.call(a.cookie, "DELETE", `/api/meta-channels/${c.id}`)).statusCode).toBe(
+          204,
+        );
+      expect(
+        sent.filter((s) => s.method === "DELETE" && s.url.includes(`${PAGE_A}/subscribed_apps`)),
+      ).toHaveLength(1);
+    });
+  },
+);

@@ -2,10 +2,17 @@
 /**
  * Integraciones → Messenger e Instagram: conecta la página de Facebook de la tienda (y el
  * Instagram vinculado) para que sus mensajes lleguen a Conversaciones y la IA responda ahí.
+ * Lo normal es «Conectar con Facebook» (app de Selichat); la conexión con una app propia queda
+ * como opción avanzada.
  */
 import { CheckCircle2, MessagesSquare, Search, Trash2, XCircle } from "lucide-react";
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
+import {
+  FacebookConnect,
+  type FacebookConnectResult,
+  useFacebookConnect,
+} from "@/components/messenger/FacebookConnect";
 import { ErrorText, PageHeader } from "@/components/ui";
 import { api, errorMessage } from "@/lib/api";
 
@@ -20,6 +27,7 @@ type MetaChannel = {
   lastError: string | null;
   webhookVerifiedAt: string | null;
   lastEventAt: string | null;
+  viaSelichat: boolean;
   webhookUrl: string;
   verifyToken: string;
 };
@@ -47,6 +55,8 @@ export default function MessengerPage() {
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
   const [note, setNote] = useState("");
+  const facebook = useFacebookConnect();
+  const [fbResult, setFbResult] = useState<FacebookConnectResult | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -185,139 +195,179 @@ export default function MessengerPage() {
                   {c.lastError && (
                     <p className="text-xs text-red-600 dark:text-red-400">{c.lastError}</p>
                   )}
-                  <details className="text-xs text-zinc-500">
-                    <summary className="cursor-pointer">Webhook (si lo configuras a mano)</summary>
-                    <p className="mt-1 break-all">
-                      URL: <code>{c.webhookUrl}</code>
-                    </p>
-                    <p className="break-all">
-                      Token de verificación: <code>{c.verifyToken}</code>
-                    </p>
-                  </details>
+                  {c.viaSelichat ? (
+                    <p className="text-xs text-zinc-500">Conectado con la app de Selichat.</p>
+                  ) : (
+                    <details className="text-xs text-zinc-500">
+                      <summary className="cursor-pointer">
+                        Webhook (si lo configuras a mano)
+                      </summary>
+                      <p className="mt-1 break-all">
+                        URL: <code>{c.webhookUrl}</code>
+                      </p>
+                      <p className="break-all">
+                        Token de verificación: <code>{c.verifyToken}</code>
+                      </p>
+                    </details>
+                  )}
                 </li>
               ))}
             </ul>
           </section>
         )}
 
-        <section className="card space-y-2 text-sm text-zinc-600 dark:text-zinc-300">
-          <h2 className="font-medium text-zinc-900 dark:text-zinc-100">Cómo conectarlo</h2>
-          <ol className="list-decimal space-y-1 pl-5">
-            <li>
-              Usa la misma app de Meta de tu WhatsApp. En{" "}
-              <b>developers.facebook.com → tu app → Casos de uso</b>, agrega «Interactuar con los
-              clientes en Messenger» y, para Instagram, «Gestionar mensajes de Instagram».
-            </li>
-            <li>
-              Tu Instagram debe ser cuenta profesional y estar vinculado a la página. En la app de
-              Instagram: Configuración → Mensajes → Herramientas conectadas → activa «Permitir
-              acceso a los mensajes».
-            </li>
-            <li>
-              Genera un token (mejor de un usuario del sistema del Business Manager) con los
-              permisos <code className="text-xs">pages_messaging</code>,{" "}
-              <code className="text-xs">pages_manage_metadata</code>,{" "}
-              <code className="text-xs">pages_show_list</code>,{" "}
-              <code className="text-xs">instagram_basic</code> e{" "}
-              <code className="text-xs">instagram_manage_messages</code>, eligiendo tu página.
-            </li>
-            <li>Pega el token y el App Secret, busca tus páginas y conecta la de tu tienda.</li>
-          </ol>
-          <p className="text-xs text-zinc-500">
-            Mientras tu app de Meta no pase la revisión, solo llegan mensajes de personas con un rol
-            en la app (tú y tus testers). Igual que en WhatsApp, Meta solo deja responder hasta 24
-            horas después del último mensaje del cliente. Meta no da el teléfono del cliente: la IA
-            se lo pide para el pedido.
-          </p>
-        </section>
+        {facebook && (
+          <FacebookConnect
+            settings={facebook}
+            onConnected={(r) => {
+              setFbResult(r);
+              setError("");
+              setNote(
+                r.ready
+                  ? "¡Listo! Los mensajes de tu página llegarán a Conversaciones. Escríbele a tu página para probar."
+                  : "Se conectó, pero Meta no aceptó algún paso: revisa el detalle abajo.",
+              );
+              load();
+            }}
+          />
+        )}
 
-        <form onSubmit={discover} className="card space-y-4">
-          <label className="block">
-            <span className="label">Token de acceso</span>
-            <input
-              className="input"
-              type="password"
-              autoComplete="off"
-              placeholder="EAAG…"
-              value={token}
-              onChange={(e) => setToken(e.target.value)}
-            />
-          </label>
-          <label className="block">
-            <span className="label">App Secret</span>
-            <input
-              className="input"
-              type="password"
-              autoComplete="off"
-              placeholder="32 caracteres (Configuración de la app → Básica)"
-              value={secret}
-              onChange={(e) => setSecret(e.target.value)}
-            />
-          </label>
-          <button
-            type="submit"
-            className="btn-secondary"
-            disabled={!!busy || token.trim().length < 20 || secret.trim().length < 32}
-          >
-            <Search className="size-4" />
-            {busy === "buscar" ? "Buscando…" : "Buscar mis páginas"}
-          </button>
+        {fbResult && (
+          <section className="card space-y-1 text-sm">
+            <h2 className="font-medium">Resultado de la conexión</h2>
+            {fbResult.setup.pages.map((p) => (
+              <SetupLine key={p.id} label={`App instalada en «${p.name}»`} s={p.step} />
+            ))}
+            <SetupLine label="Webhook de Messenger" s={fbResult.setup.messengerWebhook} />
+            <SetupLine label="Webhook de Instagram" s={fbResult.setup.instagramWebhook} />
+            {fbResult.skipped.map((x) => (
+              <p key={x.name} className="text-amber-700 dark:text-amber-400">
+                – {x.name}: {x.reason}
+              </p>
+            ))}
+          </section>
+        )}
 
-          {pages && pages.length > 0 && (
-            <div className="space-y-3">
-              <ul className="space-y-1">
-                {pages.map((p) => (
-                  <li key={p.id}>
-                    <label
-                      className={`flex items-start gap-2 rounded-lg border border-zinc-200 p-2 text-sm dark:border-zinc-800 ${
-                        p.connected ? "opacity-60" : ""
-                      }`}
-                    >
-                      <input
-                        type="radio"
-                        name="page"
-                        className="mt-1"
-                        disabled={p.connected}
-                        checked={pick === p.id}
-                        onChange={() => setPick(p.id)}
-                      />
-                      <span>
-                        <span className="font-medium">{p.name}</span>
-                        <span className="block text-xs text-zinc-500">
-                          {p.connected
-                            ? "Ya está conectada"
-                            : p.instagram
-                              ? `Instagram vinculado: @${p.instagram.username}${p.instagram.connected ? " (ya conectado)" : ""}`
-                              : "Sin Instagram vinculado"}
-                          {!p.canMessage &&
-                            " · tu usuario no puede moderar mensajes en esta página"}
+        <Advanced collapsed={Boolean(facebook)}>
+          <section className="card space-y-2 text-sm text-zinc-600 dark:text-zinc-300">
+            <h2 className="font-medium text-zinc-900 dark:text-zinc-100">Cómo conectarlo</h2>
+            <ol className="list-decimal space-y-1 pl-5">
+              <li>
+                Usa la misma app de Meta de tu WhatsApp. En{" "}
+                <b>developers.facebook.com → tu app → Casos de uso</b>, agrega «Interactuar con los
+                clientes en Messenger» y, para Instagram, «Gestionar mensajes de Instagram».
+              </li>
+              <li>
+                Tu Instagram debe ser cuenta profesional y estar vinculado a la página. En la app de
+                Instagram: Configuración → Mensajes → Herramientas conectadas → activa «Permitir
+                acceso a los mensajes».
+              </li>
+              <li>
+                Genera un token (mejor de un usuario del sistema del Business Manager) con los
+                permisos <code className="text-xs">pages_messaging</code>,{" "}
+                <code className="text-xs">pages_manage_metadata</code>,{" "}
+                <code className="text-xs">pages_show_list</code>,{" "}
+                <code className="text-xs">instagram_basic</code> e{" "}
+                <code className="text-xs">instagram_manage_messages</code>, eligiendo tu página.
+              </li>
+              <li>Pega el token y el App Secret, busca tus páginas y conecta la de tu tienda.</li>
+            </ol>
+            <p className="text-xs text-zinc-500">
+              Mientras tu app de Meta no pase la revisión, solo llegan mensajes de personas con un
+              rol en la app (tú y tus testers). Igual que en WhatsApp, Meta solo deja responder
+              hasta 24 horas después del último mensaje del cliente. Meta no da el teléfono del
+              cliente: la IA se lo pide para el pedido.
+            </p>
+          </section>
+
+          <form onSubmit={discover} className="card space-y-4">
+            <label className="block">
+              <span className="label">Token de acceso</span>
+              <input
+                className="input"
+                type="password"
+                autoComplete="off"
+                placeholder="EAAG…"
+                value={token}
+                onChange={(e) => setToken(e.target.value)}
+              />
+            </label>
+            <label className="block">
+              <span className="label">App Secret</span>
+              <input
+                className="input"
+                type="password"
+                autoComplete="off"
+                placeholder="32 caracteres (Configuración de la app → Básica)"
+                value={secret}
+                onChange={(e) => setSecret(e.target.value)}
+              />
+            </label>
+            <button
+              type="submit"
+              className="btn-secondary"
+              disabled={!!busy || token.trim().length < 20 || secret.trim().length < 32}
+            >
+              <Search className="size-4" />
+              {busy === "buscar" ? "Buscando…" : "Buscar mis páginas"}
+            </button>
+
+            {pages && pages.length > 0 && (
+              <div className="space-y-3">
+                <ul className="space-y-1">
+                  {pages.map((p) => (
+                    <li key={p.id}>
+                      <label
+                        className={`flex items-start gap-2 rounded-lg border border-zinc-200 p-2 text-sm dark:border-zinc-800 ${
+                          p.connected ? "opacity-60" : ""
+                        }`}
+                      >
+                        <input
+                          type="radio"
+                          name="page"
+                          className="mt-1"
+                          disabled={p.connected}
+                          checked={pick === p.id}
+                          onChange={() => setPick(p.id)}
+                        />
+                        <span>
+                          <span className="font-medium">{p.name}</span>
+                          <span className="block text-xs text-zinc-500">
+                            {p.connected
+                              ? "Ya está conectada"
+                              : p.instagram
+                                ? `Instagram vinculado: @${p.instagram.username}${p.instagram.connected ? " (ya conectado)" : ""}`
+                                : "Sin Instagram vinculado"}
+                            {!p.canMessage &&
+                              " · tu usuario no puede moderar mensajes en esta página"}
+                          </span>
                         </span>
-                      </span>
-                    </label>
-                  </li>
-                ))}
-              </ul>
-              {selected?.instagram && !selected.instagram.connected && (
-                <label className="flex items-center gap-2 text-sm">
-                  <input
-                    type="checkbox"
-                    checked={withIg}
-                    onChange={(e) => setWithIg(e.target.checked)}
-                  />
-                  Conectar también el Instagram @{selected.instagram.username}
-                </label>
-              )}
-              <button
-                type="button"
-                className="btn-primary"
-                disabled={!!busy || !pick}
-                onClick={connect}
-              >
-                {busy === "conectar" ? "Conectando…" : "Conectar"}
-              </button>
-            </div>
-          )}
-        </form>
+                      </label>
+                    </li>
+                  ))}
+                </ul>
+                {selected?.instagram && !selected.instagram.connected && (
+                  <label className="flex items-center gap-2 text-sm">
+                    <input
+                      type="checkbox"
+                      checked={withIg}
+                      onChange={(e) => setWithIg(e.target.checked)}
+                    />
+                    Conectar también el Instagram @{selected.instagram.username}
+                  </label>
+                )}
+                <button
+                  type="button"
+                  className="btn-primary"
+                  disabled={!!busy || !pick}
+                  onClick={connect}
+                >
+                  {busy === "conectar" ? "Conectando…" : "Conectar"}
+                </button>
+              </div>
+            )}
+          </form>
+        </Advanced>
 
         {setup && (
           <section className="card space-y-1 text-sm">
@@ -332,6 +382,19 @@ export default function MessengerPage() {
         <ErrorText>{error}</ErrorText>
       </div>
     </>
+  );
+}
+
+/** Conexión con una app propia: plegada cuando está «Conectar con Facebook». */
+function Advanced({ collapsed, children }: { collapsed: boolean; children: React.ReactNode }) {
+  if (!collapsed) return <>{children}</>;
+  return (
+    <details className="space-y-4">
+      <summary className="cursor-pointer text-sm text-zinc-500">
+        Conexión avanzada (con tu propia app de Meta)
+      </summary>
+      <div className="mt-4 space-y-6">{children}</div>
+    </details>
   );
 }
 

@@ -88,3 +88,6 @@ además, dentro de las 24 horas siguientes, sincronizar contactos e historial
 (`POST {phone}/smb_app_data`) y procesar los webhooks `smb_message_echoes`, `history` y
 `smb_app_state_sync`. Selichat todavía no procesa esos webhooks: si no se sincroniza a tiempo,
 Meta desconecta el número. Queda como siguiente paso.
+
+> Messenger e Instagram usan la misma app con «Conectar con Facebook»: ver
+> [messenger-instagram-conectar-con-facebook.md](messenger-instagram-conectar-con-facebook.md).

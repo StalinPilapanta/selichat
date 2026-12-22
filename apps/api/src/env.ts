@@ -59,6 +59,12 @@ const schema = z.object({
   META_APP_SECRET: z.string().trim().default(""),
   /** ID de la configuración de «Facebook Login for Business» (variante Embedded Signup). */
   META_ES_CONFIG_ID: z.string().trim().default(""),
+  /**
+   * Configuración de «Facebook Login for Business» con los permisos de Messenger e Instagram
+   * («Conectar con Facebook» en Integraciones → Messenger e Instagram). Con META_APP_ID y
+   * META_APP_SECRET el webhook de plataforma ya funciona; sin esto el botón no aparece.
+   */
+  META_MSG_CONFIG_ID: z.string().trim().default(""),
 });
 
 export type Env = z.infer<typeof schema>;
