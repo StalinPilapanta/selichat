@@ -1,7 +1,8 @@
-import { createDb } from "@chatea/db";
+import { createDb, schema } from "@chatea/db";
 import { MockLanguageModelV4, MockTranscriptionModelV4 } from "ai/test";
+import { and, eq } from "drizzle-orm";
 import type { FastifyInstance } from "fastify";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { RealtimeBus } from "../realtime.js";
 import { runLeadHousekeeping } from "../services/leads.js";
 import { client, hasDb, testApp } from "../test-helpers.js";
@@ -151,6 +152,8 @@ describe.skipIf(!hasDb)("agente de ventas (webhook → IA → WhatsApp)", () => 
   const sent: Record<string, unknown>[] = [];
   let llmCalls = 0;
   let failNext = false;
+  const AI_TEXT = "¡Gracias Ana! 😊\n\n¿Me confirmas tu dirección en Quito?";
+  let aiText = AI_TEXT;
   const typings: Record<string, unknown>[] = [];
   let pnid = "";
   let channelId = "";
@@ -209,7 +212,7 @@ describe.skipIf(!hasDb)("agente de ventas (webhook → IA → WhatsApp)", () => 
         content: [
           {
             type: "text" as const,
-            text: "¡Gracias Ana! 😊\n\n¿Me confirmas tu dirección en Quito?",
+            text: aiText,
           },
         ],
         finishReason: { unified: "stop" as const, raw: "stop" },
@@ -387,6 +390,104 @@ describe.skipIf(!hasDb)("agente de ventas (webhook → IA → WhatsApp)", () => 
     const [after] = (await h.call(o.cookie, "GET", "/api/conversations")).json();
     expect(after.botPaused).toBe(true);
   });
+  describe("embudo cuando el producto se conoce a mitad de la conversación", () => {
+    const FUNNEL = ["¿Tu hijo se enferma seguido?", "¿Desde qué ciudad nos escribes?"];
+    let cookie = "";
+    let n = 0;
+    const say = async (text: string, reply: string) => {
+      llmCalls = 0;
+      aiText = reply;
+      const from = sent.length;
+      await webhook(`wamid.MID${++n}-${pnid}`, text);
+      return texts(from);
+    };
+    /** Cambia los mensajes ya guardados de esta tienda (como dueño de la base, sin RLS). */
+    const patchMessages = async (set: { hoursAgo?: number; author?: string; status?: string }) => {
+      const { db, client: pg } = createDb(process.env.MIGRATION_DATABASE_URL ?? "");
+      try {
+        const [conv] = (await h.call(cookie, "GET", "/api/conversations")).json();
+        const { messages } = schema;
+        await db
+          .update(messages)
+          .set({
+            ...(set.hoursAgo ? { createdAt: new Date(Date.now() - set.hoursAgo * 3600_000) } : {}),
+            ...(set.author ? { author: set.author } : {}),
+            ...(set.status ? { status: set.status } : {}),
+          })
+          .where(and(eq(messages.conversationId, conv.id), eq(messages.direction, "out")));
+      } finally {
+        await pg.end();
+      }
+    };
+
+    beforeEach(async () => {
+      const o = await h.owner("embudo");
+      cookie = o.cookie;
+      pnid = `${Date.now()}${Math.floor(Math.random() * 1000)}`;
+      const ch = await h.call(cookie, "POST", "/api/channels", {
+        name: "Principal",
+        phoneNumberId: pnid,
+        wabaId: "987654321",
+        accessToken: TOKEN,
+        appSecret: APP_SECRET,
+      });
+      channelId = ch.json().id;
+      const prod = await h.call(cookie, "POST", "/api/products", {
+        name: "Biokids",
+        price: "24.99",
+        currency: "USD",
+        initialMessage: FUNNEL[0],
+        entryQuestion: FUNNEL[1],
+        triggers: [{ kind: "keyword", value: "biokids" }],
+      });
+      expect(prod.statusCode, prod.body).toBe(201);
+    });
+    afterEach(() => {
+      aiText = AI_TEXT;
+    });
+
+    it("si ya conversaban responde la IA, y el embudo no sale después", async () => {
+      expect(await say("Hola", "¿En qué te ayudo?")).toEqual(["¿En qué te ayudo?"]);
+      expect(await say("Me interesa biokids", "¿Qué edad tiene?")).toEqual(["¿Qué edad tiene?"]);
+      expect(await say("8", "Son 2 gomitas al día")).toEqual(["Son 2 gomitas al día"]);
+      // Días después sigue siendo la misma conversación: tampoco recibe el texto fijo.
+      await patchMessages({ hoursAgo: 72 });
+      expect(await say("lo quiero", "¿Tu ciudad?")).toEqual(["¿Tu ciudad?"]);
+    });
+
+    it("la IA elige el producto (sin palabra clave) y sigue ella en el turno siguiente", async () => {
+      await say("Hola", "¿Qué edad tiene?");
+      const { db, client: pg } = createDb(process.env.MIGRATION_DATABASE_URL ?? "");
+      try {
+        // Lo mismo que hace la herramienta select_product.
+        const [conv] = (await h.call(cookie, "GET", "/api/conversations")).json();
+        const [prod] = (await h.call(cookie, "GET", "/api/products")).json();
+        await db
+          .update(schema.conversations)
+          .set({ productId: prod.id })
+          .where(eq(schema.conversations.id, conv.id));
+      } finally {
+        await pg.end();
+      }
+      expect(await say("8", "Son 2 gomitas al día")).toEqual(["Son 2 gomitas al día"]);
+    });
+
+    it("una charla vieja sin producto sí recibe el embudo cuando vuelve por él", async () => {
+      await say("Hola", "¿En qué te ayudo?");
+      await patchMessages({ hoursAgo: 25 });
+      expect(await say("info de biokids", "no debería usarse")).toEqual(FUNNEL);
+    });
+
+    it.each([
+      { caso: "avisos automáticos", set: { author: "sistema" } },
+      { caso: "envíos fallidos", set: { status: "fallido" } },
+    ])("no cuenta como conversar: $caso", async ({ set }) => {
+      await say("Hola", "Tu pedido va en camino");
+      await patchMessages(set);
+      expect(await say("info de biokids", "no debería usarse")).toEqual(FUNNEL);
+    });
+  });
+
   it("recordatorio a los 30 min si el cliente no responde, y se reinicia cuando escribe", async () => {
     const o = await h.owner("seguimiento");
     pnid = `${Date.now()}${Math.floor(Math.random() * 1000)}`;

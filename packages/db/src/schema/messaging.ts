@@ -121,7 +121,7 @@ export const conversations = pgTable(
     lastInboundAt: timestamp("last_inbound_at", { withTimezone: true }),
     /** Datos del pedido que va completando el agente de ventas (ver @chatea/shared/checkout). */
     checkoutState: jsonb("checkout_state").$type<Record<string, string>>().notNull().default({}),
-    /** Cuándo se envió el embudo inicial del producto (mensaje + media + pregunta). */
+    /** Cuándo se envió el embudo inicial del producto, o se omitió porque ya conversaban. */
     funnelSentAt: timestamp("funnel_sent_at", { withTimezone: true }),
     /** Por qué la IA pasó la conversación a un humano (se muestra en la bandeja). */
     handoffReason: text("handoff_reason"),

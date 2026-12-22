@@ -4,7 +4,8 @@
  * Por cada turno del cliente (ya agrupado por el scheduler):
  *   1. Guardas: bot pausado, conversación cerrada, ventana de 24 h, último mensaje no es del cliente,
  *      límite de turnos por hora.
- *   2. Embudo inicial fijo (sin IA) la primera vez que se activa un producto.
+ *   2. Embudo inicial fijo (sin IA) la primera vez que se activa un producto, salvo que ya
+ *      estuvieran conversando.
  *   3. Prompt por capas (plataforma > tienda > maestro > producto) + contexto dinámico
  *      (estado del pedido, hora local) → LLM con herramientas.
  *   4. La respuesta se parte en burbujas y se envía; cada ejecución queda en agent_runs.
@@ -13,7 +14,7 @@
  */
 import { type Database, schema, type Tx, withTenant } from "@chatea/db";
 import { type CheckoutState, storeBlock } from "@chatea/shared";
-import { and, desc, eq, gte, sql } from "drizzle-orm";
+import { and, desc, eq, gte, inArray, ne, sql } from "drizzle-orm";
 import {
   AiNotConfiguredError,
   type ModelResolver,
@@ -127,6 +128,8 @@ const historyQuery = (tx: Tx, conversationId: string) =>
 /** Turnos de IA permitidos por conversación en 1 hora antes de pasar a un humano. */
 export const MAX_TURNS_PER_HOUR = 20;
 const HISTORY_LIMIT = 40;
+/** Con una respuesta nuestra más reciente que esto, la conversación está en curso. */
+const TALKING_WINDOW_MS = 24 * 3600_000;
 const HANDOFF_LABEL = "requiere_humano";
 
 type Outcome =
@@ -215,9 +218,12 @@ async function salesTurn(
   }
 
   // ---------- Embudo inicial (sin IA) ----------
+  // Solo como primer contacto: si ya estaban conversando cuando se supo el producto, el texto
+  // fijo ignoraría lo que el cliente acaba de responder, así que sigue la IA.
   if (conv.productId && !conv.funnelSentAt) {
-    const sent = await sendFunnel(deps, tenantId, conversationId, conv.productId);
-    if (sent) return { status: "embudo" };
+    const talking = await skipFunnelIfTalking(db, tenantId, conversationId);
+    if (!talking && (await sendFunnel(deps, tenantId, conversationId, conv.productId)))
+      return { status: "embudo" };
   }
 
   // ---------- Modelo ----------
@@ -489,6 +495,39 @@ async function salesTurn(
     });
     return { status: "ok", parts: queue.length };
   }
+}
+
+/**
+ * ¿La IA o un asesor ya le escribió al cliente en las últimas 24 h? Entonces el embudo se da
+ * por resuelto (se marca) para que tampoco salga más adelante en la misma conversación.
+ * Los avisos automáticos («sistema») y los envíos fallidos no cuentan como conversar.
+ */
+async function skipFunnelIfTalking(
+  db: Database,
+  tenantId: string,
+  conversationId: string,
+): Promise<boolean> {
+  return withTenant(db, tenantId, async (tx) => {
+    const [reply] = await tx
+      .select({ id: messages.id })
+      .from(messages)
+      .where(
+        and(
+          eq(messages.conversationId, conversationId),
+          eq(messages.direction, "out"),
+          inArray(messages.author, ["ia", "humano"]),
+          ne(messages.status, "fallido"),
+          gte(messages.createdAt, new Date(Date.now() - TALKING_WINDOW_MS)),
+        ),
+      )
+      .limit(1);
+    if (!reply) return false;
+    await tx
+      .update(conversations)
+      .set({ funnelSentAt: new Date() })
+      .where(eq(conversations.id, conversationId));
+    return true;
+  });
 }
 
 /** Mensaje inicial + media "inicial" + pregunta de entrada del producto. */
