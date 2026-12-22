@@ -76,6 +76,8 @@ App «Selichat» (App ID `3759576294191402`):
 
 ## Revisión de la app (App Review)
 
+Textos por permiso, guion del video y pasos de envío: [meta-revision-messenger-instagram.md](meta-revision-messenger-instagram.md).
+
 Mientras los permisos estén en acceso estándar, solo funcionan las páginas de personas con un
 rol en la app (administradores, desarrolladores, testers). Para todas las tiendas hace falta
 **acceso avanzado** de:
