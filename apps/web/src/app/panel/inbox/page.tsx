@@ -45,6 +45,7 @@ const LIST_MAX = 500;
 
 const FILTERS = [
   { key: "todas", label: "Abiertas" },
+  { key: "no_leidos", label: "No leídos" },
   { key: "mias", label: "Mías" },
   { key: "sin_asignar", label: "Sin asignar" },
   { key: "pausadas", label: "Humano" },

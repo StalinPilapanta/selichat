@@ -8,7 +8,7 @@ import {
   OWN_STOCK_STAGES,
   orderProfit,
 } from "@chatea/shared";
-import { KanbanSquare, List, MessageCircle, Package, Plus, Store, Upload, X } from "lucide-react";
+import { KanbanSquare, MessageCircle, Package, Plus, Store, Upload, X } from "lucide-react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useCallback, useEffect, useState } from "react";
@@ -752,245 +752,15 @@ function columnTotal(list: Order[]) {
   return `${sum.toFixed(2)} ${list[0]?.currency ?? ""}`;
 }
 
-// ---------- Vista Lista ----------
-
 /**
  * Consulta de /api/orders: con búsqueda, todo el historial; si no, los días elegidos (en el
  * tablero, lo que sigue en curso siempre y lo terminado solo de esos días). null = esperar.
  */
-function ordersQuery(vista: "tablero" | "lista", range: DayRange | null, search: string) {
+function ordersQuery(vista: "tablero", range: DayRange | null, search: string) {
   const q = search.trim();
   if (q.length >= 2) return `q=${encodeURIComponent(q)}`;
   if (!range) return null;
   return `vista=${vista}&desdeDia=${range.from}&hastaDia=${range.to}`;
-}
-
-/**
- * Lista de pedidos: pestañas por estado con su contador, filtros por fecha y producto,
- * y una fila por pedido que abre el mismo panel de detalle del tablero. Pide al servidor solo
- * los pedidos del rango de fechas, así no se cargan todos de golpe.
- */
-function OrdersList({
-  match,
-  version,
-  onOpen,
-  columns,
-  range,
-  search,
-  parked,
-}: {
-  /** Pedidos por subir con un paquete igual parado en su agencia. */
-  parked: ParkedByOrder;
-  /** Días elegidos arriba (los mismos del tablero): pedidos creados en esos días. */
-  range: DayRange | null;
-  /** Búsqueda (2+ letras): en todo el historial, sin importar las fechas. */
-  search: string;
-  /** Columnas del tablero (con inventario propio suma la de apartados). */
-  columns: { title: string; stages: OrderStage[] }[];
-  /** Buscador y etapa que vienen de la página (los mismos del tablero). */
-  match: (o: Order) => boolean;
-  /** Cambia en cada «Actualizar» o cambio de un pedido: vuelve a pedir la lista. */
-  version: number;
-  onOpen: (id: string) => void;
-}) {
-  const [tab, setTab] = useState<string>("Todos");
-  const [product, setProduct] = useState("");
-  const [orders, setOrders] = useState<Order[] | null>(null);
-  const [error, setError] = useState("");
-
-  const query = ordersQuery("lista", range, search);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: version fuerza la recarga
-  useEffect(() => {
-    if (!query) return;
-    let alive = true;
-    api<Order[]>(`/api/orders?${query}`)
-      .then((r) => {
-        if (!alive) return;
-        setOrders(r);
-        setError("");
-      })
-      .catch((e) => alive && setError(errorMessage(e)));
-    return () => {
-      alive = false;
-    };
-  }, [query, version]);
-
-  const all = orders ?? [];
-  const productNames = [...new Set(all.flatMap((o) => o.items.map((i) => i.name)))].sort();
-  // Buscador y producto primero; las pestañas cuentan sobre ese resultado.
-  const filtered = all.filter(
-    (o) => match(o) && (!product || o.items.some((i) => i.name === product)),
-  );
-  const tabs = [
-    { title: "Todos", stages: null as OrderStage[] | null },
-    ...columns.map((c) => ({ title: c.title, stages: c.stages as OrderStage[] | null })),
-  ];
-  const current = tabs.find((t) => t.title === tab) ?? tabs[0];
-  const rows = current?.stages
-    ? filtered.filter((o) => current.stages?.includes(o.stage))
-    : filtered;
-  const sum = rows.reduce((acc, o) => acc + Number(o.total), 0);
-
-  return (
-    <div className="space-y-3">
-      <div className="flex flex-wrap items-center gap-2 text-sm">
-        <select
-          className="input w-auto"
-          aria-label="Producto"
-          value={product}
-          onChange={(e) => setProduct(e.target.value)}
-        >
-          <option value="">Todos los productos</option>
-          {productNames.map((n) => (
-            <option key={n} value={n}>
-              {n}
-            </option>
-          ))}
-        </select>
-        {product && (
-          <button type="button" className="btn-ghost" onClick={() => setProduct("")}>
-            Quitar producto
-          </button>
-        )}
-      </div>
-      <ErrorText>{error}</ErrorText>
-      {all.length >= 1000 && (
-        <p className="text-sm text-amber-700 dark:text-amber-400">
-          Se muestran los 1000 pedidos más recientes de estas fechas. Acorta el rango para ver el
-          resto.
-        </p>
-      )}
-
-      <div className="flex gap-1 overflow-x-auto border-b border-zinc-200 dark:border-zinc-800">
-        {tabs.map((t) => {
-          const n = t.stages
-            ? filtered.filter((o) => t.stages?.includes(o.stage)).length
-            : filtered.length;
-          const active = t.title === current?.title;
-          return (
-            <button
-              key={t.title}
-              type="button"
-              onClick={() => setTab(t.title)}
-              aria-pressed={active}
-              className={`-mb-px flex shrink-0 items-center gap-1.5 border-b-2 px-3 py-2 text-sm ${
-                active
-                  ? "border-brand-600 font-medium text-brand-800 dark:text-brand-300"
-                  : "border-transparent text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-200"
-              }`}
-            >
-              {t.title}
-              <span className="rounded-full bg-zinc-100 px-1.5 text-xs dark:bg-zinc-800">{n}</span>
-            </button>
-          );
-        })}
-      </div>
-
-      {orders === null ? (
-        <p className="py-6 text-center text-sm text-zinc-500">Cargando pedidos…</p>
-      ) : rows.length === 0 ? (
-        <p className="py-6 text-center text-sm text-zinc-500">No hay pedidos con estos filtros.</p>
-      ) : (
-        <div className="overflow-x-auto rounded-xl border border-zinc-200 dark:border-zinc-800">
-          <table className="w-full text-sm">
-            <thead className="bg-zinc-50 text-left text-xs text-zinc-500 dark:bg-zinc-900">
-              <tr>
-                <th className="px-3 py-2 font-medium">Cliente</th>
-                <th className="px-3 py-2 font-medium">Provincia - Ciudad</th>
-                <th className="px-3 py-2 font-medium">Agencia / entrega</th>
-                <th className="px-3 py-2 font-medium">Producto</th>
-                <th className="px-3 py-2 text-right font-medium">Cobro</th>
-                <th className="px-3 py-2 font-medium">Guía</th>
-                <th className="px-3 py-2 font-medium">Estado</th>
-                <th className="px-3 py-2 font-medium">Origen</th>
-                <th className="px-3 py-2 font-medium">Fecha</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-zinc-200 dark:divide-zinc-800">
-              {rows.map((o) => (
-                <tr
-                  key={o.id}
-                  onClick={() => onOpen(o.id)}
-                  className="cursor-pointer hover:bg-zinc-50 dark:hover:bg-zinc-900"
-                >
-                  <td className="px-3 py-2">
-                    <button
-                      type="button"
-                      className="text-left font-semibold text-zinc-900 hover:underline dark:text-white"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onOpen(o.id);
-                      }}
-                    >
-                      {fullName(o.customer)}
-                    </button>
-                    {o.customer.telefono && (
-                      <div className="text-xs font-medium text-zinc-800 tabular-nums dark:text-zinc-200">
-                        {displayPhone(o.customer.telefono, o.contactPhone)}
-                      </div>
-                    )}
-                    {o.conversationId && <ChatLink id={o.conversationId} className="mt-0.5" />}
-                  </td>
-                  <td className="px-3 py-2">{placeOf(o.customer)}</td>
-                  <td className="max-w-48 px-3 py-2">
-                    <div className="truncate">
-                      {o.customer.agencia ? agencyShort(o.customer.agencia) : "A domicilio"}
-                    </div>
-                  </td>
-                  <td className="max-w-64 px-3 py-2">
-                    <div className="truncate">
-                      {o.items.map((i) => `${i.quantity}× ${i.name}`).join(", ")}
-                    </div>
-                  </td>
-                  <td className="px-3 py-2 text-right whitespace-nowrap">
-                    <div>{money(o)}</div>
-                    <div className="text-xs text-zinc-500">{cobro(o)}</div>
-                    <Profit value={orderProfit(o)} currency={o.currency} />
-                  </td>
-                  <td className="px-3 py-2 whitespace-nowrap tabular-nums">
-                    {o.trackingCode ?? <span className="text-xs text-zinc-400">Sin guía</span>}
-                  </td>
-                  <td className="px-3 py-2">
-                    <div className="flex flex-wrap items-center gap-1">
-                      <StageBadge stage={o.stage} />
-                      {o.stage === "en_oficina" && <DaysInAgency since={o.stageSince} />}
-                      {o.dropiOrderId && (
-                        <span className="text-[11px] text-zinc-500">#{o.dropiOrderId}</span>
-                      )}
-                      <ParkedBadge packages={parked[o.id]} />
-                    </div>
-                    {o.uploadError && (
-                      <div className="mt-0.5 max-w-56 truncate text-[11px] text-red-600 dark:text-red-400">
-                        {o.uploadError}
-                      </div>
-                    )}
-                  </td>
-                  <td className="px-3 py-2 text-xs text-zinc-500">
-                    {o.source === "ia" ? "IA" : o.source === "web" ? "Web" : "Asesor"}
-                  </td>
-                  <td className="px-3 py-2 text-xs whitespace-nowrap text-zinc-500">
-                    {when(o.createdAt)}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-            <tfoot className="bg-zinc-50 text-sm dark:bg-zinc-900">
-              <tr>
-                <td className="px-3 py-2 text-zinc-500" colSpan={4}>
-                  {rows.length} pedido{rows.length === 1 ? "" : "s"}
-                </td>
-                <td className="px-3 py-2 text-right font-medium whitespace-nowrap">
-                  {sum.toFixed(2)} {rows[0]?.currency ?? ""}
-                  <Profit {...sumProfit(rows)} currency={rows[0]?.currency} />
-                </td>
-                <td colSpan={4} />
-              </tr>
-            </tfoot>
-          </table>
-        </div>
-      )}
-    </div>
-  );
 }
 
 /** useSearchParams necesita un Suspense para que la página se pueda prerenderizar. */
@@ -1002,7 +772,7 @@ export default function OrdersPageRoute() {
   );
 }
 
-type View = "tablero" | "lista" | "agencia";
+type View = "tablero" | "agencia";
 
 function OrdersPage() {
   const [orders, setOrders] = useState<Order[]>([]);
@@ -1015,7 +785,7 @@ function OrdersPage() {
     const t = setTimeout(() => setSearch(q), 400);
     return () => clearTimeout(t);
   }, [q]);
-  /** Fechas del tablero y la lista; se recuerdan en este equipo. */
+  /** Fechas del tablero; se recuerdan en este equipo. */
   const { range, today, setRange } = useDayRange("selichat:rangoPedidos", "30d");
   const query = ordersQuery("tablero", range, search);
   const [creating, setCreating] = useState(false);
@@ -1023,12 +793,12 @@ function OrdersPage() {
   const [only, setOnly] = useState<OrderStage[] | null>(null);
   /** Solo los pedidos a los que les faltan costos (enlace «N sin costos» del Inicio). */
   const [noCosts, setNoCosts] = useState(false);
-  /** Tablero o lista; se recuerda en este equipo. */
+  /** Tablero o «En agencia»; se recuerda en este equipo (la vista Lista ya no existe). */
   const [view, setView] = useState<View>("tablero");
   useEffect(() => {
     try {
       const saved = localStorage.getItem("selichat:vistaPedidos");
-      if (saved === "lista" || saved === "agencia") setView(saved);
+      if (saved === "agencia") setView(saved);
     } catch {}
   }, []);
   const switchView = (v: View) => {
@@ -1049,7 +819,7 @@ function OrdersPage() {
     setOnly(stages.length ? stages : null);
     const faltan = params.get("costos") === "faltan";
     setNoCosts(faltan);
-    if (faltan) setView("lista");
+    if (faltan) setView("tablero");
     const pedido = params.get("pedido");
     const nuevo = params.get("nuevo");
     if (pedido) setOpen(pedido);
@@ -1131,7 +901,6 @@ function OrdersPage() {
           {(
             [
               ["tablero", "Tablero", KanbanSquare],
-              ["lista", "Lista", List],
               ["agencia", "En agencia", Store],
             ] as const
           ).map(([k, label, Icon]) => (
@@ -1192,17 +961,6 @@ function OrdersPage() {
         </p>
       )}
       {view === "agencia" && <AgencyView version={version} query={q} onOpen={setOpen} />}
-      {view === "lista" && (
-        <OrdersList
-          match={matches}
-          version={version}
-          onOpen={setOpen}
-          columns={columns}
-          range={range}
-          search={search}
-          parked={parked}
-        />
-      )}
       {orders.length > 0 && view === "tablero" && (
         <div className="flex gap-3 overflow-x-auto pb-4">
           {columns.map((col) => {

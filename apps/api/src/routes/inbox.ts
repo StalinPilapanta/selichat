@@ -47,7 +47,7 @@ const actionStatus = (e: MessageActionError) =>
 
 const listQuery = z.object({
   filter: z
-    .enum(["todas", "mias", "sin_asignar", "pausadas", "cerradas", "archivadas"])
+    .enum(["todas", "no_leidos", "mias", "sin_asignar", "pausadas", "cerradas", "archivadas"])
     .default("todas"),
   q: z.string().trim().max(80).optional(),
   /** Página siguiente: `sortAt` e `id` del último chat ya cargado. */
@@ -233,6 +233,8 @@ export async function inboxRoutes(
       filter === "mias" ? eq(conversations.assignedUserId, req.ctx.userId) : undefined,
       filter === "sin_asignar" ? isNull(conversations.assignedUserId) : undefined,
       filter === "pausadas" ? eq(conversations.botPaused, true) : undefined,
+      // Abiertas con mensajes del cliente que nadie vio todavía.
+      filter === "no_leidos" ? sql`${conversations.unreadCount} > 0` : undefined,
       before
         ? beforeId
           ? sql`(${sortAt}, ${conversations.id}) < (${before}::timestamptz, ${beforeId}::uuid)`

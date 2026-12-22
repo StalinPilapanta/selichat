@@ -261,8 +261,17 @@ describe.skipIf(!hasDb)("WhatsApp + bandeja", () => {
     const detail = (await h.call(owner.cookie, "GET", `/api/conversations/${list[0].id}`)).json();
     expect(detail).toMatchObject({ productName: "Mega Red", ctwaClid: "clid-9" });
 
+    // Filtro «No leídos»: aparece mientras tenga mensajes sin ver.
+    const unread = (
+      await h.call(owner.cookie, "GET", "/api/conversations?filter=no_leidos")
+    ).json();
+    expect(unread.map((c: { id: string }) => c.id)).toEqual([list[0].id]);
+
     await h.call(owner.cookie, "POST", `/api/conversations/${list[0].id}/read`);
     expect((await h.call(owner.cookie, "GET", "/api/conversations")).json()[0].unreadCount).toBe(0);
+    expect(
+      (await h.call(owner.cookie, "GET", "/api/conversations?filter=no_leidos")).json(),
+    ).toEqual([]);
   });
 
   it("producto por palabra clave: gana la coincidencia más larga", async () => {

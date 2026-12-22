@@ -54,6 +54,8 @@ type AgencyOrder = {
   dropiOrderId: string | null;
   profit: number | null;
   city: string;
+  /** Provincia de la agencia. */
+  province?: string;
   days: number | null;
   left: number | null;
   status: PickupStatus;
@@ -203,6 +205,14 @@ function relative(d: string) {
   if (diff === 1) return `mañana ${hm}`;
   return when(d);
 }
+
+/** «SAN MIGUEL DE BOLIVAR» → «San Miguel de Bolivar» (como se lee en la ficha). */
+const placeName = (s: string) =>
+  s
+    .toLowerCase()
+    .replace(/_/g, " ")
+    .replace(/(^|\s)(\p{L})/gu, (_m, sp: string, c: string) => sp + c.toUpperCase())
+    .replace(/\s(De|Del|La|Las|Los|Y)\b/g, (m) => m.toLowerCase());
 
 function Row({
   o,
@@ -393,6 +403,16 @@ function Row({
         <div className="min-w-0 text-sm">
           <div className="font-medium">{o.city || o.agencyName}</div>
           {o.city && o.agencyName && <div className="text-xs text-zinc-500">{o.agencyName}</div>}
+          {(o.province || o.city) && (
+            <div className="text-xs text-zinc-600 dark:text-zinc-300">
+              {[
+                o.province && `Provincia: ${placeName(o.province)}`,
+                o.city && `Ciudad: ${placeName(o.city)}`,
+              ]
+                .filter(Boolean)
+                .join(" · ")}
+            </div>
+          )}
           {o.agencyAddress && (
             <div className="text-xs text-zinc-500 dark:text-zinc-400">{o.agencyAddress}</div>
           )}

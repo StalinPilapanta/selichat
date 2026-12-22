@@ -78,6 +78,8 @@ export interface AgencyOrder {
   /** Ganancia sin envío ni proveedor (null si no se conocen los costos). */
   profit: number | null;
   city: string;
+  /** Provincia de la agencia (o del cliente si la agencia no está en el directorio). */
+  province: string;
   arrivedAt: string | null;
   days: number | null;
   /** Días que quedan antes de la devolución. */
@@ -175,6 +177,7 @@ export async function listAgencyOrders(
       dropiOrderId: o.dropiOrderId,
       profit: orderProfit(o),
       city: ag?.ciudad ?? o.customer.ciudad ?? "",
+      province: ag?.provincia ?? o.customer.provincia ?? "",
       arrivedAt: arrived,
       days,
       left,
