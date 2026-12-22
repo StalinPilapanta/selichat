@@ -19,6 +19,8 @@ export type ParkedPackage = {
   days: number;
   total: string;
   cashOnDelivery: boolean;
+  /** El paquete trae otros adicionales (regalo de la oferta) que los de este pedido. */
+  extrasDiffer?: boolean;
 };
 
 type ReassignResult = {
@@ -26,6 +28,7 @@ type ReassignResult = {
   total: string;
   previousTotal: string;
   priceChanged: boolean;
+  extrasDiffer?: boolean;
   notified: boolean;
   previousNotified: boolean | null;
 };
@@ -54,6 +57,7 @@ export async function reassign(p: {
         ? `No se pudo avisar a ${p.fromName} (sin chat o fuera de 24 h sin plantilla): escríbele para que no vaya a la agencia.`
         : "",
     r.priceChanged ? `La agencia cobra ${money(r.total)}.` : "",
+    r.extrasDiffer ? "El pedido quedó con el regalo que trae el paquete." : "",
   ]
     .filter(Boolean)
     .join(" ");
@@ -70,6 +74,7 @@ export function ReassignConfirm({
   guideTotal,
   orderTotal,
   notifyDefault,
+  extrasDiffer = false,
   busy,
   onConfirm,
   onCancel,
@@ -80,6 +85,8 @@ export function ReassignConfirm({
   guideTotal: string;
   orderTotal: string;
   notifyDefault: boolean;
+  /** El paquete trae otro regalo/adicional que el que tenía el pedido nuevo. */
+  extrasDiffer?: boolean;
   busy: boolean;
   onConfirm: (notifyPrevious: boolean) => void;
   onCancel: () => void;
@@ -101,6 +108,12 @@ export function ReassignConfirm({
           <li className="font-medium text-amber-700 dark:text-amber-400">
             La agencia cobra {money(guideTotal)} (valor de la guía) y el pedido de {to} es de{" "}
             {money(orderTotal)}: el pedido queda con {money(guideTotal)}.
+          </li>
+        )}
+        {extrasDiffer && (
+          <li className="font-medium text-amber-700 dark:text-amber-400">
+            Mismo producto, pero el regalo o producto adicional del paquete es otro que el del
+            pedido de {to}: {to} recibe lo que trae el paquete.
           </li>
         )}
       </ul>
@@ -156,6 +169,7 @@ export function ParkedBadge({ packages }: { packages?: ParkedPackage[] }) {
       <PackageOpen className="mt-px size-3 shrink-0" />
       <span>
         Hay uno igual en agencia · {p.name}, {p.days} d{more > 0 ? ` (+${more})` : ""}
+        {p.extrasDiffer ? " · otro regalo" : ""}
       </span>
     </span>
   );
@@ -258,6 +272,7 @@ export function ParkedPackages({
                 guideTotal={p.total}
                 orderTotal={total}
                 notifyDefault={notifyDefault}
+                extrasDiffer={p.extrasDiffer}
                 busy={busy}
                 onConfirm={(notify) => use(p, notify)}
                 onCancel={() => setAsking(null)}

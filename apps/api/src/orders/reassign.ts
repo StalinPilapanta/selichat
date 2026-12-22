@@ -31,21 +31,33 @@ const TAKEN: PickupStatus[] = ["confirmo", "retirado"];
 export const agencyKey = (registro: string | null | undefined) =>
   (registro ?? "").split("---")[0]?.trim().toUpperCase() ?? "";
 
-/** Lo que va en el paquete: producto, variante y cantidad de cada línea, sin precios. */
-export function packageKey(items: OrderRow["items"]): string {
+/**
+ * Lo que va en el paquete: producto, variante y cantidad de cada línea, sin precios. Con
+ * `withExtras: false`, sin los adicionales de Dropi (el regalo de la oferta).
+ */
+export function packageKey(items: OrderRow["items"], withExtras = true): string {
   return items
     .map((i) => {
       const id = i.dropiProductId || i.productId || i.name.trim().toLowerCase();
       const variant = i.dropiVariationId || i.variant?.trim().toLowerCase() || "";
-      const extras = (i.dropiExtras ?? [])
-        .map((e) => `${e.dropiProductId}:${e.dropiVariationId ?? ""}x${e.quantity}`)
-        .sort()
-        .join("+");
+      const extras = withExtras
+        ? (i.dropiExtras ?? [])
+            .map((e) => `${e.dropiProductId}:${e.dropiVariationId ?? ""}x${e.quantity}`)
+            .sort()
+            .join("+")
+        : "";
       return `${id}:${variant}x${i.dropiQuantity ?? i.quantity}${extras ? `+${extras}` : ""}`;
     })
     .sort()
     .join("|");
 }
+
+/**
+ * ¿Los adicionales (regalo de la oferta) del paquete son otros que los del pedido? El paquete
+ * sirve igual (mismo producto): el asesor lo ve antes de reasignar.
+ */
+export const extrasDiffer = (pkg: OrderRow["items"], order: OrderRow["items"]) =>
+  packageKey(pkg) !== packageKey(order);
 
 export interface ParkedPackage {
   orderId: string;
@@ -57,6 +69,8 @@ export interface ParkedPackage {
   /** Lo que cobra la agencia (valor de la guía). */
   total: string;
   cashOnDelivery: boolean;
+  /** El paquete trae otros adicionales (regalo de la oferta) que los de este pedido. */
+  extrasDiffer: boolean;
 }
 
 interface Parked {
@@ -133,9 +147,9 @@ async function parkedPackages(tx: Tx, minDays: number, now: number): Promise<Par
 const fits = (p: OrderRow, o: OrderRow) =>
   p.id !== o.id &&
   agencyKey(p.customer.agencia) === agencyKey(o.customer.agencia) &&
-  packageKey(p.items) === packageKey(o.items);
+  packageKey(p.items, false) === packageKey(o.items, false);
 
-const asParked = (p: Parked): ParkedPackage => {
+const asParked = (p: Parked, o: OrderRow): ParkedPackage => {
   const ag = agencyFromRegistro(p.o.customer.agencia);
   return {
     orderId: p.o.id,
@@ -146,6 +160,7 @@ const asParked = (p: Parked): ParkedPackage => {
     days: p.days,
     total: p.o.total,
     cashOnDelivery: p.o.rateType === "CON RECAUDO",
+    extrasDiffer: extrasDiffer(p.o.items, o.items),
   };
 };
 
@@ -169,7 +184,7 @@ export async function parkedPackagesFor(
   return (await parkedPackages(tx, minDays, now))
     .filter((p) => fits(p.o, order))
     .sort((a, b) => b.days - a.days)
-    .map(asParked);
+    .map((p) => asParked(p, order));
 }
 
 export interface WaitingOrder {
@@ -177,6 +192,8 @@ export interface WaitingOrder {
   name: string;
   total: string;
   createdAt: string;
+  /** El paquete trae otros adicionales (regalo de la oferta) que los de este pedido. */
+  extrasDiffer: boolean;
 }
 
 /**
@@ -210,6 +227,7 @@ export async function waitingOrdersByPackage(
           name: fullName(o),
           total: o.total,
           createdAt: o.createdAt.toISOString(),
+          extrasDiffer: extrasDiffer(p.o.items, o.items),
         })),
       );
   }
@@ -234,7 +252,11 @@ export async function parkedByOrder(
   ).filter(reusable);
   for (const o of local) {
     const list = parked.filter((p) => fits(p.o, o));
-    if (list.length) out.set(o.id, list.map(asParked));
+    if (list.length)
+      out.set(
+        o.id,
+        list.map((p) => asParked(p, o)),
+      );
   }
   return out;
 }
@@ -268,6 +290,7 @@ export async function reassignPackage(
 
   const guia = from.trackingCode ? `guía ${from.trackingCode}` : `orden #${from.dropiOrderId}`;
   const priceChanged = Number(to.total) !== Number(from.total);
+  const otherExtras = extrasDiffer(from.items, to.items);
   const fromName = fullName(from);
   const toName = fullName(to);
   const who = by.name || "Equipo";
@@ -322,6 +345,8 @@ export async function reassignPackage(
       uploadedAt: from.uploadedAt ?? now,
       total: from.total,
       rateType: from.rateType,
+      // Lo que retira es lo del paquete (con su regalo), no lo que tenía el pedido nuevo.
+      items: from.items,
       customer: { ...to.customer, agencia: from.customer.agencia },
       uploadError: null,
       pickup: null,
@@ -346,10 +371,14 @@ export async function reassignPackage(
       priceChanged
         ? ` La agencia cobra $${Number(from.total).toFixed(2)} (valor de la guía); el pedido era de $${Number(to.total).toFixed(2)}.`
         : "",
+      otherExtras
+        ? " El paquete trae los productos adicionales (regalo) del otro pedido, no los de este: el pedido queda con lo que hay en el paquete."
+        : "",
     ].join(""),
     payload: {
       reasignado: { from: from.id, dropiOrderId: from.dropiOrderId },
       totalAnterior: to.total,
+      ...(otherExtras ? { itemsAnteriores: to.items } : {}),
       by: by.id,
     },
   });
@@ -362,5 +391,6 @@ export async function reassignPackage(
     total: from.total,
     previousTotal: to.total,
     priceChanged,
+    extrasDiffer: otherExtras,
   };
 }

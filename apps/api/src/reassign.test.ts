@@ -2,7 +2,7 @@ import { createDb, schema, withTenant } from "@chatea/db";
 import { eq } from "drizzle-orm";
 import type { FastifyInstance } from "fastify";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { agencyKey, packageKey } from "./orders/reassign.js";
+import { agencyKey, extrasDiffer, packageKey } from "./orders/reassign.js";
 import { client, hasDb, testApp } from "./test-helpers.js";
 import { sign } from "./whatsapp/signature.js";
 
@@ -37,6 +37,16 @@ describe("paquete parado: reglas", () => {
     const a = item({});
     const b = item({ dropiProductId: "888", name: "Colágeno", quantity: 1 });
     expect(packageKey([a, b])).toBe(packageKey([b, a]));
+    // Otro regalo de la oferta (adicional de Dropi): sirve igual, pero se avisa.
+    const gift = (id: string) => [
+      item({
+        dropiExtras: [{ dropiProductId: id, dropiVariationId: null, quantity: 1, price: "0.10" }],
+      }),
+    ];
+    expect(packageKey(gift("61592"), false)).toBe(packageKey(gift("111484"), false));
+    expect(packageKey(gift("61592"), false)).toBe(packageKey([item({})], false));
+    expect(extrasDiffer(gift("61592"), gift("111484"))).toBe(true);
+    expect(extrasDiffer(gift("61592"), gift("61592"))).toBe(false);
   });
 });
 
@@ -163,6 +173,47 @@ describe.skipIf(!hasDb)("paquete parado: reasignar a un pedido nuevo", () => {
     };
     return { o, newOrder, arrive, row };
   }
+
+  it("mismo producto con otro regalo: se ofrece, se avisa y el pedido queda con el del paquete", async () => {
+    const { o, newOrder, arrive, row } = await store("parado-regalo");
+    const gift = (id: string, price: string) => ({
+      dropiExtras: [{ dropiProductId: id, dropiVariationId: null, quantity: 1, price }],
+    });
+    const setGift = (id: string, extra: ReturnType<typeof gift>) =>
+      withTenant(db, o.org.id, async (tx) => {
+        const [r] = await tx.select().from(schema.orders).where(eq(schema.orders.id, id));
+        if (!r) throw new Error("sin pedido");
+        await tx
+          .update(schema.orders)
+          .set({ items: r.items.map((i) => ({ ...i, ...extra })) })
+          .where(eq(schema.orders.id, id));
+      });
+    // Armando (regalo 61592) no retira; el pedido nuevo tiene otro regalo (111484).
+    const armando = (await newOrder("Armando", "0991140001")).order.id as string;
+    await setGift(armando, gift("61592", "0.10"));
+    await arrive(armando, 5, "8503091");
+    const nuevo = (await newOrder("Rosa", "0991140002")).order.id as string;
+    await setGift(nuevo, gift("111484", "8.00"));
+
+    const parked = (await h.call(o.cookie, "GET", `/api/orders/${nuevo}/parked`)).json();
+    expect(parked.packages).toMatchObject([{ orderId: armando, extrasDiffer: true }]);
+    const board = (await h.call(o.cookie, "GET", "/api/orders/parked-packages")).json();
+    expect(board.byOrder[nuevo]).toMatchObject([{ orderId: armando, extrasDiffer: true }]);
+    const view = (await h.call(o.cookie, "GET", "/api/orders/agency")).json();
+    expect(view.orders.find((x: { id: string }) => x.id === armando).waiting).toMatchObject([
+      { orderId: nuevo, extrasDiffer: true },
+    ]);
+
+    const r = await h.call(o.cookie, "POST", `/api/orders/${nuevo}/reassign`, {
+      fromOrderId: armando,
+    });
+    expect(r.statusCode, r.body).toBe(200);
+    expect(r.json()).toMatchObject({ extrasDiffer: true, trackingCode: "G8503091" });
+    // Lo que retira es lo del paquete: el pedido queda con el regalo de Armando.
+    const after = await row(nuevo);
+    expect(after.items[0]?.dropiExtras?.[0]?.dropiProductId).toBe("61592");
+    expect(after.dropiOrderId).toBe("8503091");
+  });
 
   it("el pedido nuevo usa el paquete, hereda la guía y la llegada, y el parado se cancela", async () => {
     const { o, newOrder, arrive, row } = await store("parado");

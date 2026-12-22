@@ -75,7 +75,14 @@ type AgencyOrder = {
   nextAt: string | null;
   due: boolean;
   /** Pedidos nuevos (aún sin subir) para esta agencia con el mismo producto. */
-  waiting?: { orderId: string; name: string; total: string; createdAt: string }[];
+  waiting?: {
+    orderId: string;
+    name: string;
+    total: string;
+    createdAt: string;
+    /** El paquete trae otro regalo/adicional que el de ese pedido. */
+    extrasDiffer?: boolean;
+  }[];
 };
 type Summary = {
   total: number;
@@ -571,6 +578,7 @@ function Row({
                 guideTotal={o.total}
                 orderTotal={giving.total}
                 notifyDefault={notifyPreviousDefault}
+                extrasDiffer={giving.extrasDiffer}
                 busy={busy}
                 onConfirm={(notify) => giveTo(giving, notify)}
                 onCancel={() => setGiving(null)}
