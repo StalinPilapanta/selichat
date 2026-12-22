@@ -12,13 +12,16 @@ pantalla como **Conexión avanzada**.
 
 1. La web pide `GET /api/meta-channels/facebook` (`appId`, `configId`). Si el API no tiene
    `META_MSG_CONFIG_ID`, responde 404 y el botón no aparece.
-2. Se carga el SDK de Facebook y se abre `FB.login` con `config_id` y `response_type: code`.
-3. La web envía el `code` a `POST /api/meta-channels/facebook` (solo dueño o admin).
+2. Se carga el SDK de Facebook y se abre `FB.login` con `config_id`. La configuración usa
+   **token de usuario**, así que el popup entrega el token directamente (`authResponse.accessToken`).
+   Un `code` de esta configuración no se puede canjear sin el `redirect_uri` interno del SDK.
+3. La web envía el token a `POST /api/meta-channels/facebook` (solo dueño o admin). El endpoint
+   también acepta `code` para una configuración con token de usuario del sistema.
 4. El API:
-   1. Cambia el `code` por el token (`oauth/access_token`). Si el código venció o ya se usó,
-      responde `400 codigo_invalido`.
-   2. Comprueba con `debug_token` que el token es de la app de Selichat. Lee en
-      `granular_scopes.target_ids` qué páginas marcó la tienda.
+   1. Si recibe `code`, lo cambia por el token (`oauth/access_token`). Si Meta lo rechaza,
+      registra su mensaje en el log y responde `400 codigo_invalido`.
+   2. Comprueba siempre con `debug_token` que el token es válido y de la app de Selichat (si no,
+      `400 codigo_invalido`). Lee en `granular_scopes.target_ids` qué páginas marcó la tienda.
    3. Pide las páginas con su token de página (`me/accounts`). Si una página elegida no
       aparece ahí (por ejemplo, con un usuario del sistema), la pide por id.
    4. Conecta cada página que no esté ya en Selichat: un canal `messenger` y otro `instagram`
@@ -56,10 +59,10 @@ App «Selichat» (App ID `3759576294191402`):
    (`instagram_basic`, `instagram_manage_messages`).
 2. **Facebook Login for Business → Configuraciones → Crear configuración**:
    - Nombre: «Selichat Messenger e Instagram».
-   - Tipo de token: **token de acceso de usuario del sistema**, con vencimiento **Nunca**. Si no
-     aparece, usa el token de usuario: el API lo cambia por uno de 60 días y los tokens de
-     página que salen de él no vencen.
-   - Activos: Páginas e Instagram.
+   - Tipo de token: **token de acceso de usuario** (sirve también para tiendas sin portafolio
+     comercial). El API lo cambia por uno de 60 días y los tokens de página que salen de él no
+     vencen.
+   - Creada el 21 dic 2026: «Selichat Messenger Instagram», ID `1181323381013830`.
    - Permisos: `pages_messaging`, `pages_manage_metadata`, `pages_show_list`,
      `instagram_basic`, `instagram_manage_messages`, `business_management`.
    - Copia el **ID de configuración**.

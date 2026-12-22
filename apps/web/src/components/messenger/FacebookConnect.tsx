@@ -71,8 +71,10 @@ export function FacebookConnect({
     setProgress("Elige tu página (y tu Instagram) en la ventana de Facebook…");
     fb.login(
       (response) => {
-        const code = response.authResponse?.code;
-        if (!code) {
+        // La configuración usa token de usuario: el popup lo entrega directo y el API comprueba
+        // con Meta que es de la app de Selichat antes de usarlo.
+        const accessToken = response.authResponse?.accessToken;
+        if (!accessToken) {
           setBusy(false);
           setProgress("");
           setError("No se completó la conexión con Facebook. Vuelve a intentarlo.");
@@ -81,7 +83,7 @@ export function FacebookConnect({
         setProgress("Conectando tus páginas con Selichat…");
         api<FacebookConnectResult>("/api/meta-channels/facebook", {
           method: "POST",
-          body: { code, instagram: withIg },
+          body: { accessToken, instagram: withIg },
         })
           .then((r) => {
             setProgress("");
@@ -93,7 +95,7 @@ export function FacebookConnect({
           })
           .finally(() => setBusy(false));
       },
-      { config_id: settings.configId, response_type: "code", override_default_response_type: true },
+      { config_id: settings.configId },
     );
   }
 

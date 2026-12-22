@@ -333,7 +333,7 @@ describe.skipIf(!hasDb)(
         return Response.json({
           data: {
             is_valid: true,
-            app_id: SELICHAT_APP,
+            app_id: url.includes("otra-app") ? "123" : SELICHAT_APP,
             granular_scopes: [{ scope: "pages_messaging", target_ids: chosen }],
           },
         });
@@ -437,10 +437,17 @@ describe.skipIf(!hasDb)(
         ),
       ).toBe(true);
 
-      // Tienda B: su página no sale en me/accounts; se pide por id.
+      // Un token de usuario de otra app no sirve.
       chosen = [PAGE_B];
+      const foreign = await h.call(b.cookie, "POST", "/api/meta-channels/facebook", {
+        accessToken: "EAAG-token-de-otra-app-1234",
+      });
+      expect(foreign.json().error).toBe("codigo_invalido");
+
+      // Tienda B entrega el token del popup (configuración con token de usuario); su página no
+      // sale en me/accounts y se pide por id.
       const rb = await h.call(b.cookie, "POST", "/api/meta-channels/facebook", {
-        code: "codigo-b-123456",
+        accessToken: "EAAG-token-de-usuario-B-1234",
       });
       expect(rb.statusCode, rb.body).toBe(201);
       expect(rb.json().channels.map((c: { accountId: string }) => c.accountId)).toEqual([PAGE_B]);

@@ -23,7 +23,10 @@ export type EmbeddedSignupResult = {
   register: StepResult;
 };
 
-export type FbLoginResponse = { authResponse?: { code?: string } | null; status?: string };
+export type FbLoginResponse = {
+  authResponse?: { code?: string; accessToken?: string } | null;
+  status?: string;
+};
 export type FbSdk = {
   init: (o: Record<string, unknown>) => void;
   login: (cb: (r: FbLoginResponse) => void, o: Record<string, unknown>) => void;

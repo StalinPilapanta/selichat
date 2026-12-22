@@ -52,12 +52,16 @@ const connectBody = credentials.extend({
   instagram: z.boolean().default(true),
 });
 
-const facebookBody = z.object({
-  /** Código del popup de Facebook (dura 5 minutos, un solo uso). */
-  code: z.string().trim().min(10).max(2000),
-  /** También conectar el Instagram vinculado a cada página. */
-  instagram: z.boolean().default(true),
-});
+const facebookBody = z
+  .object({
+    /** Token de usuario que entrega el popup de Facebook (configuración con token de usuario). */
+    accessToken: z.string().trim().min(20).max(2000).optional(),
+    /** Código del popup (configuración con token de usuario del sistema; dura 5 minutos). */
+    code: z.string().trim().min(10).max(2000).optional(),
+    /** También conectar el Instagram vinculado a cada página. */
+    instagram: z.boolean().default(true),
+  })
+  .refine((b) => b.accessToken || b.code, { message: "falta accessToken o code" });
 
 /** Permisos cuyo `target_ids` dice qué páginas compartió la tienda en el popup. */
 const PAGE_SCOPES = ["pages_messaging", "pages_manage_metadata", "pages_show_list"];
@@ -533,23 +537,35 @@ export async function metaChannelRoutes(
     const appApi = api(`${appId}|${appSecret}`);
 
     let token: string;
-    try {
-      token = await appApi.exchangeCode(appId, appSecret, body.data.code);
-    } catch (e) {
-      const m = e as MetaError;
-      if (m.status !== 0 && m.status < 500)
-        return reply.code(400).send({
-          error: "codigo_invalido",
-          detail:
-            "Facebook no aceptó la autorización: venció (dura 5 minutos) o ya se usó. Vuelve a pulsar «Conectar con Facebook».",
-        });
-      return reply.code(502).send(metaError(e));
-    }
-    const dbg = await appApi.debugToken(token).catch(() => null);
-    if (dbg && (dbg.is_valid === false || (dbg.app_id && dbg.app_id !== appId)))
+    if (body.data.accessToken) token = body.data.accessToken;
+    else
+      try {
+        token = await appApi.exchangeCode(appId, appSecret, body.data.code ?? "");
+      } catch (e) {
+        const m = e as MetaError;
+        // El mensaje de Meta no lleva secretos: sirve para saber por qué rechazó el código.
+        req.log.warn(
+          { status: m.status, code: m.code, subcode: m.subcode, err: m.message },
+          "Meta rechazó el código de «Conectar con Facebook»",
+        );
+        if (m.status !== 0 && m.status < 500)
+          return reply.code(400).send({
+            error: "codigo_invalido",
+            detail:
+              "Facebook no aceptó la autorización: venció (dura 5 minutos) o ya se usó. Vuelve a pulsar «Conectar con Facebook».",
+          });
+        return reply.code(502).send(metaError(e));
+      }
+    // El token viene del navegador o de Meta: siempre se comprueba que es válido y de Selichat.
+    const dbg = await appApi.debugToken(token).catch((e: MetaError) => {
+      req.log.warn({ err: e.message }, "debug_token falló en «Conectar con Facebook»");
+      return null;
+    });
+    if (!dbg || dbg.is_valid === false || dbg.app_id !== appId)
       return reply.code(400).send({
         error: "codigo_invalido",
-        detail: "Meta entregó un token que no es válido para Selichat. Vuelve a conectar.",
+        detail:
+          "Facebook entregó una autorización que no es válida para Selichat. Vuelve a pulsar «Conectar con Facebook».",
       });
     // Páginas que la tienda eligió en el popup (si Meta las informa).
     const chosen = [
