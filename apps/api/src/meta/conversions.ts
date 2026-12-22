@@ -27,7 +27,10 @@ export const MAX_ATTEMPTS = 3;
  * cada pedido se intenta de nuevo una vez para guardar por qué lo rechaza Meta.
  */
 const ERROR_LOG_V = "2";
-/** «Parámetro inválido»: el mismo pedido fallaría igual, no se reintenta. */
+/**
+ * «Parámetro inválido»: el mismo pedido fallaría igual, no se reintenta… hasta que la tienda
+ * cambie la página (el error más común: page_id que no corresponde a su WhatsApp).
+ */
 const INVALID_PARAM = 100;
 /** Meta rechaza eventos de más de 7 días: los pedidos viejos no se intentan. */
 const MAX_AGE_MS = 7 * 24 * 3600_000;
@@ -97,7 +100,8 @@ export async function reportTenant(deps: MetaDeps, tenantId: string, now = new D
                 and e.source = 'meta' and e.stage = 'error'
                 and e.payload->>'mode' = ${cfg.mode}
                 and e.payload->>'v' = ${ERROR_LOG_V}
-                and e.payload->>'code' = ${String(INVALID_PARAM)})`,
+                and e.payload->>'code' = ${String(INVALID_PARAM)}
+                and coalesce(e.payload->>'pageId', '') = ${cfg.pageId ?? ""})`,
         ),
       )
       .orderBy(desc(orders.updatedAt))
@@ -141,6 +145,8 @@ export async function reportTenant(deps: MetaDeps, tenantId: string, now = new D
           mode: cfg.mode,
           v: ERROR_LOG_V,
           via: contact?.ctwaClid ? "anuncio" : "telefono",
+          // Con otra página se vuelve a intentar (ver INVALID_PARAM).
+          pageId: cfg.pageId ?? "",
           code: g?.code != null ? String(g.code) : null,
           subcode: g?.detail.subcode ?? null,
           fbtraceId: g?.detail.fbtraceId ?? null,

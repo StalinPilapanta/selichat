@@ -275,6 +275,10 @@ describe.skipIf(!hasDb)("Ventas reportadas a Meta (por tienda)", () => {
     expect(r.recent[0].message).toContain("subcódigo 2804050, fbtrace AbC123");
     // Ya no se intenta: el pedido fallaría igual.
     expect(await reportTenant({ db, wa }, tenant())).toEqual({ sent: 0, failed: 0 });
+    // La tienda corrige la página: se vuelve a intentar y esta vez se reporta.
+    const fixed = await settings({ mode: "real", confirmedNoDuplicates: true, pageId: "1463105" });
+    expect(fixed.statusCode, fixed.body).toBe(200);
+    expect(await reportTenant({ db, wa }, tenant())).toEqual({ sent: 1, failed: 0 });
   });
 
   it("apagado no envía nada y otra tienda no ve nada", async () => {
