@@ -22,6 +22,13 @@ export interface MetaDeps {
 
 /** Intentos fallidos por pedido antes de dejarlo (queda el error visible en el pedido). */
 export const MAX_ATTEMPTS = 3;
+/**
+ * Versión del registro de errores. Los errores anteriores (sin el detalle de Meta) no cuentan:
+ * cada pedido se intenta de nuevo una vez para guardar por qué lo rechaza Meta.
+ */
+const ERROR_LOG_V = "2";
+/** «Parámetro inválido»: el mismo pedido fallaría igual, no se reintenta. */
+const INVALID_PARAM = 100;
 /** Meta rechaza eventos de más de 7 días: los pedidos viejos no se intentan. */
 const MAX_AGE_MS = 7 * 24 * 3600_000;
 
@@ -34,7 +41,12 @@ export function metaErrorText(e: unknown) {
     if (e.tokenInvalid) return "El token de WhatsApp venció o no es válido. Vuelve a conectarlo.";
     if (noPermission(e))
       return "El token no tiene el permiso whatsapp_business_manage_events. Genéralo de nuevo con ese permiso.";
-    return `Meta respondió: ${e.message}`;
+    const d = e.detail;
+    const why = [d.userTitle, d.userMessage].filter(Boolean).join(": ");
+    const ids = [d.subcode && `subcódigo ${d.subcode}`, d.fbtraceId && `fbtrace ${d.fbtraceId}`]
+      .filter(Boolean)
+      .join(", ");
+    return `Meta respondió: ${e.message}${why ? ` — ${why}` : ""}${ids ? ` (${ids})` : ""}`;
   }
   return e instanceof Error ? e.message : "Error desconocido";
 }
@@ -79,7 +91,13 @@ export async function reportTenant(deps: MetaDeps, tenantId: string, now = new D
                 and e.payload->>'mode' = ${cfg.mode})`,
           sql`(select count(*) from ${orderEvents} e where e.order_id = ${orders.id}
                 and e.source = 'meta' and e.stage = 'error'
-                and e.payload->>'mode' = ${cfg.mode}) < ${MAX_ATTEMPTS}`,
+                and e.payload->>'mode' = ${cfg.mode}
+                and e.payload->>'v' = ${ERROR_LOG_V}) < ${MAX_ATTEMPTS}`,
+          sql`not exists (select 1 from ${orderEvents} e where e.order_id = ${orders.id}
+                and e.source = 'meta' and e.stage = 'error'
+                and e.payload->>'mode' = ${cfg.mode}
+                and e.payload->>'v' = ${ERROR_LOG_V}
+                and e.payload->>'code' = ${String(INVALID_PARAM)})`,
         ),
       )
       .orderBy(desc(orders.updatedAt))
@@ -113,7 +131,22 @@ export async function reportTenant(deps: MetaDeps, tenantId: string, now = new D
       });
     } catch (e) {
       failed++;
-      await log(deps, tenantId, order.id, "error", { mode: cfg.mode }, metaErrorText(e));
+      const g = e instanceof GraphError ? e : null;
+      await log(
+        deps,
+        tenantId,
+        order.id,
+        "error",
+        {
+          mode: cfg.mode,
+          v: ERROR_LOG_V,
+          via: contact?.ctwaClid ? "anuncio" : "telefono",
+          code: g?.code != null ? String(g.code) : null,
+          subcode: g?.detail.subcode ?? null,
+          fbtraceId: g?.detail.fbtraceId ?? null,
+        },
+        metaErrorText(e),
+      );
       // Token inválido o sin permiso: fallaría igual con todos los pedidos de la tienda.
       if (e instanceof GraphError && (e.tokenInvalid || noPermission(e))) break;
     }

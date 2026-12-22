@@ -2,11 +2,20 @@
  * Cliente mínimo de la Graph API de WhatsApp Cloud.
  * Docs: developers.facebook.com/docs/whatsapp/cloud-api
  */
+/** Lo que Meta explica además del mensaje corto («Invalid parameter» no dice cuál). */
+export interface GraphErrorDetail {
+  subcode?: number;
+  userTitle?: string;
+  userMessage?: string;
+  fbtraceId?: string;
+}
+
 export class GraphError extends Error {
   constructor(
     public status: number,
     public code: number | undefined,
     message: string,
+    public detail: GraphErrorDetail = {},
   ) {
     super(message);
   }
@@ -57,14 +66,23 @@ export class Graph {
       throw new GraphError(0, undefined, `Meta no respondió: ${e.name}`);
     });
     const data = (await res.json().catch(() => ({}))) as {
-      error?: { message?: string; code?: number };
+      error?: {
+        message?: string;
+        code?: number;
+        error_subcode?: number;
+        error_user_title?: string;
+        error_user_msg?: string;
+        fbtrace_id?: string;
+      };
     };
     if (!res.ok || data.error) {
-      throw new GraphError(
-        res.status,
-        data.error?.code,
-        data.error?.message ?? `HTTP ${res.status}`,
-      );
+      const e = data.error;
+      throw new GraphError(res.status, e?.code, e?.message ?? `HTTP ${res.status}`, {
+        subcode: e?.error_subcode,
+        userTitle: e?.error_user_title,
+        userMessage: e?.error_user_msg,
+        fbtraceId: e?.fbtrace_id,
+      });
     }
     return data as T;
   }

@@ -47,7 +47,14 @@ describe("evento de venta para Meta", () => {
 function fakeMeta() {
   const events: Record<string, unknown>[] = [];
   let datasetExists = false;
-  let failEvents: { code: number; message: string } | null = null;
+  let failEvents: {
+    code: number;
+    message: string;
+    error_subcode?: number;
+    error_user_title?: string;
+    error_user_msg?: string;
+    fbtrace_id?: string;
+  } | null = null;
   const f = (async (url: string, init?: { method?: string; body?: string }) => {
     const body = init?.body ? JSON.parse(init.body) : {};
     if (url.includes("fields=display_phone_number"))
@@ -59,11 +66,7 @@ function fakeMeta() {
     if (url.endsWith("/dataset"))
       return Response.json(datasetExists ? { data: [{ id: "DS-1" }] } : { data: [] });
     if (url.endsWith("/DS-1/events")) {
-      if (failEvents)
-        return Response.json(
-          { error: { message: failEvents.message, code: failEvents.code } },
-          { status: 403 },
-        );
+      if (failEvents) return Response.json({ error: failEvents }, { status: 403 });
       events.push(body);
       return Response.json({ events_received: 1 });
     }
@@ -250,6 +253,28 @@ describe.skipIf(!hasDb)("Ventas reportadas a Meta (por tienda)", () => {
     expect(r.totals.errors).toBe(3);
     expect(r.recent[0].ok).toBe(false);
     expect(r.recent[0].message).toContain("whatsapp_business_manage_events");
+  });
+
+  it("«Invalid parameter»: guarda el detalle de Meta y no reintenta el mismo pedido", async () => {
+    await clearMetaEvents();
+    meta.fail({
+      code: 100,
+      message: "Invalid parameter",
+      error_subcode: 2804050,
+      error_user_title: "Página no válida",
+      error_user_msg: "La página no está vinculada a la cuenta de WhatsApp Business",
+      fbtrace_id: "AbC123",
+    });
+    for (let i = 0; i < 4; i++) await reportTenant({ db, wa }, tenant());
+    meta.fail(null);
+    const r = (await h.call(owner.cookie, "GET", "/api/meta-conversions")).json();
+    expect(r.totals.errors).toBe(1);
+    expect(r.recent[0].message).toContain(
+      "Invalid parameter — Página no válida: La página no está vinculada",
+    );
+    expect(r.recent[0].message).toContain("subcódigo 2804050, fbtrace AbC123");
+    // Ya no se intenta: el pedido fallaría igual.
+    expect(await reportTenant({ db, wa }, tenant())).toEqual({ sent: 0, failed: 0 });
   });
 
   it("apagado no envía nada y otra tienda no ve nada", async () => {
