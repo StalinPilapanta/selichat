@@ -199,10 +199,16 @@ export function pickupReminderDue(p: {
   return p.arrivedDay < p.today && (!p.arrivalNoticeDay || p.arrivalNoticeDay < p.today);
 }
 
-async function tenantCtx(deps: NotifyDeps, tenantId: string, now: Date): Promise<TenantCtx | null> {
+async function tenantCtx(
+  deps: NotifyDeps,
+  tenantId: string,
+  now: Date,
+  /** Lo pide un asesor: sirve aunque todos los avisos estén apagados. */
+  asked = false,
+): Promise<TenantCtx | null> {
   const dropi = await loadDropi(deps, tenantId).catch(() => null);
   const notices = dropi?.config.options.notices;
-  if (!notices || !Object.values(notices.events).some((e) => e.enabled)) return null;
+  if (!notices || (!asked && !Object.values(notices.events).some((e) => e.enabled))) return null;
   const [s] = await withTenant(deps.db, tenantId, (tx) => tx.select().from(tenantSettings));
   const [org] = await deps.db
     .select({ name: organization.name })
@@ -228,9 +234,11 @@ async function send(
   ctx: TenantCtx,
   /** Recordatorio diario: una vez por este día local (si no, una vez por pedido). */
   day?: string,
+  /** Lo pidió un asesor en este caso: sale aunque el aviso esté apagado en la configuración. */
+  asked = false,
 ): Promise<boolean> {
   const ev = ctx.notices.events[kind];
-  if (!ev.enabled) return false;
+  if (!ev.enabled && !asked) return false;
   // Sin número de guía todavía: se espera (la tarea periódica lo reintenta cuando llegue).
   if (kind === "guia" && !o.trackingCode) return false;
   // A domicilio la transportadora sale de la cotización o la asigna Dropi: el aviso de pedido
@@ -438,6 +446,42 @@ export async function remindPickupNow(deps: NotifyDeps, tenantId: string, orderI
   );
   if (o?.stage !== "en_oficina") return false;
   return send(deps, tenantId, o, "recordatorio", ctx, `manual-${Date.now()}`);
+}
+
+/**
+ * Pedido que tomó un paquete parado en la agencia: el cliente nuevo recibe ya el aviso «Llegó a
+ * la agencia» (ficha de la agencia, número de guía y valor a pagar), aunque sea fuera del
+ * horario de envío porque lo pide un asesor. Desde ahí siguen los recordatorios de siempre.
+ */
+export async function notifyReassigned(deps: NotifyDeps, tenantId: string, orderId: string) {
+  const ctx = await tenantCtx(deps, tenantId, new Date());
+  if (!ctx) return false;
+  const [o] = await withTenant(deps.db, tenantId, (tx) =>
+    tx.select().from(orders).where(eq(orders.id, orderId)),
+  );
+  if (o?.stage !== "en_oficina") return false;
+  return send(deps, tenantId, o, "retiro", ctx);
+}
+
+/**
+ * Al cliente que no retiró y cuyo paquete pasó a otro pedido: su pedido se canceló y el
+ * paquete ya no está en la agencia (para que no vaya a retirarlo con la guía vieja). Sale
+ * cuando el asesor deja marcada la casilla «Avisar», aunque el aviso esté apagado.
+ */
+export async function notifyPackageTaken(deps: NotifyDeps, tenantId: string, orderId: string) {
+  const ctx = await tenantCtx(deps, tenantId, new Date(), true);
+  if (!ctx) return false;
+  const [o] = await withTenant(deps.db, tenantId, (tx) =>
+    tx.select().from(orders).where(eq(orders.id, orderId)),
+  );
+  if (o?.stage !== "cancelado") return false;
+  return send(deps, tenantId, o, "reasignado", ctx, undefined, true);
+}
+
+/** ¿El aviso «Paquete reasignado» viene marcado al reasignar? (configuración de avisos) */
+export async function packageTakenByDefault(deps: NotifyDeps, tenantId: string) {
+  const dropi = await loadDropi(deps, tenantId).catch(() => null);
+  return dropi?.config.options.notices.events.reasignado.enabled ?? false;
 }
 
 /**

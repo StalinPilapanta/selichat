@@ -16,6 +16,13 @@ import {
   markPickedUp,
   recordFollowup,
 } from "../orders/agency.js";
+import {
+  parkedByOrder,
+  parkedPackagesFor,
+  ReassignError,
+  reassignPackage,
+  waitingOrdersByPackage,
+} from "../orders/reassign.js";
 import { requireTenant } from "../plugins/tenant.js";
 
 const { orders, orderEvents, tenantSettings, user } = schema;
@@ -37,6 +44,8 @@ const followupBody = z.object({
     .nullable()
     .optional(),
 });
+/** Igual que el valor por defecto de las opciones de Dropi (reuseAgencyDays). */
+const DEFAULT_REUSE_DAYS = 3;
 const isUuid = (v: string) => z.uuid().safeParse(v).success;
 
 const pickupBody = z.object({
@@ -72,18 +81,123 @@ export async function agencyRoutes(
       kind: "retirado" | "foto";
       source: "humano";
     }) => Promise<unknown>;
+    /** Días mínimos en agencia para ofrecer un paquete parado a otro pedido (0 = no). */
+    reuseDays?: (tenantId: string) => Promise<number>;
+    /** Aviso «Llegó a la agencia» al cliente que tomó un paquete parado; devuelve si salió. */
+    onReassigned?: (tenantId: string, orderId: string) => Promise<boolean>;
+    /** Aviso al cliente que no retiró: su pedido se canceló; devuelve si salió. */
+    onPackageTaken?: (tenantId: string, orderId: string) => Promise<boolean>;
+    /** ¿La casilla «Avisar al cliente anterior» viene marcada? (aviso «Paquete reasignado») */
+    packageTakenByDefault?: (tenantId: string) => Promise<boolean>;
   },
 ) {
   const { auth, db } = opts;
   const anyMember = requireTenant(auth, db);
 
+  const reuseDays = async (tenantId: string) =>
+    (await opts.reuseDays?.(tenantId).catch(() => null)) ?? DEFAULT_REUSE_DAYS;
+  const notifyPreviousDefault = async (tenantId: string) =>
+    (await opts.packageTakenByDefault?.(tenantId).catch(() => null)) ?? false;
+
   app.get("/api/orders/agency", { preHandler: anyMember }, async (req) => {
-    const list = await withTenant(db, req.ctx.tenantId, async (tx) => {
+    const days = await reuseDays(req.ctx.tenantId);
+    const { list, waiting } = await withTenant(db, req.ctx.tenantId, async (tx) => {
       const [st] = await tx.select({ tz: tenantSettings.timezone }).from(tenantSettings);
-      return listAgencyOrders(tx, Date.now(), st?.tz || "America/Guayaquil");
+      return {
+        list: await listAgencyOrders(tx, Date.now(), st?.tz || "America/Guayaquil"),
+        waiting: await waitingOrdersByPackage(tx, days),
+      };
     });
-    return { summary: agencySummary(list), orders: list };
+    return {
+      summary: agencySummary(list),
+      orders: list.map((o) => ({ ...o, waiting: waiting.get(o.id) ?? [] })),
+      reuseDays: days,
+      notifyPreviousDefault: await notifyPreviousDefault(req.ctx.tenantId),
+    };
   });
+
+  /**
+   * Para la columna «Por subir»: los pedidos aún sin subir que tienen un paquete igual parado
+   * en su agencia, con ese paquete (el que lleva más días primero).
+   */
+  app.get("/api/orders/parked-packages", { preHandler: anyMember }, async (req) => {
+    const days = await reuseDays(req.ctx.tenantId);
+    const byOrder = await withTenant(db, req.ctx.tenantId, (tx) => parkedByOrder(tx, days));
+    return { byOrder: Object.fromEntries(byOrder), reuseDays: days };
+  });
+
+  /** Paquetes parados en la agencia de este pedido (aún sin subir) que le sirven. */
+  app.get<{ Params: { id: string } }>(
+    "/api/orders/:id/parked",
+    { preHandler: anyMember },
+    async (req, reply) => {
+      if (!isUuid(req.params.id)) return reply.code(404).send({ error: "no_existe" });
+      const days = await reuseDays(req.ctx.tenantId);
+      const packages = await withTenant(db, req.ctx.tenantId, async (tx) => {
+        const [o] = await tx.select().from(orders).where(eq(orders.id, req.params.id));
+        return o ? parkedPackagesFor(tx, o, days) : null;
+      });
+      if (!packages) return reply.code(404).send({ error: "no_existe" });
+      return {
+        packages,
+        reuseDays: days,
+        notifyPreviousDefault: await notifyPreviousDefault(req.ctx.tenantId),
+      };
+    },
+  );
+
+  /**
+   * El pedido usa el paquete parado de otro pedido: queda en agencia con esa guía y el
+   * cliente nuevo recibe el aviso de retiro; el pedido parado se cancela.
+   */
+  app.post<{ Params: { id: string } }>(
+    "/api/orders/:id/reassign",
+    { preHandler: anyMember },
+    async (req, reply) => {
+      const body = z
+        .object({
+          fromOrderId: z.uuid(),
+          /** Avisarle al cliente que no retiró que su pedido se canceló. */
+          notifyPrevious: z.boolean().default(false),
+        })
+        .safeParse(req.body);
+      if (!isUuid(req.params.id) || !body.success)
+        return reply.code(400).send({ error: "datos_invalidos" });
+      const days = await reuseDays(req.ctx.tenantId);
+      const [me] = await db
+        .select({ name: user.name })
+        .from(user)
+        .where(eq(user.id, req.ctx.userId));
+      try {
+        const r = await withTenant(db, req.ctx.tenantId, (tx) =>
+          reassignPackage(
+            tx,
+            body.data.fromOrderId,
+            req.params.id,
+            { id: req.ctx.userId, name: me?.name ?? "" },
+            days,
+          ),
+        );
+        const quiet = (what: string) => (err: unknown) => {
+          req.log.error({ err: (err as Error).message }, what);
+          return false;
+        };
+        const notified = await (
+          opts.onReassigned?.(req.ctx.tenantId, r.orderId) ?? Promise.resolve(false)
+        ).catch(quiet("falló el aviso del paquete reasignado"));
+        const previousNotified = body.data.notifyPrevious
+          ? await (
+              opts.onPackageTaken?.(req.ctx.tenantId, r.fromOrderId) ?? Promise.resolve(false)
+            ).catch(quiet("falló el aviso al cliente que no retiró"))
+          : null;
+        return { ok: true, ...r, notified, previousNotified };
+      } catch (err) {
+        if (err instanceof ReassignError)
+          return reply.code(409).send({ error: "no_reasignado", message: err.message });
+        throw err;
+      }
+    },
+  );
 
   /** Anota la gestión del retiro (o la borra). */
   app.put<{ Params: { id: string } }>(

@@ -15,6 +15,12 @@ import { Suspense, useCallback, useEffect, useState } from "react";
 import { DateRangePicker, type DayRange } from "@/components/DateRangePicker";
 import { AgencyView } from "@/components/orders/AgencyView";
 import { OrderFormPanel, orderFormInitial } from "@/components/orders/OrderForm";
+import {
+  loadParkedByOrder,
+  ParkedBadge,
+  type ParkedByOrder,
+  ParkedPackages,
+} from "@/components/orders/ParkedPackages";
 import { Profit, sumProfit } from "@/components/orders/Profit";
 import { ErrorText, PageHeader } from "@/components/ui";
 import { api, errorMessage } from "@/lib/api";
@@ -166,7 +172,16 @@ function ChatLink({ id, className = "" }: { id: string; className?: string }) {
   );
 }
 
-function Card({ o, onOpen }: { o: Order; onOpen: () => void }) {
+function Card({
+  o,
+  onOpen,
+  parked,
+}: {
+  o: Order;
+  onOpen: () => void;
+  /** Paquetes iguales parados en su agencia (solo pedidos por subir). */
+  parked?: ParkedByOrder[string];
+}) {
   return (
     <div className="overflow-hidden rounded-lg border border-zinc-200 bg-white text-sm hover:border-brand-400 dark:border-zinc-800 dark:bg-zinc-900">
       <button type="button" onClick={onOpen} className="w-full space-y-1.5 p-3 text-left">
@@ -206,6 +221,7 @@ function Card({ o, onOpen }: { o: Order; onOpen: () => void }) {
           <StageBadge stage={o.stage} />
           {o.dropiOrderId && <span className="text-[11px] text-zinc-500">#{o.dropiOrderId}</span>}
           {o.stage === "en_oficina" && <DaysInAgency since={o.stageSince} />}
+          <ParkedBadge packages={parked} />
         </div>
         {o.uploadError && (
           <p className="line-clamp-2 text-[11px] text-red-600 dark:text-red-400">{o.uploadError}</p>
@@ -252,8 +268,16 @@ function OrderPanel({
   const load = useCallback(async () => {
     try {
       const d = await api<Detail>(`/api/orders/${id}`);
+      const local = LOCAL_STAGES.includes(d.stage) && !d.dropiOrderId;
+      // Con un paquete parado que le sirve se abre el detalle (para usarlo), no el formulario.
+      const parked =
+        local && d.customer.agencia
+          ? await api<{ packages: unknown[] }>(`/api/orders/${id}/parked`)
+              .then((r) => r.packages.length > 0)
+              .catch(() => false)
+          : false;
       setO(d);
-      setEditing((e) => (e === null ? LOCAL_STAGES.includes(d.stage) && !d.dropiOrderId : e));
+      setEditing((e) => (e === null ? local && !parked : e));
     } catch (e) {
       setError(errorMessage(e));
     }
@@ -545,6 +569,18 @@ function OrderPanel({
 
             <ErrorText>{error}</ErrorText>
             {note && <p className="text-sm text-brand-700 dark:text-brand-400">{note}</p>}
+            {local && o.customer.agencia && (
+              <ParkedPackages
+                orderId={o.id}
+                name={fullName(o.customer)}
+                total={o.total}
+                onDone={async (msg) => {
+                  setNote(msg);
+                  await load();
+                  onChange();
+                }}
+              />
+            )}
             {local && (
               <div className="flex flex-wrap gap-2">
                 <button
@@ -741,7 +777,10 @@ function OrdersList({
   columns,
   range,
   search,
+  parked,
 }: {
+  /** Pedidos por subir con un paquete igual parado en su agencia. */
+  parked: ParkedByOrder;
   /** Días elegidos arriba (los mismos del tablero): pedidos creados en esos días. */
   range: DayRange | null;
   /** Búsqueda (2+ letras): en todo el historial, sin importar las fechas. */
@@ -918,6 +957,7 @@ function OrdersList({
                       {o.dropiOrderId && (
                         <span className="text-[11px] text-zinc-500">#{o.dropiOrderId}</span>
                       )}
+                      <ParkedBadge packages={parked[o.id]} />
                     </div>
                     {o.uploadError && (
                       <div className="mt-0.5 max-w-56 truncate text-[11px] text-red-600 dark:text-red-400">
@@ -1033,8 +1073,13 @@ function OrdersPage() {
   /** Sube en cada recarga para que la vista Lista vuelva a pedir sus pedidos. */
   const [version, setVersion] = useState(0);
   const [loaded, setLoaded] = useState(false);
+  /** Pedidos por subir con un paquete igual parado en su agencia (etiqueta en la tarjeta). */
+  const [parked, setParked] = useState<ParkedByOrder>({});
   const load = useCallback(async () => {
     setVersion((v) => v + 1);
+    loadParkedByOrder()
+      .then(setParked)
+      .catch(() => setParked({}));
     if (!query) return;
     try {
       setOrders(await api<Order[]>(`/api/orders?${query}`));
@@ -1155,6 +1200,7 @@ function OrdersPage() {
           columns={columns}
           range={range}
           search={search}
+          parked={parked}
         />
       )}
       {orders.length > 0 && view === "tablero" && (
@@ -1188,7 +1234,7 @@ function OrdersPage() {
                 </h2>
                 <div className="space-y-2">
                   {list.map((o) => (
-                    <Card key={o.id} o={o} onOpen={() => setOpen(o.id)} />
+                    <Card key={o.id} o={o} onOpen={() => setOpen(o.id)} parked={parked[o.id]} />
                   ))}
                 </div>
               </section>

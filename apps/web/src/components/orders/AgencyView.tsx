@@ -21,6 +21,7 @@ import {
   MessageCircle,
   NotebookPen,
   PackageCheck,
+  PackageOpen,
   Phone,
   Send,
   Store,
@@ -28,6 +29,7 @@ import {
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import { FollowupForm, FollowupTimeline } from "@/components/orders/Followups";
+import { ReassignConfirm, reassign } from "@/components/orders/ParkedPackages";
 import { Profit } from "@/components/orders/Profit";
 import { ErrorText } from "@/components/ui";
 import { api, errorMessage } from "@/lib/api";
@@ -72,6 +74,8 @@ type AgencyOrder = {
   } | null;
   nextAt: string | null;
   due: boolean;
+  /** Pedidos nuevos (aún sin subir) para esta agencia con el mismo producto. */
+  waiting?: { orderId: string; name: string; total: string; createdAt: string }[];
 };
 type Summary = {
   total: number;
@@ -199,11 +203,17 @@ function Row({
   onChange,
   onOpen,
   canCall = false,
+  notifyPreviousDefault = false,
+  onNotice,
 }: {
   o: AgencyOrder;
   n: number;
   onChange: () => void;
   onOpen: (id: string) => void;
+  /** La casilla «Avisar al cliente anterior» viene marcada (aviso «Paquete reasignado»). */
+  notifyPreviousDefault?: boolean;
+  /** Mensaje para arriba de la lista (la fila desaparece al reasignar el paquete). */
+  onNotice?: (message: string) => void;
   /** La tienda conectó las llamadas con IA (Integraciones → Llamadas IA). */
   canCall?: boolean;
 }) {
@@ -267,6 +277,32 @@ function Row({
       );
       setVersion((v) => v + 1);
       setHistory(true);
+    } catch (e) {
+      setError(errorMessage(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  /** Pedido nuevo al que se le está por dar este paquete (confirmación abierta). */
+  const [giving, setGiving] = useState<NonNullable<AgencyOrder["waiting"]>[number] | null>(null);
+
+  /** Un pedido nuevo usa este paquete: no se envía otro y este pedido se cancela. */
+  async function giveTo(w: NonNullable<AgencyOrder["waiting"]>[number], notifyPrevious: boolean) {
+    setBusy(true);
+    setError("");
+    setNote("");
+    try {
+      const message = await reassign({
+        fromOrderId: o.id,
+        toOrderId: w.orderId,
+        fromName: o.name,
+        notifyPrevious,
+      });
+      if (onNotice) onNotice(message);
+      else setNote(message);
+      setGiving(null);
+      onChange();
     } catch (e) {
       setError(errorMessage(e));
     } finally {
@@ -505,6 +541,44 @@ function Row({
           </button>
         </div>
       </div>
+      {o.waiting?.length ? (
+        <div className="mt-2 flex flex-wrap items-center gap-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-sm dark:border-amber-800 dark:bg-amber-950">
+          <PackageOpen className="size-4 shrink-0" />
+          <span>
+            {o.waiting.length === 1
+              ? "Hay un pedido nuevo"
+              : `Hay ${o.waiting.length} pedidos nuevos`}{" "}
+            del mismo producto para esta agencia: dale este paquete y no se devuelve.
+          </span>
+          {o.waiting.map((w) => (
+            <button
+              key={w.orderId}
+              type="button"
+              className="btn btn-sm"
+              disabled={busy || giving !== null}
+              onClick={() => setGiving(w)}
+              title={`Pedido del ${shortDate(w.createdAt)} · $${Number(w.total).toFixed(2)}`}
+            >
+              Dárselo a {w.name}
+            </button>
+          ))}
+          {giving && (
+            <div className="w-full">
+              <ReassignConfirm
+                from={o.name}
+                to={giving.name}
+                guia={o.trackingCode}
+                guideTotal={o.total}
+                orderTotal={giving.total}
+                notifyDefault={notifyPreviousDefault}
+                busy={busy}
+                onConfirm={(notify) => giveTo(giving, notify)}
+                onCancel={() => setGiving(null)}
+              />
+            </div>
+          )}
+        </div>
+      ) : null}
       {note && <p className="mt-2 text-sm text-brand-700 dark:text-brand-400">{note}</p>}
       <ErrorText>{error}</ErrorText>
       {editing && (
@@ -541,8 +615,14 @@ export function AgencyView({
   query?: string;
   onOpen: (id: string) => void;
 }) {
-  const [data, setData] = useState<{ summary: Summary; orders: AgencyOrder[] } | null>(null);
+  const [data, setData] = useState<{
+    summary: Summary;
+    orders: AgencyOrder[];
+    notifyPreviousDefault?: boolean;
+  } | null>(null);
   const [error, setError] = useState("");
+  /** Resultado de la última reasignación de un paquete. */
+  const [notice, setNotice] = useState("");
   /** «Para hoy» primero: lo que el equipo tiene que gestionar en el día. */
   const [filter, setFilter] = useState<PickupStatus | "todos" | "hoy">("hoy");
   /** Llamadas con IA conectadas (muestra «Llamar con IA» en cada fila). */
@@ -554,7 +634,9 @@ export function AgencyView({
   }, []);
 
   const load = useCallback(() => {
-    api<{ summary: Summary; orders: AgencyOrder[] }>("/api/orders/agency")
+    api<{ summary: Summary; orders: AgencyOrder[]; notifyPreviousDefault?: boolean }>(
+      "/api/orders/agency",
+    )
       .then((r) => {
         setData(r);
         setError("");
@@ -660,6 +742,19 @@ export function AgencyView({
         ))}
       </div>
       <ErrorText>{error}</ErrorText>
+      {notice && (
+        <div className="flex items-start justify-between gap-3 rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-2 text-sm text-emerald-900 dark:border-emerald-800 dark:bg-emerald-950 dark:text-emerald-100">
+          <p>{notice}</p>
+          <button
+            type="button"
+            className="btn-ghost btn-sm"
+            aria-label="Cerrar"
+            onClick={() => setNotice("")}
+          >
+            ✕
+          </button>
+        </div>
+      )}
       {shown.length === 0 ? (
         <p className="card text-sm text-zinc-500">
           {orders.length === 0
@@ -680,7 +775,16 @@ export function AgencyView({
             <span>WhatsApp</span>
           </li>
           {shown.map((o, i) => (
-            <Row key={o.id} o={o} n={i + 1} onChange={load} onOpen={onOpen} canCall={canCall} />
+            <Row
+              key={o.id}
+              o={o}
+              n={i + 1}
+              onChange={load}
+              onOpen={onOpen}
+              canCall={canCall}
+              notifyPreviousDefault={data?.notifyPreviousDefault}
+              onNotice={setNotice}
+            />
           ))}
         </ul>
       )}

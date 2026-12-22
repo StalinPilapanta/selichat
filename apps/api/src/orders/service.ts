@@ -41,6 +41,7 @@ import { type FullProduct, loadProduct } from "../services/catalog.js";
 import { advanceLead, syncLeadFromOrder } from "../services/leads.js";
 import { loadStore, reserveForOrder, stageForDelivery } from "../services/store.js";
 import { attachToLatestConversation, hasOpenOrder, linkOrder, pendingOrderOf } from "./link.js";
+import { parkedPackagesFor } from "./reassign.js";
 
 const {
   orders,
@@ -1188,6 +1189,29 @@ async function doUpload(
     !c.telefono && "teléfono",
   ].filter(Boolean);
   if (missing.length) return fail(`Faltan datos del cliente: ${missing.join(", ")}.`);
+
+  // Hay un paquete igual parado en esa agencia (el cliente no retira): mejor usar ese que
+  // enviar otro. Queda en «Revisar» para que un asesor lo reasigne o lo suba igual.
+  if (!opts.force && c.agencia && config.options.reuseAgencyDays > 0) {
+    const reason = await withTenant(db, tenantId, async (tx) => {
+      const [p] = await parkedPackagesFor(tx, order, config.options.reuseAgencyDays);
+      if (!p) return null;
+      const why = `hay un paquete igual parado en ${p.agencyName} hace ${p.days} días (pedido de ${p.name}${p.trackingCode ? `, guía ${p.trackingCode}` : ""}). Úsalo para este pedido o súbelo igual.`;
+      await tx
+        .update(orders)
+        .set({ stage: "revision", uploadError: why })
+        .where(eq(orders.id, orderId));
+      await tx.insert(orderEvents).values({
+        orderId,
+        source: "sistema",
+        stage: "revision",
+        message: `No se subió: ${why}`,
+        payload: { paqueteParado: p.orderId },
+      });
+      return why;
+    });
+    if (reason) return { status: "revision", reason };
+  }
 
   try {
     const rateType = order.rateType || config.options.rateType;

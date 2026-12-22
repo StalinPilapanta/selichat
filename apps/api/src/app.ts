@@ -16,8 +16,16 @@ import { Geocoder } from "./carriers/agencias-geo.js";
 import type { Env } from "./env.js";
 import { createMailer } from "./mailer.js";
 import { runMetaConversions } from "./meta/conversions.js";
-import { notifyCreated, notifyStage, remindPickupNow, runOrderNotices } from "./orders/notify.js";
-import { fillOrderCosts, type OnStage, syncDropiStatuses } from "./orders/service.js";
+import {
+  notifyCreated,
+  notifyPackageTaken,
+  notifyReassigned,
+  notifyStage,
+  packageTakenByDefault,
+  remindPickupNow,
+  runOrderNotices,
+} from "./orders/notify.js";
+import { fillOrderCosts, loadDropi, type OnStage, syncDropiStatuses } from "./orders/service.js";
 import { RealtimeBus } from "./realtime.js";
 import { adminRoutes } from "./routes/admin.js";
 import { agencyRoutes } from "./routes/agency.js";
@@ -382,6 +390,11 @@ export async function buildApp(env: Env, deps: AppDeps = {}) {
     db,
     remind: (tenantId, orderId) => remindPickupNow(notifyDeps, tenantId, orderId),
     onPickup: (e) => notifyPickup(telegramDeps, e),
+    reuseDays: async (tenantId) =>
+      (await loadDropi(notifyDeps, tenantId))?.config.options.reuseAgencyDays ?? 3,
+    onReassigned: (tenantId, orderId) => notifyReassigned(notifyDeps, tenantId, orderId),
+    onPackageTaken: (tenantId, orderId) => notifyPackageTaken(notifyDeps, tenantId, orderId),
+    packageTakenByDefault: (tenantId) => packageTakenByDefault(notifyDeps, tenantId),
   });
   await app.register(callsRoutes, {
     auth,

@@ -1,0 +1,435 @@
+import { createDb, schema, withTenant } from "@chatea/db";
+import { eq } from "drizzle-orm";
+import type { FastifyInstance } from "fastify";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { agencyKey, packageKey } from "./orders/reassign.js";
+import { client, hasDb, testApp } from "./test-helpers.js";
+import { sign } from "./whatsapp/signature.js";
+
+const DAY = 86400_000;
+const DROPI_TOKEN = "tok-paquete-parado";
+const TENA = "TENA_PRINCIPAL---CENTRO---AV 15 DE NOVIEMBRE";
+const APP_SECRET = "abcdefabcdefabcdefabcdefabcdef34";
+const WA_TOKEN = "EAAG-token-de-prueba-paquete-1234";
+
+type Item = Parameters<typeof packageKey>[0][number];
+const item = (over: Partial<Item>): Item => ({
+  productId: "p1",
+  name: "Mega Red",
+  quantity: 2,
+  unitPrice: "19.00",
+  dropiProductId: "777",
+  dropiVariationId: null,
+  ...over,
+});
+
+describe("paquete parado: reglas", () => {
+  it("compara la agencia por su nombre y el paquete por producto, variante y cantidad", () => {
+    expect(agencyKey(TENA)).toBe("TENA_PRINCIPAL");
+    expect(agencyKey(" tena_principal ---otro sector")).toBe("TENA_PRINCIPAL");
+    expect(agencyKey(null)).toBe("");
+    // El precio no cuenta: es el mismo paquete aunque se venda a otro valor.
+    expect(packageKey([item({ unitPrice: "15.00" })])).toBe(packageKey([item({})]));
+    expect(packageKey([item({ quantity: 1 })])).not.toBe(packageKey([item({})]));
+    expect(packageKey([item({ dropiVariationId: "9" })])).not.toBe(packageKey([item({})]));
+    expect(packageKey([item({ dropiProductId: "888" })])).not.toBe(packageKey([item({})]));
+    // El orden de las líneas no importa.
+    const a = item({});
+    const b = item({ dropiProductId: "888", name: "Colágeno", quantity: 1 });
+    expect(packageKey([a, b])).toBe(packageKey([b, a]));
+  });
+});
+
+describe.skipIf(!hasDb)("paquete parado: reasignar a un pedido nuevo", () => {
+  let app: FastifyInstance;
+  let h: ReturnType<typeof client>;
+  const { db, client: pg } = createDb(process.env.DATABASE_URL ?? "", { max: 2 });
+  const dropiOrders: unknown[] = [];
+
+  // Dropi falso (API por token): provincias, ciudades y crear la orden.
+  const dropiFetch = (async (url: string, init?: RequestInit) => {
+    const headers = init?.headers as Record<string, string>;
+    if (headers["dropi-integration-key"] !== DROPI_TOKEN)
+      return Response.json({ isSuccess: false, message: "Access denied" }, { status: 401 });
+    const path = url.replace("https://api.dropi.ec/integrations/", "");
+    const body = init?.body ? JSON.parse(String(init.body)) : {};
+    if (path === "department")
+      return Response.json({ isSuccess: true, objects: [{ id: 5, name: "NAPO" }] });
+    if (path === "trajectory/bycity")
+      return Response.json({
+        isSuccess: true,
+        objects: body.department_id === 5 ? [{ id: 50, city: { id: 50, name: "TENA" } }] : [],
+      });
+    if (path === "orders/myorders" && init?.method === "POST") {
+      dropiOrders.push(body);
+      return Response.json({
+        isSuccess: true,
+        objects: { id: 900 + dropiOrders.length, status: "PENDIENTE CONFIRMACION" },
+      });
+    }
+    if (path.startsWith("orders/myorders?")) return Response.json({ isSuccess: true, objects: [] });
+    return Response.json({ message: "no simulado" }, { status: 404 });
+  }) as unknown as typeof fetch;
+
+  // WhatsApp falso: guarda los mensajes enviados.
+  const waSent: { to: string; text: string }[] = [];
+  const metaFetch = (async (url: string, init?: RequestInit) => {
+    if (url.includes("fields=display_phone_number"))
+      return Response.json({ id: "P", display_phone_number: "+1 555", verified_name: "Test" });
+    if (url.endsWith("/messages")) {
+      const b = JSON.parse(String(init?.body ?? "{}"));
+      waSent.push({ to: b.to, text: b.text?.body ?? JSON.stringify(b) });
+      return Response.json({ messages: [{ id: `wamid.X${Date.now()}${Math.random()}` }] });
+    }
+    return Response.json({ success: true });
+  }) as unknown as typeof fetch;
+
+  beforeAll(async () => {
+    app = await testApp({ AGENT_DEBOUNCE_MS: "0" }, { dropiFetch, metaFetch });
+    h = client(app);
+  });
+  afterAll(async () => {
+    await app?.close();
+    await pg.end();
+  });
+
+  async function store(name: string) {
+    const o = await h.owner(name);
+    const saved = await h.call(o.cookie, "PUT", "/api/integrations/dropi", {
+      token: DROPI_TOKEN,
+      country: "EC",
+      options: { duplicateDays: 0, quoteBeforeUpload: false, checkStock: false },
+    });
+    expect(saved.statusCode, saved.body).toBe(200);
+    const product = await h.call(o.cookie, "POST", "/api/products", {
+      name: "Mega Red",
+      price: "19",
+      currency: "USD",
+      dropiProductId: "777",
+    });
+    expect(product.statusCode, product.body).toBe(201);
+    const productId = product.json().id as string;
+    const newOrder = async (
+      nombre: string,
+      telefono: string,
+      over: { upload?: boolean; agencia?: string } = {},
+    ) => {
+      const r = await h.call(o.cookie, "POST", "/api/orders", {
+        customer: {
+          nombre,
+          apellido: "Pérez",
+          telefono,
+          ciudad: "TENA",
+          provincia: "NAPO",
+          direccion: "Retiro en agencia",
+          agencia: over.agencia ?? TENA,
+        },
+        items: [{ productId, quantity: 2 }],
+        upload: over.upload ?? false,
+      });
+      expect(r.statusCode, r.body).toBe(201);
+      return r.json();
+    };
+    // Como si Dropi lo hubiera subido y reportado en la agencia hace N días.
+    const arrive = (id: string, daysAgo: number, dropiOrderId: string) =>
+      withTenant(db, o.org.id, async (tx) => {
+        await tx
+          .update(schema.orders)
+          .set({
+            stage: "en_oficina",
+            dropiOrderId,
+            dropiStatus: "PARA RETIRO EN AGENCIA SERVIENTREGA",
+            trackingCode: `G${dropiOrderId}`,
+            carrier: "SERVIENTREGA",
+            supplierCost: "12.00",
+            shippingCost: "4.50",
+            uploadedAt: new Date(Date.now() - (daysAgo + 3) * DAY),
+          })
+          .where(eq(schema.orders.id, id));
+        await tx.insert(schema.orderEvents).values({
+          orderId: id,
+          source: "dropi",
+          stage: "en_oficina",
+          rawStatus: "PARA RETIRO EN AGENCIA SERVIENTREGA",
+          createdAt: new Date(Date.now() - daysAgo * DAY - 3600_000),
+        });
+      });
+    const row = async (id: string) => {
+      const [r] = await withTenant(db, o.org.id, (tx) =>
+        tx.select().from(schema.orders).where(eq(schema.orders.id, id)),
+      );
+      if (!r) throw new Error("sin pedido");
+      return r;
+    };
+    return { o, newOrder, arrive, row };
+  }
+
+  it("el pedido nuevo usa el paquete, hereda la guía y la llegada, y el parado se cancela", async () => {
+    const { o, newOrder, arrive, row } = await store("parado");
+    const luis = (await newOrder("Luis", "0991110001")).order.id as string;
+    const reciente = (await newOrder("Rosa", "0991110002")).order.id as string;
+    await arrive(luis, 5, "4001");
+    await arrive(reciente, 1, "4002"); // 1 día: todavía no se ofrece
+
+    // Pedido nuevo para la misma agencia con el mismo producto: no se sube, queda en «Revisar».
+    const nuevo = await newOrder("Ana", "0991110003", { upload: true });
+    const ana = nuevo.order.id as string;
+    expect(nuevo.result).toMatchObject({ status: "revision" });
+    expect(nuevo.result.reason).toContain("hace 5 días");
+    expect(nuevo.result.reason).toContain("guía G4001");
+    expect(dropiOrders).toHaveLength(0);
+
+    const parked = (await h.call(o.cookie, "GET", `/api/orders/${ana}/parked`)).json();
+    expect(parked.packages.map((p: { orderId: string }) => p.orderId)).toEqual([luis]);
+    expect(parked.packages[0]).toMatchObject({ name: "Luis Pérez", days: 5, total: "38.00" });
+
+    // En la vista «En agencia» el paquete de Luis muestra a quién le sirve.
+    let view = (await h.call(o.cookie, "GET", "/api/orders/agency")).json();
+    const luisRow = view.orders.find((x: { id: string }) => x.id === luis);
+    expect(luisRow.waiting.map((w: { orderId: string }) => w.orderId)).toEqual([ana]);
+    expect(view.orders.find((x: { id: string }) => x.id === reciente).waiting).toEqual([]);
+
+    // Otra agencia: no se ofrece.
+    const otra = (await newOrder("Pedro", "0991110004", { agencia: "TENA_NORTE---NORTE---AV X" }))
+      .order.id as string;
+    expect((await h.call(o.cookie, "GET", `/api/orders/${otra}/parked`)).json().packages).toEqual(
+      [],
+    );
+
+    // Columna «Por subir»: Ana aparece con el paquete de Luis; Pedro (otra agencia), no.
+    const board = (await h.call(o.cookie, "GET", "/api/orders/parked-packages")).json();
+    expect(Object.keys(board.byOrder)).toEqual([ana]);
+    expect(board.byOrder[ana]).toMatchObject([{ orderId: luis, name: "Luis Pérez", days: 5 }]);
+
+    // Un paquete que no le sirve (muy reciente) no se puede reasignar.
+    const bad = await h.call(o.cookie, "POST", `/api/orders/${ana}/reassign`, {
+      fromOrderId: reciente,
+    });
+    expect(bad.statusCode).toBe(409);
+
+    // Ana compró a otro valor: la agencia cobra el de la guía y queda anotado.
+    await withTenant(db, o.org.id, (tx) =>
+      tx.update(schema.orders).set({ total: "35.00" }).where(eq(schema.orders.id, ana)),
+    );
+    const r = await h.call(o.cookie, "POST", `/api/orders/${ana}/reassign`, { fromOrderId: luis });
+    expect(r.statusCode, r.body).toBe(200);
+    expect(r.json()).toMatchObject({
+      ok: true,
+      trackingCode: "G4001",
+      total: "38.00",
+      previousTotal: "35.00",
+      priceChanged: true,
+      // Sin WhatsApp ni aviso configurado no sale (en la tienda real sí).
+      notified: false,
+    });
+
+    const a = await row(ana);
+    expect(a).toMatchObject({
+      stage: "en_oficina",
+      dropiOrderId: "4001",
+      trackingCode: "G4001",
+      total: "38.00",
+      supplierCost: "12.00",
+      shippingCost: "4.50",
+    });
+    expect(a.customer.nombre).toBe("Ana");
+    expect(await row(luis)).toMatchObject({
+      stage: "cancelado",
+      dropiOrderId: null,
+      trackingCode: "G4001",
+    });
+
+    // En la vista sale Ana con los días del paquete (el plazo de devolución no se reinicia).
+    view = (await h.call(o.cookie, "GET", "/api/orders/agency")).json();
+    expect(view.orders.some((x: { id: string }) => x.id === luis)).toBe(false);
+    expect(view.orders.find((x: { id: string }) => x.id === ana)).toMatchObject({
+      name: "Ana Pérez",
+      days: 5,
+      left: 2,
+      trackingCode: "G4001",
+      status: "sin_contactar",
+    });
+
+    // Historial de los dos pedidos.
+    const evA = (await h.call(o.cookie, "GET", `/api/orders/${ana}`)).json().events;
+    expect(evA.map((e: { message: string }) => e.message).join("\n")).toContain(
+      "La agencia cobra $38.00 (valor de la guía); el pedido era de $35.00.",
+    );
+    const evL = (await h.call(o.cookie, "GET", `/api/orders/${luis}`)).json().events;
+    expect(evL.map((e: { message: string }) => e.message).join("\n")).toContain(
+      "al pedido de Ana Pérez",
+    );
+
+    // Dropi sigue la orden 4001: sus estados ahora los recibe el pedido de Ana.
+    const [route] = await db
+      .select({ secret: schema.dropiRoutes.secret })
+      .from(schema.dropiRoutes)
+      .where(eq(schema.dropiRoutes.tenantId, o.org.id));
+    expect(route).toBeTruthy();
+    const wh = await app.inject({
+      method: "POST",
+      url: `/api/webhooks/dropi/${route?.secret}`,
+      payload: { id: 4001, status: "ENTREGADO" },
+    });
+    expect(wh.statusCode, wh.body).toBe(200);
+    expect((await row(ana)).stage).toBe("entregado");
+    expect((await row(luis)).stage).toBe("cancelado");
+
+    // El paquete ya no está disponible para nadie más.
+    const again = await h.call(o.cookie, "POST", `/api/orders/${otra}/reassign`, {
+      fromOrderId: luis,
+    });
+    expect(again.statusCode).toBe(409);
+
+    // El paquete que recibió Ana tampoco se le ofrece a otro pedido nuevo enseguida: ella
+    // tiene sus días para retirarlo (aunque el paquete ya lleve 5 en la agencia).
+    const [anaArrival] = await withTenant(db, o.org.id, (tx) =>
+      tx
+        .update(schema.orders)
+        .set({ stage: "en_oficina" })
+        .where(eq(schema.orders.id, ana))
+        .returning({ id: schema.orders.id }),
+    );
+    expect(anaArrival).toBeTruthy();
+    const otro = (await newOrder("Mario", "0991110005")).order.id as string;
+    expect((await h.call(o.cookie, "GET", `/api/orders/${otro}/parked`)).json().packages).toEqual(
+      [],
+    );
+    view = (await h.call(o.cookie, "GET", "/api/orders/agency")).json();
+    expect(view.orders.find((x: { id: string }) => x.id === ana)?.waiting ?? []).toEqual([]);
+  });
+
+  it("«subir igual» salta la revisión y con 0 días no se revisa", async () => {
+    const { o, newOrder, arrive } = await store("parado-off");
+    const viejo = (await newOrder("Luis", "0991120001")).order.id as string;
+    await arrive(viejo, 4, "5001");
+    // Ya confirmó que retira: su paquete no se ofrece.
+    await h.call(o.cookie, "PUT", `/api/orders/${viejo}/pickup`, { status: "confirmo" });
+    expect((await newOrder("Rita", "0991120009", { upload: true })).result.status).toBe("subido");
+    await h.call(o.cookie, "PUT", `/api/orders/${viejo}/pickup`, { status: null });
+
+    const held = await newOrder("Ana", "0991120002", { upload: true });
+    expect(held.result.status).toBe("revision");
+    const forced = await h.call(o.cookie, "POST", `/api/orders/${held.order.id}/upload`, {
+      force: true,
+    });
+    expect(forced.json().result.status, forced.body).toBe("subido");
+
+    const opts = (await h.call(o.cookie, "GET", "/api/integrations/dropi")).json().options;
+    expect(opts.reuseAgencyDays).toBe(3);
+    const off = await h.call(o.cookie, "PUT", "/api/integrations/dropi", {
+      country: "EC",
+      options: { ...opts, reuseAgencyDays: 0 },
+    });
+    expect(off.statusCode, off.body).toBe(200);
+    expect((await newOrder("Eva", "0991120003", { upload: true })).result.status).toBe("subido");
+  });
+
+  it("avisa al cliente nuevo y, si el asesor lo marca, al que no retiró", async () => {
+    const { o, newOrder, arrive } = await store("parado-avisos");
+    // Canal de WhatsApp y un mensaje de cada cliente (ventana de 24 h abierta).
+    const pnid = `${Date.now()}${Math.floor(Math.random() * 1000)}`;
+    const ch = await h.call(o.cookie, "POST", "/api/channels", {
+      name: "Principal",
+      phoneNumberId: pnid,
+      wabaId: "987654321",
+      accessToken: WA_TOKEN,
+      appSecret: APP_SECRET,
+    });
+    expect(ch.statusCode, ch.body).toBe(201);
+    const inbound = async (from: string, text: string) => {
+      const raw = JSON.stringify({
+        object: "whatsapp_business_account",
+        entry: [
+          {
+            id: "WABA",
+            changes: [
+              {
+                field: "messages",
+                value: {
+                  metadata: { phone_number_id: pnid },
+                  contacts: [{ wa_id: from, profile: { name: "Cliente" } }],
+                  messages: [
+                    {
+                      from,
+                      id: `wamid.${from}.${Date.now()}`,
+                      timestamp: String(Math.floor(Date.now() / 1000)),
+                      type: "text",
+                      text: { body: text },
+                    },
+                  ],
+                },
+              },
+            ],
+          },
+        ],
+      });
+      const r = await app.inject({
+        method: "POST",
+        url: `/api/webhooks/whatsapp/${ch.json().id}`,
+        headers: {
+          "content-type": "application/json",
+          "x-hub-signature-256": sign(raw, APP_SECRET),
+        },
+        payload: raw,
+      });
+      expect(r.statusCode).toBe(200);
+    };
+    await inbound("593991130001", "hola, ¿dónde retiro?");
+    await inbound("593991130002", "quiero el Mega Red");
+
+    // Avisos: «Llegó a la agencia» activo; «Paquete reasignado» apagado (la casilla viene
+    // desmarcada, pero el asesor la marca).
+    const opts = (await h.call(o.cookie, "GET", "/api/integrations/dropi")).json().options;
+    await h.call(o.cookie, "PUT", "/api/integrations/dropi", {
+      country: "EC",
+      options: {
+        ...opts,
+        notices: {
+          ...opts.notices,
+          events: { ...opts.notices.events, retiro: { enabled: true, text: "", template: "" } },
+        },
+      },
+    });
+
+    const luis = (await newOrder("Luis", "0991130001")).order.id as string;
+    await arrive(luis, 4, "6001");
+    const ana = (await newOrder("Ana", "0991130002")).order.id as string;
+    const parked = (await h.call(o.cookie, "GET", `/api/orders/${ana}/parked`)).json();
+    expect(parked.notifyPreviousDefault).toBe(false);
+
+    waSent.length = 0;
+    const r = await h.call(o.cookie, "POST", `/api/orders/${ana}/reassign`, {
+      fromOrderId: luis,
+      notifyPrevious: true,
+    });
+    expect(r.statusCode, r.body).toBe(200);
+    expect(r.json()).toMatchObject({ notified: true, previousNotified: true });
+
+    const toAna = waSent.filter((m) => m.to === "593991130002").map((m) => m.text);
+    const toLuis = waSent.filter((m) => m.to === "593991130001").map((m) => m.text);
+    // Ana: la agencia con su ficha y la guía del paquete; a nombre de ella.
+    expect(toAna).toHaveLength(1);
+    expect(toAna[0]).toContain("ya llegó a");
+    expect(toAna[0]).toContain("número de guía: G6001");
+    // Luis: su pedido se canceló y el paquete ya no está; nada de la guía ni de la agencia.
+    expect(toLuis).toHaveLength(1);
+    expect(toLuis[0]).toContain("lo cancelamos y ya no está disponible en la agencia");
+    expect(toLuis[0]).not.toContain("G6001");
+
+    // Queda en el historial de Luis.
+    const evL = (await h.call(o.cookie, "GET", `/api/orders/${luis}`)).json().events;
+    expect(evL.map((e: { message: string }) => e.message).join("\n")).toContain(
+      "Aviso «Paquete reasignado",
+    );
+
+    // Sin marcar la casilla no se le escribe al cliente anterior.
+    const otro = (await newOrder("Rita", "0991130003")).order.id as string;
+    await arrive(otro, 4, "6002");
+    const eva = (await newOrder("Eva", "0991130004")).order.id as string;
+    waSent.length = 0;
+    const r2 = await h.call(o.cookie, "POST", `/api/orders/${eva}/reassign`, { fromOrderId: otro });
+    expect(r2.json()).toMatchObject({ previousNotified: null });
+    expect(waSent.some((m) => m.to === "593991130003")).toBe(false);
+  });
+});

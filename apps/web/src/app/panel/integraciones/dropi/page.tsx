@@ -433,6 +433,29 @@ export default function DropiPage() {
               decide si se sube igual.
             </span>
           </label>
+          <label className="block text-sm">
+            <span className="label">
+              Usar paquetes parados en la agencia: no subir un pedido nuevo si en esa agencia hay un
+              paquete del mismo producto que no retiran desde hace
+            </span>
+            <select
+              className="input"
+              value={options.reuseAgencyDays}
+              onChange={(e) => set("reuseAgencyDays", Number(e.target.value))}
+            >
+              <option value={0}>No revisar</option>
+              {[2, 3, 4, 5].map((d) => (
+                <option key={d} value={d}>
+                  {d} días o más
+                </option>
+              ))}
+            </select>
+            <span className="mt-1 block text-xs text-zinc-500">
+              El pedido nuevo queda en «Revisar» con el botón «Usar este paquete»: el cliente nuevo
+              lo retira con la misma guía y le llega el aviso con la agencia; el pedido parado se
+              cancela. También lo ves en Pedidos → En agencia.
+            </span>
+          </label>
           {mcp && (
             <>
               <label className="flex items-start gap-2 text-sm">

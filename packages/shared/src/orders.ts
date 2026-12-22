@@ -147,6 +147,7 @@ export const NOTICE_KINDS = [
   "recordatorio",
   "entregado",
   "novedad",
+  "reasignado",
 ] as const;
 export type NoticeKind = (typeof NOTICE_KINDS)[number];
 
@@ -201,6 +202,13 @@ export const NOTICE_INFO: Record<
     stage: "novedad",
     defaultText:
       "Hola {nombre}, la transportadora nos reporta una novedad con tu pedido de {producto} ({estado}). ¿Nos confirmas tu dirección o cuándo puedes recibirlo para reprogramar la entrega?",
+  },
+  reasignado: {
+    label: "Paquete reasignado (al cliente que no retiró)",
+    when: "Cuando un asesor le da su paquete parado en la agencia a otro cliente. Activado = la casilla «Avisar» viene marcada; el asesor decide en cada caso",
+    stage: "cancelado",
+    defaultText:
+      "Hola {nombre}, como no pudimos coordinar el retiro de tu pedido de {producto}, lo cancelamos y ya no está disponible en la agencia. Si aún lo quieres, respóndenos por aquí y te hacemos uno nuevo 🙏",
   },
 };
 
@@ -301,6 +309,12 @@ export const SUGGESTED_TEMPLATES: {
     body: "Hola {{1}}, tu pedido de {{2}} con guía {{3}} tiene una novedad en la entrega. Responde a este mensaje para ayudarte a solucionarlo.",
     examples: ["Ana", "Mega Red", "1800456789"],
   },
+  {
+    kind: "reasignado",
+    name: "pedido_reasignado",
+    body: "Hola {{1}}, como no pudimos coordinar el retiro de tu pedido de {{2}}, lo cancelamos y ya no está disponible en la agencia. Si aún lo quieres, responde a este mensaje y te hacemos uno nuevo.",
+    examples: ["Ana", "Mega Red"],
+  },
 ];
 
 export const noticeEventSchema = z.object({
@@ -353,6 +367,7 @@ export const orderNoticesSchema = z.preprocess(
         recordatorio: noticeEventSchema.default(OFF),
         entregado: noticeEventSchema.default(OFF),
         novedad: noticeEventSchema.default(OFF),
+        reasignado: noticeEventSchema.default(OFF),
       })
       .default({
         creado: OFF,
@@ -362,6 +377,7 @@ export const orderNoticesSchema = z.preprocess(
         recordatorio: OFF,
         entregado: OFF,
         novedad: OFF,
+        reasignado: OFF,
       }),
     /**
      * Ya no se usa: el recordatorio de retiro sale cada mañana desde el día siguiente a la
@@ -417,6 +433,11 @@ export const dropiOptionsSchema = z.object({
   commitment: commitmentSchema.prefault({}),
   /** No subir si ya hay en Dropi un pedido activo con ese teléfono en estos días (0 = no revisar). */
   duplicateDays: z.number().int().min(0).max(30).default(3),
+  /**
+   * Pedido nuevo para una agencia donde hay un paquete igual parado desde hace estos días (el
+   * cliente no retira): no se sube y queda en «Revisar» para usar ese paquete (0 = no revisar).
+   */
+  reuseAgencyDays: z.number().int().min(0).max(7).default(3),
   /** Cotizar el envío antes de subir (cuenta conectada por MCP); sin cobertura no se sube. */
   quoteBeforeUpload: z.boolean().default(true),
   /** Revisar stock y costo de proveedor en Dropi antes de subir (MCP). */

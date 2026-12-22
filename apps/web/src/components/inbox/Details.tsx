@@ -21,6 +21,7 @@ import {
   OrderFormPanel,
   orderFormInitial,
 } from "@/components/orders/OrderForm";
+import { ParkedPackages } from "@/components/orders/ParkedPackages";
 import { Profit } from "@/components/orders/Profit";
 import { api, errorMessage } from "@/lib/api";
 import { useSession } from "@/lib/auth-client";
@@ -566,6 +567,19 @@ function OrderData({
         {open && <OrderStageCard order={open} />}
         {open?.stage === "en_oficina" && <PickupFollowups orderId={open.id} />}
         {open?.uploadError && <p className="text-red-600 dark:text-red-400">{open.uploadError}</p>}
+        {open && local && (
+          // Antes de subir: si hay un paquete igual parado en su agencia, se le da a este cliente.
+          <ParkedPackages
+            key={open.id}
+            orderId={open.id}
+            name={[state.nombre, state.apellido].filter(Boolean).join(" ") || "este cliente"}
+            total={open.total}
+            onDone={(message) => {
+              setNotice(message);
+              load();
+            }}
+          />
+        )}
         {(!open || local) && (
           <button
             type="button"
