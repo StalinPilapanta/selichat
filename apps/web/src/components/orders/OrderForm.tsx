@@ -44,6 +44,12 @@ const EMPTY_CUSTOMER = {
   referencia: "",
 };
 
+/** Los datos del cliente sin la agencia de retiro (entrega a domicilio o en el local). */
+function withoutAgencia<T extends { agencia?: string }>(c: T): Omit<T, "agencia"> {
+  const { agencia: _agencia, ...rest } = c;
+  return rest;
+}
+
 type Places = {
   departments: { id: number; name: string }[];
   cities: { id: number; name: string; departmentId: number | null }[];
@@ -592,7 +598,9 @@ export function OrderFormPanel({
             referencia: "",
             agencia: agencyRegistro(agency),
           }
-        : customer,
+        : // Un pedido que venía con retiro en agencia y se pasó a domicilio trae aún la
+          // agencia guardada: sin quitarla, se cotiza (y se sube) como agencia, solo Servientrega.
+          withoutAgencia(customer),
     items: lines.map((l) => ({
       productId: l.productId,
       quantity: l.quantity,
