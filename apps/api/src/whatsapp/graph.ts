@@ -208,6 +208,11 @@ export class Graph {
     });
   }
 
+  /** Pone (o cambia) el PIN de verificación en dos pasos del número. */
+  setTwoStepPin(phoneNumberId: string, pin: string) {
+    return this.call<{ success: boolean }>("POST", phoneNumberId, { pin });
+  }
+
   /** Webhook propio de este número (gana sobre el de la WABA y el de la app). */
   setPhoneWebhook(phoneNumberId: string, callbackUrl: string, verifyToken: string) {
     return this.call<{ success: boolean }>("POST", phoneNumberId, {

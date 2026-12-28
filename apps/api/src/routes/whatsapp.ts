@@ -379,28 +379,37 @@ export async function whatsappRoutes(
         tx.select().from(channels).where(eq(channels.id, req.params.id)),
       );
       if (!ch) return reply.code(404).send();
-      // Sin PIN escrito: el que Selichat guardó al registrar el número.
-      const pin =
-        body.data.pin ??
-        (ch.twoStepPinEnc ? decryptSecret(ch.twoStepPinEnc, wa.encryptionKey) : null);
-      if (!pin)
-        return reply
-          .code(400)
-          .send({ error: "datos_invalidos", detail: "Escribe el PIN de 6 dígitos del número." });
-      const err = await registerNumber(
-        decryptSecret(ch.accessTokenEnc, wa.encryptionKey),
-        ch.phoneNumberId,
-        pin,
+      const accessToken = decryptSecret(ch.accessTokenEnc, wa.encryptionKey);
+      const saved = ch.twoStepPinEnc ? decryptSecret(ch.twoStepPinEnc, wa.encryptionKey) : null;
+      // PIN escrito: se usa ese. Sin PIN: el que Selichat guardó y, si no hay o Meta no lo
+      // acepta, Selichat pone uno nuevo con la API (WhatsApp Manager ya no muestra esa opción).
+      let pin = body.data.pin ?? saved;
+      let err = pin ? await registerNumber(accessToken, ch.phoneNumberId, pin) : null;
+      if (!body.data.pin && (!pin || err)) {
+        pin = newPin();
+        try {
+          await new Graph({ accessToken, ...graphOpts }).setTwoStepPin(ch.phoneNumberId, pin);
+        } catch (e) {
+          if (!(e instanceof GraphError)) throw e;
+          return reply.code(400).send({
+            error: "whatsapp_registro_fallido",
+            detail: `Meta no dejó poner un PIN nuevo: ${e.message}`,
+          });
+        }
+        err = await registerNumber(accessToken, ch.phoneNumberId, pin);
+      }
+      if (err || !pin) return reply.code(400).send(err);
+      const registeredPin = pin;
+      await withTenant(db, req.ctx.tenantId, (tx) =>
+        tx
+          .update(channels)
+          .set({
+            twoStepPinEnc: encryptSecret(registeredPin, wa.encryptionKey),
+            ...(ch.status === "error" ? { status: "activo" as const, lastError: null } : {}),
+          })
+          .where(eq(channels.id, ch.id)),
       );
-      if (err) return reply.code(400).send(err);
-      if (ch.status === "error")
-        await withTenant(db, req.ctx.tenantId, (tx) =>
-          tx
-            .update(channels)
-            .set({ status: "activo", lastError: null })
-            .where(eq(channels.id, ch.id)),
-        );
-      return { ok: true };
+      return { ok: true, pinChanged: registeredPin !== (body.data.pin ?? saved) };
     },
   );
 

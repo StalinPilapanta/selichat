@@ -41,6 +41,9 @@ function fakeMeta() {
             { status: 400 },
           )
         : Response.json({ success: true });
+    // Poner el PIN de verificación en dos pasos (POST /<phone_number_id> { pin }).
+    if (init?.method === "POST" && typeof body.pin === "string" && /\/v[\d.]+\/\w+$/.test(url))
+      return Response.json({ success: true });
     if (url.endsWith("/messages")) {
       if (body.status === "read") return Response.json({ success: true });
       return Response.json({ messages: [{ id: `wamid.OUT${++counter}` }] });
@@ -191,6 +194,21 @@ describe.skipIf(!hasDb)("WhatsApp + bandeja", () => {
     expect(malo.statusCode).toBe(400);
     expect(malo.json()).toMatchObject({ error: "whatsapp_registro_fallido" });
     expect(malo.json().detail).toContain("PIN no coincide");
+
+    // Sin PIN escrito y sin uno guardado que sirva: Selichat pone uno nuevo y registra.
+    const antes = meta.sent.length;
+    const nuevo = await h.call(owner.cookie, "POST", `/api/channels/${channel.id}/register`, {});
+    expect(nuevo.statusCode, nuevo.body).toBe(200);
+    const calls = meta.sent.slice(antes);
+    const setPin = calls.find((c) => c.url.endsWith(`/${channel.phoneNumberId}`) && c.body?.pin);
+    expect(setPin?.body.pin).toMatch(/^\d{6}$/);
+    expect(calls.at(-1)).toMatchObject({
+      url: expect.stringMatching(/\/register$/),
+      body: { pin: setPin?.body.pin },
+    });
+    // El PIN nuevo queda guardado: la próxima vez se usa sin cambiarlo.
+    const otra = await h.call(owner.cookie, "POST", `/api/channels/${channel.id}/register`, {});
+    expect(otra.json()).toMatchObject({ ok: true, pinChanged: false });
   });
 
   it("verificación del webhook (hub.challenge)", async () => {
