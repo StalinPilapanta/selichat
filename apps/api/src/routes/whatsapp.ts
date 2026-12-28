@@ -382,21 +382,18 @@ export async function whatsappRoutes(
       const accessToken = decryptSecret(ch.accessTokenEnc, wa.encryptionKey);
       const saved = ch.twoStepPinEnc ? decryptSecret(ch.twoStepPinEnc, wa.encryptionKey) : null;
       // PIN escrito: se usa ese. Sin PIN: el que Selichat guardó y, si no hay o Meta no lo
-      // acepta, Selichat pone uno nuevo con la API (WhatsApp Manager ya no muestra esa opción).
+      // acepta, uno nuevo (Meta lo acepta si el número no tiene verificación en dos pasos).
       let pin = body.data.pin ?? saved;
       let err = pin ? await registerNumber(accessToken, ch.phoneNumberId, pin) : null;
       if (!body.data.pin && (!pin || err)) {
         pin = newPin();
-        try {
-          await new Graph({ accessToken, ...graphOpts }).setTwoStepPin(ch.phoneNumberId, pin);
-        } catch (e) {
-          if (!(e instanceof GraphError)) throw e;
-          return reply.code(400).send({
-            error: "whatsapp_registro_fallido",
-            detail: `Meta no dejó poner un PIN nuevo: ${e.message}`,
-          });
-        }
         err = await registerNumber(accessToken, ch.phoneNumberId, pin);
+        if (err?.detail.startsWith("El PIN no coincide"))
+          err = {
+            ...err,
+            detail:
+              "El número tiene un PIN de verificación en dos pasos que Selichat no conoce. Escríbelo aquí; si nadie lo recuerda, desactiva la verificación en dos pasos del número en Meta (WhatsApp Manager → el número → Configuración) y vuelve a pulsar «Registrar número» sin PIN.",
+          };
       }
       if (err || !pin) return reply.code(400).send(err);
       const registeredPin = pin;

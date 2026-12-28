@@ -1350,7 +1350,8 @@ function ChannelCard({ ch, onChange }: { ch: Channel; onChange: () => void }) {
           </button>
           <p className="w-full text-xs text-zinc-500">
             PIN de 6 dígitos de verificación en dos pasos. Si el número ya tenía uno, usa ese mismo.
-            Déjalo vacío y Selichat usa el que guardó o, si no tiene, pone uno nuevo y lo guarda.
+            Déjalo vacío y Selichat usa el que guardó o, si no tiene, registra el número con uno
+            nuevo y lo guarda.
           </p>
         </div>
       </details>
