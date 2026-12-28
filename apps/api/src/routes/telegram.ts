@@ -53,7 +53,7 @@ export async function telegramRoutes(
   const deps = { db, encryptionKey };
 
   app.get("/api/integrations/telegram", { preHandler: admins }, async (req) => {
-    const cfg = await loadTelegram(deps, req.ctx.tenantId);
+    const cfg = await loadTelegram(deps, req.ctx.tenantId, { ignoreAddon: true });
     const recent = await withTenant(db, req.ctx.tenantId, (tx) =>
       tx
         .select({
@@ -107,7 +107,7 @@ export async function telegramRoutes(
         issues: parsed.error.issues,
       });
     const { tenantId, userId } = req.ctx;
-    const prev = await loadTelegram(deps, tenantId);
+    const prev = await loadTelegram(deps, tenantId, { ignoreAddon: true });
     const token = parsed.data.botToken || prev?.botToken || "";
     if (!token)
       return reply
@@ -169,7 +169,7 @@ export async function telegramRoutes(
         error: "datos_invalidos",
         message: parsed.error.issues[0]?.message,
       });
-    const prev = await loadTelegram(deps, req.ctx.tenantId);
+    const prev = await loadTelegram(deps, req.ctx.tenantId, { ignoreAddon: true });
     const botToken = parsed.data.botToken || prev?.botToken || "";
     const chatIds = parsed.data.chatIds?.length ? parsed.data.chatIds : (prev?.chatIds ?? []);
     if (!botToken || !chatIds.length)
@@ -199,7 +199,7 @@ export async function telegramRoutes(
    */
   app.post("/api/integrations/telegram/chats", { preHandler: admins }, async (req, reply) => {
     const parsed = testBody.safeParse(req.body ?? {});
-    const prev = await loadTelegram(deps, req.ctx.tenantId);
+    const prev = await loadTelegram(deps, req.ctx.tenantId, { ignoreAddon: true });
     const botToken = (parsed.success && parsed.data.botToken) || prev?.botToken || "";
     if (!botToken)
       return reply

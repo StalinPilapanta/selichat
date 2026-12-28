@@ -1,6 +1,7 @@
 "use client";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect } from "react";
+import { AddonsWelcome } from "@/components/AddonOffer";
 import { BillingGate } from "@/components/BillingGate";
 import { AppShell, type ContentWidth } from "@/components/shell";
 
@@ -105,7 +106,15 @@ export default function PanelLayout({ children }: { children: React.ReactNode })
           }}
         >
           <PanelNotifier tenantId={active.id} />
-          <BillingGate tenantId={active.id}>{children}</BillingGate>
+          <BillingGate tenantId={active.id}>
+            <AddonsWelcome
+              tenantId={active.id}
+              canManage={["owner", "admin"].includes(
+                active.members?.find((m) => m.userId === session.user.id)?.role ?? "",
+              )}
+            />
+            {children}
+          </BillingGate>
         </AppShell>
       </StoreModeProvider>
     </BrandingProvider>

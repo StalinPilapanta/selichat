@@ -8,6 +8,7 @@ import {
 } from "@chatea/shared";
 import { Check, Copy, CreditCard, FileUp, Loader2 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
+import { AddonList } from "@/components/AddonOffer";
 import { type BillingPayment, useBilling } from "@/components/BillingGate";
 import { ErrorText, PageHeader } from "@/components/ui";
 import { api, errorMessage, uploadFile } from "@/lib/api";
@@ -66,7 +67,8 @@ export default function PlanPage() {
   useEffect(() => {
     if (!method && methods[0]) setMethod(methods[0]);
   }, [methods, method]);
-  const price = info?.price;
+  // Lo que se paga al mes: la mensualidad más los complementos que activó.
+  const price = info?.monthlyTotal ?? info?.price;
   useEffect(() => {
     if (price) setAmount((price * months).toFixed(2));
   }, [price, months]);
@@ -148,10 +150,16 @@ export default function PlanPage() {
             </p>
           </div>
           <div className="text-right">
-            <p className="text-3xl font-bold">${info.price.toFixed(0)}</p>
-            <p className="text-xs text-zinc-500">al mes</p>
+            <p className="text-3xl font-bold">${(info.monthlyTotal ?? info.price).toFixed(0)}</p>
+            <p className="text-xs text-zinc-500">
+              al mes
+              {info.monthlyTotal > info.price &&
+                ` · plan $${info.price.toFixed(0)} + complementos $${(info.monthlyTotal - info.price).toFixed(0)}`}
+            </p>
           </div>
         </section>
+
+        <AddonList />
 
         {pending && (
           <div className="rounded-2xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-900 dark:border-amber-900 dark:bg-amber-950/60 dark:text-amber-100">

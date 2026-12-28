@@ -13,6 +13,7 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { type Database, schema, type Tx, withTenant } from "@chatea/db";
 import {
+  ADDONS,
   countryByCode,
   decryptSecret,
   encryptSecret,
@@ -22,6 +23,7 @@ import {
   maskSecret,
 } from "@chatea/shared";
 import { and, desc, eq, gte, sql } from "drizzle-orm";
+import { hasAddon } from "../billing/service.js";
 import { type AgencyOrder, listAgencyOrders, recordFollowup } from "../orders/agency.js";
 
 const { integrations, organization, orderEvents, tenantSettings, autoCallTenants } = schema;
@@ -374,6 +376,11 @@ const CALL_GAP_MS = 10 * 60_000;
 
 /** Configuración lista para llamar por el canal elegido (o el error que hay que mostrar). */
 async function readyCallsConfig(deps: CallsDeps, tenantId: string) {
+  if (!(await hasAddon(deps.db, tenantId, "llamadas")))
+    throw new CallError(
+      "sin_complemento",
+      `Activa «${ADDONS.llamadas.name}» ($${ADDONS.llamadas.price}/mes) en Plan y pago para llamar con IA.`,
+    );
   const cfg = await loadCallsConfig(deps.db, tenantId, deps.encryptionKey);
   if (!cfg?.apiKey || !cfg.agentId)
     throw new CallError(

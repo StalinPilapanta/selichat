@@ -1,10 +1,15 @@
 import { type Database, schema } from "@chatea/db";
-import type { Role } from "@chatea/shared";
+import { ADDONS, type Role } from "@chatea/shared";
 import { fromNodeHeaders } from "better-auth/node";
 import { and, eq } from "drizzle-orm";
 import type { FastifyReply, FastifyRequest } from "fastify";
 import type { Auth } from "../auth.js";
-import { apiOpenWhenBlocked, tenantBilling } from "../billing/service.js";
+import {
+  addonForRequest,
+  apiOpenWhenBlocked,
+  hasAddon,
+  tenantBilling,
+} from "../billing/service.js";
 
 export interface TenantContext {
   userId: string;
@@ -53,6 +58,15 @@ export function requireTenant(auth: Auth, db: Database, allowed?: readonly Role[
           status: state.status,
         });
     }
+
+    // Complementos (Telegram, llamadas, espía): se usan solo si la tienda los tiene.
+    const addon = addonForRequest(request.method, request.url);
+    if (addon && !(await hasAddon(db, tenantId, addon)))
+      return reply.code(402).send({
+        error: "complemento_requerido",
+        addon,
+        message: `Activa «${ADDONS[addon].name}» ($${ADDONS[addon].price}/mes) en Plan y pago para usarlo.`,
+      });
 
     request.ctx = { userId: session.user.id, tenantId, role };
   };

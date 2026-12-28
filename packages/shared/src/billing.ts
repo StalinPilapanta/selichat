@@ -143,3 +143,120 @@ export const paymentSubmissionSchema = z.object({
   receiptUrl: z.url().nullable().optional(),
 });
 export type PaymentSubmission = z.infer<typeof paymentSubmissionSchema>;
+
+// --- Complementos: servicios que la tienda activa aparte de la mensualidad ---
+
+export type AddonKey = "telegram" | "llamadas" | "espia";
+
+export interface AddonInfo {
+  /** Nombre corto del servicio. */
+  name: string;
+  /** Precio mensual base en USD (el dueño de Selichat puede cambiarlo por tienda). */
+  price: number;
+  /** Gancho: una línea que dice para qué sirve. */
+  hook: string;
+  /** Cómo funciona, en tres pasos cortos. */
+  steps: [string, string, string];
+  /** Lo que gana la tienda (persuasivo, corto). */
+  benefits: string[];
+  /** Dónde se configura o usa. */
+  href: string;
+}
+
+export const ADDONS: Record<AddonKey, AddonInfo> = {
+  telegram: {
+    name: "Alertas por Telegram",
+    price: 10,
+    hook: "Entérate de cada venta y cada novedad al instante, en tu celular.",
+    steps: [
+      "Creas tu bot en Telegram en 2 minutos (te guiamos).",
+      "Eliges qué avisos quieres: ventas, novedades, cancelados y resumen.",
+      "Te llegan solos, con el enlace directo al pedido o al chat.",
+    ],
+    benefits: [
+      "Resuelves novedades antes de que el paquete se devuelva",
+      "Celebras cada venta sin abrir el panel",
+      "Resumen del día con lo vendido y lo que falta",
+    ],
+    href: "/panel/integraciones/telegram",
+  },
+  llamadas: {
+    name: "Llamadas con IA por WhatsApp",
+    price: 20,
+    hook: "Una IA llama a quien no retira su paquete y lo convence de ir por él.",
+    steps: [
+      "Conectas tu voz y tu número una sola vez.",
+      "La IA llama a los clientes con paquete en agencia, con la dirección y el horario.",
+      "Ves el resultado de cada llamada: va hoy, mañana, o no lo quiere.",
+    ],
+    benefits: [
+      "Menos devoluciones: cada paquete devuelto es plata perdida",
+      "Llama sola, todos los días, sin que tú marques",
+      "Habla como tu tienda, con la voz que elijas",
+    ],
+    href: "/panel/integraciones/llamadas",
+  },
+  espia: {
+    name: "Espía de productos",
+    price: 10,
+    hook: "Descubre qué productos se están vendiendo más antes que tu competencia.",
+    steps: [
+      "Cada día miramos el catálogo de Dropi de tu país.",
+      "Te mostramos lo que más se vende, con su costo, precio sugerido y margen.",
+      "Eliges el ganador, lo importas a tu catálogo y empiezas a venderlo.",
+    ],
+    benefits: [
+      "Dejas de adivinar qué vender",
+      "Llegas primero a los productos que despegan",
+      "Margen y costo a la vista antes de invertir en anuncios",
+    ],
+    href: "/panel/espia",
+  },
+};
+export const ADDON_KEYS = Object.keys(ADDONS) as AddonKey[];
+
+/** Lo que guarda la suscripción de cada complemento: si está activo y su precio propio. */
+export const addonsSchema = z
+  .record(
+    z.string(),
+    z.object({
+      active: z.boolean().default(false),
+      /** Precio de esta tienda (null = el precio base). */
+      price: z.number().min(0).max(10000).nullable().default(null),
+      /** Desde cuándo lo tiene activo (ISO). */
+      since: z.string().nullable().default(null),
+    }),
+  )
+  .default({});
+export type StoredAddons = z.infer<typeof addonsSchema>;
+export const readAddons = (raw: unknown): StoredAddons => addonsSchema.safeParse(raw).data ?? {};
+
+/**
+ * Estado de cada complemento. En la prueba y en tiendas sin cobro vienen todos incluidos (para
+ * que los conozcan); con la tienda al día, solo los que activó; vencida o suspendida, ninguno.
+ */
+export function addonsState(
+  s: SubscriptionLike & { addons?: unknown },
+  now = new Date(),
+): Record<AddonKey, { active: boolean; included: boolean; purchased: boolean; price: number }> {
+  const { status } = billingState(s, now);
+  const stored = readAddons(s.addons);
+  const out = {} as ReturnType<typeof addonsState>;
+  for (const k of ADDON_KEYS) {
+    const st = stored[k];
+    const purchased = Boolean(st?.active);
+    const included = status === "prueba" || status === "sin_cobro";
+    out[k] = {
+      active: status === "vencida" || status === "suspendida" ? false : included || purchased,
+      included: included && !purchased,
+      purchased,
+      price: st?.price ?? ADDONS[k].price,
+    };
+  }
+  return out;
+}
+
+/** Lo que paga la tienda al mes: la mensualidad más los complementos que activó. */
+export function monthlyTotal(price: number, addons: ReturnType<typeof addonsState>) {
+  return ADDON_KEYS.reduce((a, k) => a + (addons[k].purchased ? addons[k].price : 0), price);
+}

@@ -32,6 +32,8 @@ export const subscriptions = pgTable("subscriptions", {
   /** Mensualidad en USD de esta tienda. */
   price: money("price").notNull().default("50.00"),
   notes: text("notes").notNull().default(""),
+  /** Complementos ({ telegram: { active, price, since } }); ver ADDONS en @chatea/shared. */
+  addons: jsonb("addons").notNull().default({}),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp("updated_at", { withTimezone: true })
     .notNull()

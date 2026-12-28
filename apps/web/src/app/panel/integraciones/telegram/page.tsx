@@ -7,6 +7,7 @@
 import { CheckCircle2, Plus, Search, Send, Trash2, XCircle } from "lucide-react";
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
+import { AddonPitch } from "@/components/AddonOffer";
 import { ErrorText, PageHeader } from "@/components/ui";
 import { api, errorMessage } from "@/lib/api";
 
@@ -210,6 +211,7 @@ export default function TelegramPage() {
           </span>
         }
       />
+      <AddonPitch addon="telegram" />
 
       <div className="space-y-6">
         <section className="card space-y-2 text-sm text-zinc-600 dark:text-zinc-300">

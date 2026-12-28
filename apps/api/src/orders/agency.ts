@@ -86,6 +86,8 @@ export interface AgencyOrder {
   /** Lo mismo por separado, para la lista. */
   agencyAddress: string;
   agencyHours: string;
+  /** Teléfono(s) de la agencia según el directorio («» si no hay). */
+  agencyPhone: string;
   agencyMap: string;
   /** Fecha del pedido y su número en Dropi. */
   createdAt: string;
@@ -202,6 +204,7 @@ export async function listAgencyOrders(
       agencyInfo: agencyBlockFromRegistro(o.customer.agencia),
       agencyAddress: det?.address ?? "",
       agencyHours: det?.hours ?? "",
+      agencyPhone: det?.phone ?? "",
       agencyMap: det?.map ?? "",
       createdAt: o.createdAt.toISOString(),
       dropiOrderId: o.dropiOrderId,

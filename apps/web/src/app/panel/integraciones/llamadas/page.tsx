@@ -9,6 +9,7 @@
 import { Bot, CheckCircle2, Copy, Mic, Phone, RefreshCw, XCircle } from "lucide-react";
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
+import { AddonPitch } from "@/components/AddonOffer";
 import { ErrorText, PageHeader } from "@/components/ui";
 import { api, errorMessage } from "@/lib/api";
 
@@ -260,6 +261,7 @@ export default function CallsIntegrationPage() {
         title="Llamadas y voz con IA"
         description="Con tu cuenta de ElevenLabs: un agente llama a los clientes con pedidos en la agencia, y en la bandeja puedes enviar lo que escribes como nota de voz con la voz de tu tienda. Usa solo lo que necesites."
       />
+      <AddonPitch addon="llamadas" />
       <ErrorText>{error}</ErrorText>
       {info && (
         <div className="mb-4 flex items-center gap-2 text-sm">

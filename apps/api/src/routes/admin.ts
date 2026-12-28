@@ -8,11 +8,16 @@ import { rm } from "node:fs/promises";
 import { resolve } from "node:path";
 import { type Database, schema, withTenant } from "@chatea/db";
 import {
+  ADDON_KEYS,
+  type AddonKey,
+  addonsState,
   billingState,
   extendPaidUntil,
+  monthlyTotal,
   PAYMENT_METHOD_KEYS,
   PAYMENT_METHODS,
   paymentInstructionsSchema,
+  readAddons,
   TRIAL_DAYS,
 } from "@chatea/shared";
 import { fromNodeHeaders } from "better-auth/node";
@@ -41,6 +46,13 @@ const storeActionSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("exempt"), value: z.boolean() }),
   z.object({ action: z.literal("price"), price: z.number().min(0).max(10000) }),
   z.object({ action: z.literal("notes"), notes: z.string().max(1000) }),
+  /** Complemento: activarlo/quitarlo y su precio para esta tienda (null = el precio base). */
+  z.object({
+    action: z.literal("addon"),
+    addon: z.enum(ADDON_KEYS as [AddonKey, ...AddonKey[]]),
+    active: z.boolean(),
+    price: z.number().min(0).max(10000).nullable().optional(),
+  }),
 ]);
 
 const manualPaymentSchema = z.object({
@@ -134,11 +146,18 @@ export async function adminRoutes(
             (select count(*) from ${schema.integrations} where kind = 'dropi')::int as dropi,
             (select count(*) from ${schema.aiProviders})::int as ai,
             (select count(*) from ${schema.orders} where created_at >= ${since30.toISOString()})::int as orders,
+            (select coalesce(sum(total), 0) from ${schema.orders}
+              where created_at >= ${since30.toISOString()} and stage <> 'cancelado')::float8 as sales,
+            (select coalesce(sum(total - supplier_cost - shipping_cost), 0) from ${schema.orders}
+              where created_at >= ${since30.toISOString()} and stage <> 'cancelado'
+                and supplier_cost is not null and shipping_cost is not null)::float8 as profit,
             (select max(updated_at) from ${schema.conversations}) as last`)) as unknown as {
           wa: number;
           dropi: number;
           ai: number;
           orders: number;
+          sales: number;
+          profit: number;
           last: string | Date | null;
         }[];
         return {
@@ -146,6 +165,8 @@ export async function adminRoutes(
           dropi: (u?.dropi ?? 0) > 0,
           ai: (u?.ai ?? 0) > 0,
           orders30d: u?.orders ?? 0,
+          sales30d: Number(u?.sales ?? 0),
+          profit30d: Number(u?.profit ?? 0),
           lastActivity: u?.last ? new Date(u.last) : null,
         };
       });
@@ -161,6 +182,8 @@ export async function adminRoutes(
         suspended: sub.suspended,
         exempt: sub.exempt,
         pendingPayments: pendingBy.get(o.id) ?? 0,
+        addons: addonsState(sub, now),
+        monthlyTotal: monthlyTotal(Number(sub.price), addonsState(sub, now)),
         ...billingState(sub, now),
         ...usage,
       };
@@ -185,7 +208,8 @@ export async function adminRoutes(
         vencida: by("vencida"),
         suspendida: by("suspendida"),
         sinCobro: by("sin_cobro"),
-        mrr: stores.filter((s) => s.status === "activa").reduce((a, s) => a + s.price, 0),
+        // Mensualidad más complementos de las tiendas al día.
+        mrr: stores.filter((s) => s.status === "activa").reduce((a, s) => a + s.monthlyTotal, 0),
         cobradoMes: paidThisMonth.reduce((a, p) => a + Number(p.amount), 0),
         nuevas7d: stores.filter((s) => s.createdAt.getTime() > now.getTime() - 7 * DAY).length,
         nuevas30d: stores.filter((s) => s.createdAt.getTime() > since30.getTime()).length,
@@ -195,6 +219,78 @@ export async function adminRoutes(
       stores,
     };
   });
+
+  // --- Ventas y ganancias de una tienda por mes ---
+  /**
+   * Últimos meses (en la hora de la tienda) con pedidos, ventas y ganancia, con la misma regla
+   * que el inicio de la tienda: se vende lo no cancelado y la ganancia es total − proveedor −
+   * envío de los pedidos que tienen los dos costos (los que no, se cuentan aparte).
+   */
+  app.get<{ Params: { id: string }; Querystring: { months?: string } }>(
+    "/api/admin/stores/:id/sales",
+    pre,
+    async (req, reply) => {
+      const store = await findStore(req.params.id);
+      if (!store) return reply.code(404).send({ error: "no_encontrado" });
+      const months = Math.min(Math.max(Number(req.query.months) || 12, 1), 36);
+      const rows = await withTenant(db, store.id, async (tx) => {
+        const [st] = await tx
+          .select({ tz: schema.tenantSettings.timezone })
+          .from(schema.tenantSettings);
+        const tz = st?.tz || "America/Guayaquil";
+        const month = sql`date_trunc('month', created_at at time zone ${tz})`;
+        const known = sql`(supplier_cost is not null and shipping_cost is not null)`;
+        const sold = sql`stage <> 'cancelado'`;
+        return (await tx.execute(sql`
+          select to_char(${month}, 'YYYY-MM') as month,
+            count(*) filter (where ${sold})::int as orders,
+            coalesce(sum(total) filter (where ${sold}), 0)::float8 as sales,
+            coalesce(sum(total - supplier_cost - shipping_cost) filter (where ${sold} and ${known}), 0)::float8 as profit,
+            count(*) filter (where ${sold} and not ${known})::int as "profitMissing",
+            count(*) filter (where stage = 'entregado')::int as delivered,
+            coalesce(sum(total) filter (where stage = 'entregado'), 0)::float8 as "deliveredSales",
+            coalesce(sum(total - supplier_cost - shipping_cost) filter (where stage = 'entregado' and ${known}), 0)::float8 as "deliveredProfit",
+            count(*) filter (where stage = 'devolucion')::int as returned,
+            count(*) filter (where stage = 'cancelado')::int as cancelled
+          from ${schema.orders}
+          where created_at >= (date_trunc('month', now() at time zone ${tz})
+            - make_interval(months => ${months - 1})) at time zone ${tz}
+          group by 1 order by 1 desc`)) as unknown as {
+          month: string;
+          orders: number;
+          sales: number;
+          profit: number;
+          profitMissing: number;
+          delivered: number;
+          deliveredSales: number;
+          deliveredProfit: number;
+          returned: number;
+          cancelled: number;
+        }[];
+      });
+      const totals = rows.reduce(
+        (a, r) => ({
+          orders: a.orders + r.orders,
+          sales: a.sales + Number(r.sales),
+          profit: a.profit + Number(r.profit),
+          delivered: a.delivered + r.delivered,
+          deliveredSales: a.deliveredSales + Number(r.deliveredSales),
+          deliveredProfit: a.deliveredProfit + Number(r.deliveredProfit),
+        }),
+        { orders: 0, sales: 0, profit: 0, delivered: 0, deliveredSales: 0, deliveredProfit: 0 },
+      );
+      return {
+        months: rows.map((r) => ({
+          ...r,
+          sales: Number(r.sales),
+          profit: Number(r.profit),
+          deliveredSales: Number(r.deliveredSales),
+          deliveredProfit: Number(r.deliveredProfit),
+        })),
+        totals,
+      };
+    },
+  );
 
   // --- Eliminar tiendas y cuentas ---
 
@@ -365,7 +461,20 @@ export async function adminRoutes(
             ? { exempt: a.value }
             : a.action === "price"
               ? { price: a.price.toFixed(2) }
-              : { notes: a.notes };
+              : a.action === "addon"
+                ? (() => {
+                    const stored = readAddons(sub.addons);
+                    const prev = stored[a.addon];
+                    stored[a.addon] = {
+                      active: a.active,
+                      price: a.price === undefined ? (prev?.price ?? null) : a.price,
+                      since: a.active
+                        ? (prev?.active && prev.since) || new Date().toISOString()
+                        : null,
+                    };
+                    return { addons: stored };
+                  })()
+                : { notes: a.notes };
     const [row] = await db
       .update(subscriptions)
       .set(set)

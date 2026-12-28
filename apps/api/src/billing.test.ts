@@ -1,12 +1,71 @@
 import { randomUUID } from "node:crypto";
 import { createDb, schema } from "@chatea/db";
-import { billingState, extendPaidUntil, isPathAllowedWhenBlocked } from "@chatea/shared";
+import {
+  addonsState,
+  billingState,
+  extendPaidUntil,
+  isPathAllowedWhenBlocked,
+  monthlyTotal,
+} from "@chatea/shared";
 import { count, eq } from "drizzle-orm";
 import type { FastifyInstance } from "fastify";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { addonForRequest } from "./billing/service.js";
 import { client, hasDb, testApp, WEB } from "./test-helpers.js";
 
 const DAY = 24 * 3600_000;
+
+describe("complementos", () => {
+  const now = new Date("2026-12-28T12:00:00Z");
+  const base = {
+    trialEndsAt: new Date(now.getTime() - DAY),
+    paidUntil: new Date(now.getTime() + 20 * DAY),
+    suspended: false,
+    exempt: false,
+  };
+
+  it("en la prueba vienen todos incluidos sin estar comprados", () => {
+    const s = addonsState(
+      { ...base, trialEndsAt: new Date(now.getTime() + 5 * DAY), paidUntil: null },
+      now,
+    );
+    expect(s.telegram).toMatchObject({ active: true, included: true, purchased: false, price: 10 });
+    expect(s.llamadas.price).toBe(20);
+    expect(s.espia.price).toBe(10);
+    expect(monthlyTotal(50, s)).toBe(50);
+  });
+
+  it("al día: solo los comprados, con su precio propio o el base", () => {
+    const s = addonsState(
+      { ...base, addons: { telegram: { active: true }, llamadas: { active: true, price: 15 } } },
+      now,
+    );
+    expect(s.telegram.active).toBe(true);
+    expect(s.espia).toMatchObject({ active: false, included: false });
+    expect(monthlyTotal(50, s)).toBe(75);
+  });
+
+  it("vencida o suspendida: ninguno funciona aunque esté comprado", () => {
+    const addons = { telegram: { active: true } };
+    expect(addonsState({ ...base, paidUntil: null, addons }, now).telegram.active).toBe(false);
+    expect(addonsState({ ...base, suspended: true, addons }, now).telegram.active).toBe(false);
+  });
+
+  it("ignora complementos guardados con otra forma", () => {
+    expect(addonsState({ ...base, addons: "basura" }, now).espia.purchased).toBe(false);
+  });
+
+  it("qué acciones del API piden complemento", () => {
+    expect(addonForRequest("GET", "/api/spy/products?days=7")).toBe("espia");
+    expect(addonForRequest("GET", "/api/integrations/telegram")).toBeNull();
+    expect(addonForRequest("PUT", "/api/integrations/telegram")).toBe("telegram");
+    expect(addonForRequest("DELETE", "/api/integrations/telegram")).toBeNull();
+    expect(addonForRequest("POST", "/api/integrations/llamadas/test")).toBe("llamadas");
+    // Guardar la voz (notas de voz de la bandeja) no es parte de las llamadas.
+    expect(addonForRequest("PUT", "/api/integrations/llamadas")).toBeNull();
+    expect(addonForRequest("POST", "/api/orders")).toBeNull();
+  });
+});
 
 describe("reglas de cobro", () => {
   const now = new Date("2026-05-10T12:00:00Z");

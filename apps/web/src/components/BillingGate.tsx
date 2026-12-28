@@ -4,6 +4,7 @@
  * vencida (o la tienda suspendida), deja solo Inicio, perfil, configuración y «Plan y pago».
  */
 import {
+  type AddonKey,
   type BillingState,
   isPathAllowedWhenBlocked,
   type PaymentInstructions,
@@ -29,6 +30,13 @@ export type BillingPayment = {
 };
 export type BillingInfo = BillingState & {
   price: number;
+  /** Complementos: activo (se puede usar), incluido en la prueba, comprado y su precio. */
+  addons: Record<
+    AddonKey,
+    { active: boolean; included: boolean; purchased: boolean; price: number }
+  >;
+  /** Mensualidad más complementos comprados. */
+  monthlyTotal: number;
   trialDays: number;
   instructions: PaymentInstructions;
   payments: BillingPayment[];

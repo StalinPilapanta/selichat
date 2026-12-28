@@ -4,19 +4,25 @@
  */
 import { type Database, schema } from "@chatea/db";
 import {
+  ADDON_KEYS,
+  type AddonKey,
+  addonsState,
+  monthlyTotal,
   PAYMENT_METHODS,
   paymentSubmissionSchema,
+  readAddons,
   readPaymentInstructions,
   TRIAL_DAYS,
 } from "@chatea/shared";
 import { and, desc, eq } from "drizzle-orm";
 import type { FastifyInstance } from "fastify";
+import { z } from "zod";
 import type { Auth } from "../auth.js";
-import { tenantBilling } from "../billing/service.js";
+import { ensureSubscription, tenantBilling } from "../billing/service.js";
 import type { Mailer } from "../mailer.js";
 import { requireTenant } from "../plugins/tenant.js";
 
-const { payments, platformSettings, organization } = schema;
+const { payments, platformSettings, organization, subscriptions } = schema;
 /** Comprobantes en revisión a la vez por tienda (evita que se llene la bandeja del dueño). */
 const MAX_PENDING = 3;
 
@@ -46,9 +52,13 @@ export async function billingRoutes(
       .where(eq(payments.tenantId, req.ctx.tenantId))
       .orderBy(desc(payments.createdAt))
       .limit(20);
+    const addons = addonsState(sub);
     return {
       ...state,
       price: Number(sub.price),
+      addons,
+      /** Mensualidad más los complementos que activó (lo que paga cada mes). */
+      monthlyTotal: monthlyTotal(Number(sub.price), addons),
       trialDays: TRIAL_DAYS,
       instructions,
       payments: list.map((p) => ({
@@ -64,6 +74,31 @@ export async function billingRoutes(
         createdAt: p.createdAt,
       })),
     };
+  });
+
+  /**
+   * La tienda activa o quita un complemento. Se suma a su mensualidad desde ya (se cobra con el
+   * próximo pago); con la tienda vencida no funciona hasta que pague.
+   */
+  app.post("/api/billing/addons", { preHandler: admins }, async (req, reply) => {
+    const body = z
+      .object({ addon: z.enum(ADDON_KEYS as [AddonKey, ...AddonKey[]]), active: z.boolean() })
+      .safeParse(req.body);
+    if (!body.success) return reply.code(400).send({ error: "datos_invalidos" });
+    const sub = await ensureSubscription(db, req.ctx.tenantId);
+    const stored = readAddons(sub.addons);
+    const prev = stored[body.data.addon];
+    stored[body.data.addon] = {
+      active: body.data.active,
+      price: prev?.price ?? null,
+      since: body.data.active ? (prev?.active && prev.since) || new Date().toISOString() : null,
+    };
+    await db
+      .update(subscriptions)
+      .set({ addons: stored })
+      .where(eq(subscriptions.tenantId, req.ctx.tenantId));
+    const addons = addonsState({ ...sub, addons: stored });
+    return { addons, monthlyTotal: monthlyTotal(Number(sub.price), addons) };
   });
 
   app.post("/api/billing/payments", { preHandler: admins }, async (req, reply) => {

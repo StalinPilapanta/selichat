@@ -49,6 +49,7 @@ type AgencyOrder = {
   agencyInfo: string;
   agencyAddress: string;
   agencyHours: string;
+  agencyPhone?: string;
   agencyMap: string;
   createdAt: string;
   dropiOrderId: string | null;
@@ -151,6 +152,21 @@ const CALL_TONE: Record<CallState, string> = {
   no_contesto: "text-red-700 dark:text-red-400",
   alerta: "font-medium text-amber-700 dark:text-amber-400",
 };
+
+/**
+ * Teléfonos de la agencia tal como vienen en el directorio («09-92182721 / 04-2601234 ext. 3300»):
+ * cada número con su enlace para llamar (sin la extensión).
+ */
+function phoneParts(raw: string) {
+  return raw
+    .split(/\s*(?:\/|,|;|\s-\s|\bY\b)\s*/i)
+    .map((t) => t.trim())
+    .filter(Boolean)
+    .map((text) => {
+      const digits = text.replace(/\s*ext\..*$/i, "").replace(/\D/g, "");
+      return { text, tel: digits.length >= 7 ? digits : "" };
+    });
+}
 
 /** Enlace de WhatsApp a la agencia con el mensaje listo para que registre el retiro. */
 function agencyLink(o: AgencyOrder) {
@@ -463,6 +479,23 @@ function Row({
           )}
           {o.agencyHours && (
             <div className="text-xs text-zinc-500 dark:text-zinc-400">🕒 {o.agencyHours}</div>
+          )}
+          {o.agencyPhone && (
+            <div className="text-xs text-zinc-600 dark:text-zinc-300">
+              📞{" "}
+              {phoneParts(o.agencyPhone).map((p, i) => (
+                <span key={p.text}>
+                  {i > 0 && " · "}
+                  {p.tel ? (
+                    <a href={`tel:${p.tel}`} className="tabular-nums hover:underline">
+                      {p.text}
+                    </a>
+                  ) : (
+                    <span className="tabular-nums">{p.text}</span>
+                  )}
+                </span>
+              ))}
+            </div>
           )}
           {o.agencyMap && (
             <a

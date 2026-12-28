@@ -1,6 +1,9 @@
 "use client";
 /** Resumen del dueño de Selichat: métricas, todas las tiendas y acciones por tienda. */
 import {
+  ADDON_KEYS,
+  ADDONS,
+  type AddonKey,
   BILLING_STATUS_LABEL,
   type BillingStatus,
   PAYMENT_METHODS,
@@ -33,8 +36,62 @@ type Store = {
   dropi: boolean;
   ai: boolean;
   orders30d: number;
+  sales30d: number;
+  profit30d: number;
   lastActivity: string | null;
+  addons: Record<
+    AddonKey,
+    { active: boolean; included: boolean; purchased: boolean; price: number }
+  >;
+  monthlyTotal: number;
 };
+
+/** Un complemento de la tienda: activado o no y su precio para ella. */
+function AddonRow({
+  addon,
+  state,
+  busy,
+  onSave,
+}: {
+  addon: AddonKey;
+  state: Store["addons"][AddonKey];
+  busy: boolean;
+  onSave: (active: boolean, price: number | null) => void;
+}) {
+  const base = ADDONS[addon].price;
+  const [price, setPrice] = useState(state.price === base ? "" : String(state.price));
+  const priceValue = price.trim() === "" ? null : Number(price);
+  return (
+    <li className="flex flex-wrap items-center gap-2 rounded-lg border border-zinc-200 p-2 dark:border-zinc-800">
+      <label className="flex flex-1 items-center gap-2 text-sm">
+        <input
+          type="checkbox"
+          checked={state.purchased}
+          disabled={busy}
+          onChange={(e) => onSave(e.target.checked, priceValue)}
+        />
+        {ADDONS[addon].name}
+        {state.included && <span className="text-xs text-sky-700">· incluido ahora</span>}
+      </label>
+      <input
+        className="input w-20 py-1 text-xs"
+        inputMode="decimal"
+        placeholder={`$${base}`}
+        aria-label={`Precio de ${ADDONS[addon].name}`}
+        value={price}
+        onChange={(e) => setPrice(e.target.value.replace(/[^\d.]/g, ""))}
+      />
+      <button
+        type="button"
+        className="btn-ghost py-1 text-xs"
+        disabled={busy}
+        onClick={() => onSave(state.purchased, priceValue)}
+      >
+        Guardar precio
+      </button>
+    </li>
+  );
+}
 type Overview = {
   metrics: {
     total: number;
@@ -57,6 +114,7 @@ const fmtDate = (d: string | null) =>
   d
     ? new Date(d).toLocaleDateString("es-EC", { day: "2-digit", month: "short", year: "numeric" })
     : "—";
+const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 const money = (n: number) => `$${n.toLocaleString("es-EC", { maximumFractionDigits: 0 })}`;
 const ago = (d: string | null) => {
   if (!d) return "Sin actividad";
@@ -221,7 +279,7 @@ export default function AdminHome() {
                 <th className="px-4 py-3 font-medium">Registro</th>
                 <th className="px-4 py-3 font-medium">Estado de pago</th>
                 <th className="px-4 py-3 font-medium">Conectado</th>
-                <th className="px-4 py-3 font-medium">Pedidos 30 d</th>
+                <th className="px-4 py-3 font-medium">Ventas 30 d</th>
                 <th className="px-4 py-3 font-medium">Actividad</th>
                 <th className="px-4 py-3" />
               </tr>
@@ -279,7 +337,18 @@ export default function AdminHome() {
                       <Conn on={s.ai} icon={Bot} label="IA propia" />
                     </div>
                   </td>
-                  <td className="px-4 py-3 tabular-nums">{s.orders30d}</td>
+                  <td className="px-4 py-3 tabular-nums">
+                    <div className="font-medium">{money(s.sales30d)}</div>
+                    <div className="text-xs text-zinc-500">
+                      {plural(s.orders30d, "pedido", "pedidos")}
+                      {s.profit30d !== 0 && (
+                        <span className="text-emerald-700 dark:text-emerald-400">
+                          {" "}
+                          · gana {money(s.profit30d)}
+                        </span>
+                      )}
+                    </div>
+                  </td>
                   <td className="px-4 py-3 text-xs text-zinc-500">{ago(s.lastActivity)}</td>
                   <td className="px-4 py-3 text-right">
                     <button type="button" className="btn-ghost" onClick={() => setOpenId(s.id)}>
@@ -439,6 +508,8 @@ function StorePanel({
           <ErrorText>{error}</ErrorText>
         </div>
 
+        <MonthlySales storeId={store.id} />
+
         <Section title="Extender la prueba">
           <div className="flex gap-2">
             <select
@@ -581,6 +652,30 @@ function StorePanel({
               Guardar
             </button>
           </div>
+          <p className="text-xs text-zinc-500">
+            Total con complementos: <b>{money(store.monthlyTotal)}</b> al mes.
+          </p>
+        </Section>
+
+        <Section title="Complementos">
+          <p className="text-xs text-zinc-500">
+            En la prueba y sin cobro vienen todos incluidos. Precio vacío = el precio base.
+          </p>
+          <ul className="space-y-2">
+            {ADDON_KEYS.map((k) => (
+              <AddonRow
+                key={k}
+                addon={k}
+                state={store.addons[k]}
+                busy={busy}
+                onSave={(active, p) =>
+                  run(`${ADDONS[k].name}: ${active ? "activado" : "quitado"}.`, () =>
+                    patch({ action: "addon", addon: k, active, price: p }),
+                  )
+                }
+              />
+            ))}
+          </ul>
         </Section>
 
         <Section title="Notas internas">
@@ -610,6 +705,166 @@ function StorePanel({
         />
       </aside>
     </div>
+  );
+}
+
+type MonthRow = {
+  month: string;
+  orders: number;
+  sales: number;
+  profit: number;
+  profitMissing: number;
+  delivered: number;
+  deliveredSales: number;
+  deliveredProfit: number;
+  returned: number;
+  cancelled: number;
+};
+type SalesByMonth = {
+  months: MonthRow[];
+  totals: {
+    orders: number;
+    sales: number;
+    profit: number;
+    delivered: number;
+    deliveredSales: number;
+    deliveredProfit: number;
+  };
+};
+
+const money2 = (n: number) =>
+  `$${n.toLocaleString("es-EC", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+/** «2026-12» → «dic 2026». */
+const monthLabel = (m: string) => {
+  const [y, mo] = m.split("-").map(Number);
+  return new Date(Date.UTC(y ?? 2000, (mo ?? 1) - 1, 15)).toLocaleDateString("es-EC", {
+    month: "short",
+    year: "numeric",
+    timeZone: "UTC",
+  });
+};
+
+/**
+ * Ventas y ganancias de la tienda por mes (por la fecha del pedido). Vendido = lo no cancelado;
+ * entregado = lo que ya llegó al cliente. La ganancia es total − proveedor − envío de los
+ * pedidos que tienen los dos costos.
+ */
+function MonthlySales({ storeId }: { storeId: string }) {
+  const [months, setMonths] = useState(6);
+  const [data, setData] = useState<SalesByMonth | null>(null);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    let live = true;
+    setData(null);
+    setError("");
+    api<SalesByMonth>(`/api/admin/stores/${storeId}/sales?months=${months}`)
+      .then((d) => live && setData(d))
+      .catch((e) => live && setError(errorMessage(e)));
+    return () => {
+      live = false;
+    };
+  }, [storeId, months]);
+  const missing = data?.months.reduce((a, m) => a + m.profitMissing, 0) ?? 0;
+
+  return (
+    <Section title="Ventas y ganancias por mes">
+      <div className="flex items-center justify-between gap-2">
+        <p className="text-xs text-zinc-500">Por la fecha en que se hizo el pedido.</p>
+        <select
+          className="input w-auto py-1 text-xs"
+          value={months}
+          onChange={(e) => setMonths(Number(e.target.value))}
+          aria-label="Meses a mostrar"
+        >
+          {[3, 6, 12, 24].map((m) => (
+            <option key={m} value={m}>
+              Últimos {m} meses
+            </option>
+          ))}
+        </select>
+      </div>
+      <ErrorText>{error}</ErrorText>
+      {!data && !error && (
+        <p className="flex items-center gap-2 text-xs text-zinc-500">
+          <Loader2 className="size-3.5 animate-spin" /> Cargando…
+        </p>
+      )}
+      {data && data.months.length === 0 && (
+        <p className="text-xs text-zinc-500">Sin pedidos en estos meses.</p>
+      )}
+      {data && data.months.length > 0 && (
+        <div className="overflow-x-auto rounded-lg border border-zinc-200 dark:border-zinc-800">
+          <table className="w-full text-xs tabular-nums">
+            <thead className="bg-zinc-50 text-left text-zinc-500 dark:bg-zinc-900">
+              <tr>
+                <th className="px-2 py-1.5 font-medium">Mes</th>
+                <th className="px-2 py-1.5 text-right font-medium">Vendido</th>
+                <th className="px-2 py-1.5 text-right font-medium">Ganancia</th>
+                <th className="px-2 py-1.5 text-right font-medium">Entregado</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800">
+              {data.months.map((m) => (
+                <tr key={m.month}>
+                  <td className="px-2 py-1.5 capitalize">{monthLabel(m.month)}</td>
+                  <td className="px-2 py-1.5 text-right">
+                    <div className="font-medium">{money2(m.sales)}</div>
+                    <div className="text-zinc-500">{plural(m.orders, "pedido", "pedidos")}</div>
+                  </td>
+                  <td className="px-2 py-1.5 text-right">
+                    <div className="font-medium text-emerald-700 dark:text-emerald-400">
+                      {money2(m.profit)}
+                    </div>
+                    {m.profitMissing > 0 && (
+                      <div className="text-zinc-500" title="Pedidos sin costo de proveedor o envío">
+                        {m.profitMissing} sin costos
+                      </div>
+                    )}
+                  </td>
+                  <td className="px-2 py-1.5 text-right">
+                    <div className="font-medium">{money2(m.deliveredSales)}</div>
+                    <div className="text-zinc-500">
+                      {m.delivered} entreg. · gana {money2(m.deliveredProfit)}
+                    </div>
+                    {(m.returned > 0 || m.cancelled > 0) && (
+                      <div className="text-zinc-400">
+                        {[
+                          m.returned > 0 && `${m.returned} devueltos`,
+                          m.cancelled > 0 && `${m.cancelled} cancel.`,
+                        ]
+                          .filter(Boolean)
+                          .join(" · ")}
+                      </div>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+            <tfoot className="bg-zinc-50 font-semibold dark:bg-zinc-900">
+              <tr>
+                <td className="px-2 py-1.5">Total</td>
+                <td className="px-2 py-1.5 text-right">{money2(data.totals.sales)}</td>
+                <td className="px-2 py-1.5 text-right text-emerald-700 dark:text-emerald-400">
+                  {money2(data.totals.profit)}
+                </td>
+                <td className="px-2 py-1.5 text-right">
+                  {money2(data.totals.deliveredSales)}
+                  <div className="font-normal text-zinc-500">
+                    gana {money2(data.totals.deliveredProfit)}
+                  </div>
+                </td>
+              </tr>
+            </tfoot>
+          </table>
+        </div>
+      )}
+      {missing > 0 && (
+        <p className="text-xs text-zinc-500">
+          {plural(missing, "pedido no tiene", "pedidos no tienen")} costo de proveedor o envío: su
+          ganancia no se cuenta.
+        </p>
+      )}
+    </Section>
   );
 }
 
@@ -653,7 +908,6 @@ function DeleteStore({ store, onDeleted }: { store: Store; onDeleted: () => Prom
       setBusy(false);
     }
   };
-  const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
   return (
     <section className="mt-6 space-y-2 rounded-2xl border border-red-200 p-4 dark:border-red-900/60">

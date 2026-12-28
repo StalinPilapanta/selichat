@@ -2,6 +2,7 @@
 import { Radar } from "lucide-react";
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
+import { AddonPitch } from "@/components/AddonOffer";
 import { ErrorText, PageHeader } from "@/components/ui";
 import { api, errorMessage } from "@/lib/api";
 
@@ -81,6 +82,7 @@ export default function Page() {
           </button>
         }
       />
+      <AddonPitch addon="espia" />
       <ErrorText>{error}</ErrorText>
       {notice && <div className="card mb-3 text-sm">{notice}</div>}
       {data && !data.mcp && (

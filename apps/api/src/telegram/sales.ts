@@ -10,6 +10,7 @@ import { type Database, schema, withTenant } from "@chatea/db";
 import { agencyLabel, decryptSecret, encryptSecret, PICKUP_STATUS } from "@chatea/shared";
 import { and, desc, eq, gte, ne, sql } from "drizzle-orm";
 
+import { hasAddon } from "../billing/service.js";
 import { type AgencyOrder, agencySummary, listAgencyOrders } from "../orders/agency.js";
 
 const { orders, orderEvents, integrations, tenantSettings, organization, telegramTenants } = schema;
@@ -211,7 +212,11 @@ export async function sendToChats(
 export async function loadTelegram(
   deps: Pick<TelegramDeps, "db" | "encryptionKey">,
   tenantId: string,
+  /** La pantalla de configuración la lee aunque no tenga el complemento (para ofrecerlo). */
+  opts: { ignoreAddon?: boolean } = {},
 ) {
+  // Sin el complemento de Telegram no sale ningún aviso.
+  if (!opts.ignoreAddon && !(await hasAddon(deps.db, tenantId, "telegram"))) return null;
   const [row] = await withTenant(deps.db, tenantId, (tx) =>
     tx.select().from(integrations).where(eq(integrations.kind, KIND)).limit(1),
   );
