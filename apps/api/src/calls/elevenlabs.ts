@@ -24,7 +24,7 @@ import {
 import { and, desc, eq, gte, sql } from "drizzle-orm";
 import { type AgencyOrder, listAgencyOrders, recordFollowup } from "../orders/agency.js";
 
-const { integrations, organization, orderEvents, tenantSettings } = schema;
+const { integrations, organization, orderEvents, tenantSettings, autoCallTenants } = schema;
 
 export const CALLS_KIND = "llamadas_ia";
 const API = "https://api.elevenlabs.io";
@@ -47,9 +47,66 @@ export interface CallsConfig {
   /** WhatsApp: plantilla aprobada de «permiso de llamada» y su idioma. */
   waTemplate: string;
   waTemplateLang: string;
+  /** Llamadas automáticas a los pedidos en agencia. */
+  auto: AutoCalls;
 }
 
 export type CallChannel = "telefono" | "whatsapp";
+
+/**
+ * Llamadas automáticas de retiro: la primera unas horas después de que el pedido llega a la
+ * agencia (dentro del horario de llamadas; si cae de noche, al día siguiente a la hora de la
+ * siguiente) y otra otro día a esa hora, hasta `max` en total por estadía en la agencia.
+ */
+export interface AutoCalls {
+  enabled: boolean;
+  /** Horario en que se puede llamar (HH:MM, hora de la tienda). */
+  start: string;
+  end: string;
+  /** Horas desde la llegada a la agencia hasta la primera llamada. */
+  firstDelayH: number;
+  /** Hora de las llamadas siguientes (HH:MM). */
+  nextAt: string;
+  /** Llamadas como máximo por estadía en la agencia (contando las manuales). */
+  max: number;
+  /** Antes de llamar, avisar por el chat de la tienda (solo con la ventana de 24 h abierta). */
+  preNotice: boolean;
+  preNoticeText: string;
+}
+
+export const DEFAULT_PRE_NOTICE =
+  "Hola {nombre} 👋, en unos minutos te llamaremos por WhatsApp desde el número de llamadas de {tienda} para coordinar el retiro de tu pedido en la agencia. ¡Contéstanos por favor! 📞";
+
+export const AUTO_DEFAULTS: AutoCalls = {
+  enabled: false,
+  start: "09:00",
+  end: "19:00",
+  firstDelayH: 4,
+  nextAt: "11:00",
+  max: 2,
+  preNotice: true,
+  preNoticeText: DEFAULT_PRE_NOTICE,
+};
+
+const HM = /^([01]\d|2[0-3]):[0-5]\d$/;
+
+/** Ajustes guardados → valores válidos (lo que falte o esté mal, por defecto). */
+export function parseAutoCalls(a: Partial<AutoCalls> | undefined): AutoCalls {
+  const d = AUTO_DEFAULTS;
+  const hm = (v: unknown, def: string) => (typeof v === "string" && HM.test(v) ? v : def);
+  const n = (v: unknown, min: number, max: number, def: number) =>
+    typeof v === "number" && Number.isFinite(v) ? Math.min(max, Math.max(min, Math.round(v))) : def;
+  return {
+    enabled: a?.enabled === true,
+    start: hm(a?.start, d.start),
+    end: hm(a?.end, d.end),
+    firstDelayH: n(a?.firstDelayH, 0, 48, d.firstDelayH),
+    nextAt: hm(a?.nextAt, d.nextAt),
+    max: n(a?.max, 1, 3, d.max),
+    preNotice: a?.preNotice !== false,
+    preNoticeText: (a?.preNoticeText ?? "").trim().slice(0, 600) || d.preNoticeText,
+  };
+}
 
 /** Hay todo lo necesario para llamar por el canal elegido. */
 const canCall = (c: CallsConfig | null) =>
@@ -97,6 +154,7 @@ export async function loadCallsConfig(
       waPhoneNumberId: c.waPhoneNumberId ?? "",
       waTemplate: c.waTemplate ?? "",
       waTemplateLang: c.waTemplateLang || "es",
+      auto: parseAutoCalls(c.auto),
     };
   } catch {
     return null;
@@ -121,8 +179,12 @@ export function publicCallsConfig(c: CallsConfig | null) {
     voiceReady: Boolean(c?.apiKey && c.voiceId),
     voiceId: c?.voiceId ?? "",
     voiceName: c?.voiceName ?? "",
+    auto: c?.auto ?? AUTO_DEFAULTS,
   };
 }
+
+/** ¿Hay todo para llamar? (para la tarea de llamadas automáticas). */
+export const callsReady = canCall;
 
 export async function saveCallsConfig(
   db: Database,
@@ -146,6 +208,10 @@ export async function saveCallsConfig(
     if (row) await tx.update(integrations).set(values).where(eq(integrations.id, row.id));
     else await tx.insert(integrations).values({ kind: CALLS_KIND, ...values });
   });
+  // Lista (sin RLS) de tiendas que recorre la tarea de llamadas automáticas.
+  if (next?.auto?.enabled)
+    await db.insert(autoCallTenants).values({ tenantId }).onConflictDoNothing();
+  else await db.delete(autoCallTenants).where(eq(autoCallTenants.tenantId, tenantId));
 }
 
 /** Comprueba la API key y el agente contra ElevenLabs (al guardar). */
@@ -288,6 +354,8 @@ export function callVariables(o: AgencyOrder, tienda: string, orderId: string, t
     // Para reconocer la llamada cuando avisa el webhook.
     selichat_pedido: orderId,
     selichat_tienda: tenantId,
+    // «entrante» cuando el cliente es quien llama o escribe al número de llamadas.
+    contacto: "saliente",
   };
 }
 
@@ -452,6 +520,7 @@ export async function startTestCall(
       dias_restantes: "5",
       selichat_pedido: "prueba",
       selichat_tienda: tenantId,
+      contacto: "saliente",
     },
     deps.fetchImpl,
   );
@@ -474,6 +543,8 @@ export async function startPickupCall(
   orderId: string,
   by: { id: string; name: string },
   now = new Date(),
+  /** «sistema»: llamada automática (la tarea periódica). */
+  opts: { source?: "humano" | "sistema" } = {},
 ) {
   const cfg = await readyCallsConfig(deps, tenantId);
   const byWhatsapp = cfg.channel === "whatsapp";
@@ -526,7 +597,7 @@ export async function startPickupCall(
       .where(eq(schema.orders.id, orderId));
     await tx.insert(orderEvents).values({
       orderId,
-      source: "humano",
+      source: opts.source ?? "humano",
       stage: o?.stage ?? "en_oficina",
       message: byWhatsapp
         ? `${by.name || "Equipo"} · Llamada con IA por WhatsApp al ${to} (si no ha dado permiso, primero le llega la solicitud).`
@@ -538,6 +609,7 @@ export async function startPickupCall(
           callSid: body.callSid ?? null,
           to,
           canal: byWhatsapp ? "whatsapp" : "telefono",
+          ...(opts.source === "sistema" ? { automatica: true } : {}),
         },
         by: by.id,
         byName: by.name,
@@ -545,6 +617,52 @@ export async function startPickupCall(
     });
   });
   return { conversationId: body.conversation_id ?? null, to, channel: cfg.channel };
+}
+
+/**
+ * Datos para una conversación que empieza el cliente (llama o escribe al número de llamadas):
+ * ElevenLabs los pide al webhook de inicio con el número de quien llama. Si tiene un pedido en
+ * la agencia, el agente lo atiende con esos datos; si no, con datos generales (sin pedido, el
+ * resultado no se anota en ninguno).
+ */
+export async function inboundCallVariables(
+  deps: Pick<CallsDeps, "db">,
+  tenantId: string,
+  callerId: string,
+  now = new Date(),
+) {
+  const caller = callerId.replace(/\D/g, "");
+  const { st, order } = await withTenant(deps.db, tenantId, async (tx) => {
+    const [st] = await tx.select().from(tenantSettings);
+    const tz = st?.timezone || "America/Guayaquil";
+    const list = caller.length >= 9 ? await listAgencyOrders(tx, now.getTime(), tz) : [];
+    // Mismo número: se comparan los últimos 9 dígitos (con o sin código de país).
+    const tail = caller.slice(-9);
+    const order = list
+      .filter((o) => callNumber(o, st?.country).replace(/\D/g, "").endsWith(tail))
+      .sort((a, b) => (b.arrivedAt ?? "").localeCompare(a.arrivedAt ?? ""))[0];
+    return { st, order };
+  });
+  const [org] = await deps.db
+    .select({ name: organization.name })
+    .from(organization)
+    .where(eq(organization.id, tenantId));
+  const tienda = st?.brandName?.trim() || org?.name || "";
+  if (order) return { ...callVariables(order, tienda, order.id, tenantId), contacto: "entrante" };
+  return {
+    nombre: "",
+    tienda: tienda || "la tienda",
+    producto: "su pedido",
+    agencia: "la agencia",
+    direccion: "la que le enviamos por WhatsApp",
+    horario: "el horario de la agencia",
+    guia: "",
+    cobro: "lo que indica su pedido",
+    dias_restantes: "pocos",
+    selichat_pedido: "",
+    selichat_tienda: tenantId,
+    contacto: "entrante",
+  };
 }
 
 /**
@@ -599,6 +717,21 @@ const collected = (e: CallWebhookEvent, key: string) => {
 };
 
 /** Resultado de la llamada a partir de lo que sacó el agente (y si el cliente habló). */
+/** Problemas que detecta el agente en la llamada y que debe revisar una persona. */
+export const CALL_PROBLEMS = {
+  no_hizo_pedido: "Dice que no hizo ese pedido",
+  no_lo_quiere: "Ya no lo quiere",
+  agencia_cerrada: "La agencia estaba cerrada o no le entregaron",
+  otro: "Otro problema",
+} as const;
+export type CallProblem = keyof typeof CALL_PROBLEMS;
+
+/** Problema que anotó el agente (dato «alerta»); null si no hubo. */
+export function callProblem(e: CallWebhookEvent): CallProblem | null {
+  const v = collected(e, "alerta").toLowerCase();
+  return v in CALL_PROBLEMS ? (v as CallProblem) : null;
+}
+
 export function callOutcome(e: CallWebhookEvent): {
   result: FollowupResult;
   promisedFor: string | null;
@@ -659,13 +792,20 @@ export async function recordCallResult(tx: Tx, e: CallWebhookEvent, now = new Da
       .limit(1);
     if (done) return null;
   }
-  const { result, promisedFor, note } = callOutcome(e);
+  const outcome = callOutcome(e);
+  const problem = outcome.result === "no_contesta" ? null : callProblem(e);
+  // «Ya no lo quiere» también deja ese estado (no se le sigue llamando).
+  const result: FollowupResult = problem === "no_lo_quiere" ? "no_quiere" : outcome.result;
+  const { promisedFor } = outcome;
+  const note = problem
+    ? `⚠️ ${CALL_PROBLEMS[problem]}${outcome.note ? `: ${outcome.note}` : ""}`.slice(0, 300)
+    : outcome.note;
   const transcript = (e.data?.transcript ?? [])
     .filter((t) => t.message?.trim())
     .map((t) => `${t.role === "agent" ? "IA" : "Cliente"}: ${t.message?.trim()}`)
     .join("\n")
     .slice(0, 6000);
-  return recordFollowup(
+  const r = await recordFollowup(
     tx,
     orderId,
     { channel: "llamada", result, note, promisedFor, nextAt: null },
@@ -680,8 +820,10 @@ export async function recordCallResult(tx: Tx, e: CallWebhookEvent, now = new Da
           duracion: e.data?.metadata?.call_duration_secs ?? null,
           resumen: e.data?.analysis?.transcript_summary ?? null,
           transcripcion: transcript || null,
+          ...(problem ? { alerta: problem } : {}),
         },
       },
     },
   );
+  return r ? { ...r, problem, note } : null;
 }

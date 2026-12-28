@@ -12,6 +12,7 @@ import {
 } from "./ai/models.js";
 import { createAuth } from "./auth.js";
 import { isTenantBlocked } from "./billing/service.js";
+import { runAutoCalls } from "./calls/auto.js";
 import { Geocoder } from "./carriers/agencias-geo.js";
 import type { Env } from "./env.js";
 import { createMailer } from "./mailer.js";
@@ -51,7 +52,12 @@ import { whatsappRoutes } from "./routes/whatsapp.js";
 import { whatsappQrRoutes } from "./routes/whatsapp-qr.js";
 import { runLeadHousekeeping } from "./services/leads.js";
 import { runCatalogSnapshots } from "./spy/service.js";
-import { notifyHandoff, notifyPickup, runTelegramSales } from "./telegram/alerts.js";
+import {
+  notifyCallProblem,
+  notifyHandoff,
+  notifyPickup,
+  runTelegramSales,
+} from "./telegram/alerts.js";
 
 export interface AppDeps extends ImportDeps {
   resolveModel?: ModelResolver;
@@ -79,6 +85,8 @@ export interface AppDeps extends ImportDeps {
   telegramFetch?: typeof fetch;
   /** Para pruebas: corre la pasada de avisos de venta por Telegram a demanda. */
   onTelegramPass?: (run: () => Promise<{ sent: number; failed: number }>) => void;
+  /** Pruebas: la pasada de llamadas automáticas de retiro, para correrla a mano. */
+  onAutoCalls?: (run: (now?: Date) => Promise<{ placed: number }>) => void;
 }
 
 export async function buildApp(env: Env, deps: AppDeps = {}) {
@@ -335,6 +343,32 @@ export async function buildApp(env: Env, deps: AppDeps = {}) {
       : null;
   telegramTimer?.unref();
   deps.onTelegramPass?.(() => runTelegramSales(telegramDeps));
+  // Llamadas automáticas de retiro en agencia: cada 5 min, una pasada a la vez.
+  const autoCallsDeps = {
+    db,
+    encryptionKey: env.ENCRYPTION_KEY,
+    fetchImpl: deps.callsFetch,
+    wa,
+    bus,
+    log: app.log,
+  };
+  let autoCallsBusy = false;
+  const autoCallsTimer =
+    env.NODE_ENV !== "test"
+      ? setInterval(async () => {
+          if (autoCallsBusy) return;
+          autoCallsBusy = true;
+          try {
+            await runAutoCalls(autoCallsDeps);
+          } catch (err) {
+            app.log.error({ err }, "falló la pasada de llamadas automáticas");
+          } finally {
+            autoCallsBusy = false;
+          }
+        }, 5 * 60_000)
+      : null;
+  autoCallsTimer?.unref();
+  deps.onAutoCalls?.((now) => runAutoCalls(autoCallsDeps, now));
   await app.register(whatsappRoutes, {
     auth,
     db,
@@ -404,6 +438,7 @@ export async function buildApp(env: Env, deps: AppDeps = {}) {
     uploadDir: env.UPLOAD_DIR,
     fetchImpl: deps.callsFetch,
     onPickup: (e) => notifyPickup(telegramDeps, e),
+    onProblem: (e) => notifyCallProblem(telegramDeps, e),
   });
   await app.register(inboxRoutes, { auth, db, bus, wa, uploadDir: env.UPLOAD_DIR });
   await app.register(leadRoutes, { auth, db, bus });
@@ -448,6 +483,7 @@ export async function buildApp(env: Env, deps: AppDeps = {}) {
     if (spyTimer) clearInterval(spyTimer);
     if (spyFirst) clearTimeout(spyFirst);
     if (telegramTimer) clearInterval(telegramTimer);
+    if (autoCallsTimer) clearInterval(autoCallsTimer);
     await client.end();
   });
   return app;

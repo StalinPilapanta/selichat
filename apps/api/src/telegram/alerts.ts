@@ -544,6 +544,51 @@ export async function notifyPickup(
   return true;
 }
 
+/**
+ * La llamada con IA detectó un problema que debe revisar una persona («no hice ese pedido»,
+ * «ya no lo quiero», «la agencia estaba cerrada»…). Usa el mismo interruptor que «ya retiró».
+ */
+export async function notifyCallProblem(
+  deps: TelegramDeps,
+  e: { tenantId: string; orderId: string; problema: string; nota: string },
+) {
+  const cfg = await loadTelegram(deps, e.tenantId);
+  if (!cfg?.enabled || !cfg.alerts.retiros || !cfg.botToken || !cfg.chatIds.length) return false;
+  const [o] = await withTenant(deps.db, e.tenantId, (tx) =>
+    tx.select().from(orders).where(eq(orders.id, e.orderId)),
+  );
+  if (!o) return false;
+  const c = o.customer;
+  const nombre = [c.nombre, c.apellido].filter(Boolean).join(" ") || "Sin nombre";
+  const tienda = await storeName(deps.db, e.tenantId);
+  const links = [
+    o.conversationId
+      ? `<a href="${esc(`${panel(deps.webUrl)}/inbox?c=${o.conversationId}`)}">Abrir conversación</a>`
+      : "",
+    `<a href="${esc(`${panel(deps.webUrl)}/pedidos?pedido=${o.id}`)}">Ver pedido</a>`,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  const text = [
+    `📞⚠️ <b>REVISAR: ${esc(e.problema.toUpperCase())}</b>${tienda ? ` · ${esc(tienda)}` : ""}`,
+    "",
+    `👤 <b>${esc(nombre)}</b>`,
+    c.telefono ? `📲 ${esc(localPhone(c.telefono))}` : "",
+    `🛍️ ${esc(itemsText(o.items) || "—")} · ${money(o.total)}`,
+    o.trackingCode ? `🧾 Guía ${esc(o.trackingCode)}` : "",
+    e.nota ? `📝 ${esc(e.nota)}` : "",
+    "",
+    "<i>Lo detectó la llamada con IA del retiro en agencia.</i>",
+    "",
+    links,
+  ]
+    .filter((l, i, all) => l !== "" || (i > 0 && all[i - 1] !== ""))
+    .join("\n")
+    .trim();
+  await sendToChats(cfg, text, deps.fetchImpl);
+  return true;
+}
+
 export interface DailySummary {
   ventas: number;
   total: number;

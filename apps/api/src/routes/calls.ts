@@ -3,19 +3,25 @@
  * con IA» en un pedido en agencia, el webhook firmado que trae el resultado de cada llamada y
  * «Enviar como audio» en la bandeja (texto → nota de voz con la voz de la tienda).
  */
+import { timingSafeEqual } from "node:crypto";
 import { resolve } from "node:path";
 import { type Database, schema, withTenant } from "@chatea/db";
 import { eq } from "drizzle-orm";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import type { Auth } from "../auth.js";
+import { callStats } from "../calls/auto.js";
 import {
+  AUTO_DEFAULTS,
+  CALL_PROBLEMS,
   CallError,
   type CallsConfig,
   type CallWebhookEvent,
   checkAgent,
+  inboundCallVariables,
   listVoices,
   loadCallsConfig,
+  parseAutoCalls,
   publicCallsConfig,
   recordCallResult,
   saveCallsConfig,
@@ -56,7 +62,22 @@ const configBody = z.object({
     .trim()
     .regex(/^[a-z]{2}(_[A-Z]{2})?$/)
     .default("es"),
+  /** Llamadas automáticas de retiro. Sin enviar = se mantienen las guardadas. */
+  auto: z
+    .object({
+      enabled: z.boolean(),
+      start: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/),
+      end: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/),
+      firstDelayH: z.number().int().min(0).max(48),
+      nextAt: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/),
+      max: z.number().int().min(1).max(3),
+      preNotice: z.boolean(),
+      preNoticeText: z.string().trim().max(600).default(""),
+    })
+    .optional(),
 });
+
+const statsQuery = z.object({ days: z.coerce.number().int().min(1).max(180).default(30) });
 
 const voicesBody = z.object({
   /** La que se está pegando (aún sin guardar); vacía = la guardada. */
@@ -80,6 +101,13 @@ export async function callsRoutes(
     /** Carpeta de archivos subidos (ahí quedan las notas de voz generadas). */
     uploadDir: string;
     fetchImpl?: typeof fetch;
+    /** Aviso por Telegram cuando la llamada detecta un problema para revisar. */
+    onProblem?: (e: {
+      tenantId: string;
+      orderId: string;
+      problema: string;
+      nota: string;
+    }) => Promise<unknown>;
     /** Aviso por Telegram cuando la llamada deja «ya retiró». */
     onPickup?: (e: {
       tenantId: string;
@@ -94,10 +122,22 @@ export async function callsRoutes(
   const admins = requireTenant(auth, db, ["owner", "admin"]);
   const webhookUrlOf = (tenantId: string) =>
     `${opts.publicBaseUrl}/api/webhooks/elevenlabs/${tenantId}`;
+  const urls = (tenantId: string) => ({
+    webhookUrl: webhookUrlOf(tenantId),
+    /** Webhook de inicio (cuando el cliente llama o escribe al número de llamadas). */
+    initWebhookUrl: `${webhookUrlOf(tenantId)}/inicio`,
+  });
 
   app.get("/api/integrations/llamadas", { preHandler: admins }, async (req) => {
     const c = await loadCallsConfig(db, req.ctx.tenantId, encryptionKey);
-    return { ...publicCallsConfig(c), webhookUrl: webhookUrlOf(req.ctx.tenantId) };
+    return { ...publicCallsConfig(c), ...urls(req.ctx.tenantId) };
+  });
+
+  /** Resultados de las llamadas (cuántos contestan y cuántos retiran después). */
+  app.get("/api/calls/stats", { preHandler: anyMember }, async (req, reply) => {
+    const q = statsQuery.safeParse(req.query ?? {});
+    if (!q.success) return reply.code(400).send({ error: "datos_invalidos" });
+    return withTenant(db, req.ctx.tenantId, (tx) => callStats(tx, q.data.days));
   });
 
   /** Para los botones: ¿se puede llamar desde esta tienda? (cualquier miembro). */
@@ -182,6 +222,7 @@ export async function callsRoutes(
       waPhoneNumberId: body.data.waPhoneNumberId,
       waTemplate: body.data.waTemplate,
       waTemplateLang: body.data.waTemplateLang,
+      auto: body.data.auto ? parseAutoCalls(body.data.auto) : (prev?.auto ?? AUTO_DEFAULTS),
     };
     if (!next.apiKey)
       return reply
@@ -217,7 +258,7 @@ export async function callsRoutes(
     return {
       ...publicCallsConfig(next),
       agentName,
-      webhookUrl: webhookUrlOf(req.ctx.tenantId),
+      ...urls(req.ctx.tenantId),
     };
   });
 
@@ -301,6 +342,17 @@ export async function callsRoutes(
           return reply.code(400).send({ error: "json_invalido" });
         }
         const r = await withTenant(db, tenantId, (tx) => recordCallResult(tx, event));
+        if (r?.problem)
+          opts
+            .onProblem?.({
+              tenantId,
+              orderId: r.orderId,
+              problema: CALL_PROBLEMS[r.problem],
+              nota: r.note,
+            })
+            .catch((err) =>
+              req.log.error({ err: (err as Error).message }, "falló el aviso de problema"),
+            );
         if (r?.alert === "retirado")
           opts
             .onPickup?.({ tenantId, orderId: r.orderId, kind: "retirado", source: "ia" })
@@ -310,5 +362,48 @@ export async function callsRoutes(
         return { ok: true };
       },
     );
+
+    /**
+     * Webhook de inicio de ElevenLabs: el cliente llama o escribe al número de llamadas. Se
+     * responde con los datos de su pedido en agencia (o datos generales si no tiene) para que
+     * el agente no use los de ejemplo. Lo protege la cabecera con la clave del webhook.
+     */
+    hook.post<{ Params: { tenantId: string } }>(
+      "/api/webhooks/elevenlabs/:tenantId/inicio",
+      async (req, reply) => {
+        const { tenantId } = req.params;
+        if (!/^[A-Za-z0-9_-]{8,64}$/.test(tenantId)) return reply.code(404).send();
+        const cfg = await loadCallsConfig(db, tenantId, encryptionKey).catch(() => null);
+        if (!cfg?.webhookSecret) return reply.code(404).send();
+        const key = req.headers["x-selichat-key"];
+        if (typeof key !== "string" || !sameSecret(key, cfg.webhookSecret))
+          return reply.code(401).send({ error: "clave_invalida" });
+        let body: { caller_id?: unknown };
+        try {
+          body = JSON.parse((req.body as Buffer).toString("utf8") || "{}");
+        } catch {
+          return reply.code(400).send({ error: "json_invalido" });
+        }
+        const caller = typeof body.caller_id === "string" ? body.caller_id : "";
+        const dynamic_variables = await inboundCallVariables({ db }, tenantId, caller);
+        // El saludo de siempre es para cuando llama la tienda («Le llamo porque…»): aquí es el
+        // cliente quien llama o escribe (requiere permitir el primer mensaje en Security).
+        const saludo = dynamic_variables.nombre
+          ? `Hola ${dynamic_variables.nombre}, le saluda el asistente de ${dynamic_variables.tienda}. ¿En qué le puedo ayudar con su pedido?`
+          : `Hola, le saluda el asistente de ${dynamic_variables.tienda}. ¿En qué le puedo ayudar?`;
+        return {
+          type: "conversation_initiation_client_data",
+          dynamic_variables,
+          conversation_config_override: { agent: { first_message: saludo } },
+        };
+      },
+    );
   });
+}
+
+/** Compara claves sin filtrar por tiempo cuánto coinciden. */
+function sameSecret(a: string, b: string) {
+  const x = Buffer.from(a);
+  const y = Buffer.from(b);
+  return x.length === y.length && timingSafeEqual(x, y);
 }

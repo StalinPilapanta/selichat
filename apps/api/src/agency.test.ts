@@ -3,7 +3,13 @@ import { agencyDays, followupDue } from "@chatea/shared";
 import { eq } from "drizzle-orm";
 import type { FastifyInstance } from "fastify";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { callOutcome, signCallWebhook, verifyCallSignature } from "./calls/elevenlabs.js";
+import { autoCallDue } from "./calls/auto.js";
+import {
+  AUTO_DEFAULTS,
+  callOutcome,
+  signCallWebhook,
+  verifyCallSignature,
+} from "./calls/elevenlabs.js";
 import type { AgencyOrder } from "./orders/agency.js";
 import { agencySummary } from "./orders/agency.js";
 import { pickupStopsReminder } from "./orders/notify.js";
@@ -40,6 +46,8 @@ const row = (over: Partial<AgencyOrder>): AgencyOrder => ({
   profit: null,
   attempts: 0,
   lastAttempt: null,
+  callTimes: [],
+  lastCall: null,
   nextAt: null,
   due: false,
   ...over,
@@ -335,6 +343,7 @@ describe("inicio: rango de fechas", () => {
 describe.skipIf(!hasDb)("llamadas con IA (ElevenLabs): retiro en agencia", () => {
   let app: FastifyInstance;
   let h: ReturnType<typeof client>;
+  let runAuto: (now?: Date) => Promise<{ placed: number }> = async () => ({ placed: 0 });
   const { db, client: pg } = createDb(process.env.DATABASE_URL ?? "", { max: 2 });
   const calls: { url: string; body: Record<string, unknown> | null }[] = [];
   const callsFetch = (async (url: string, init?: RequestInit) => {
@@ -358,7 +367,15 @@ describe.skipIf(!hasDb)("llamadas con IA (ElevenLabs): retiro en agencia", () =>
   }) as typeof fetch;
 
   beforeAll(async () => {
-    app = await testApp({}, { callsFetch });
+    app = await testApp(
+      {},
+      {
+        callsFetch,
+        onAutoCalls: (run) => {
+          runAuto = run;
+        },
+      },
+    );
     h = client(app);
   });
   afterAll(async () => {
@@ -633,5 +650,201 @@ describe.skipIf(!hasDb)("llamadas con IA (ElevenLabs): retiro en agencia", () =>
     expect(verifyCallSignature(raw, signCallWebhook('{"a":2}', "s", t), "s")).toBe(false);
     expect(verifyCallSignature(raw, signCallWebhook('{"a":1}', "s", t - 3600), "s")).toBe(false);
     expect(verifyCallSignature(raw, undefined, "s")).toBe(false);
+  });
+  it("llamadas automáticas: a las 4 h y otro día, máximo 2, y no a quien confirmó", async () => {
+    const o = await h.owner("llamadas-auto");
+    const product = await h.call(o.cookie, "POST", "/api/products", {
+      name: "Mega Red",
+      price: "19",
+      currency: "USD",
+    });
+    const mk = async (nombre: string, telefono: string) => {
+      const r = await h.call(o.cookie, "POST", "/api/orders", {
+        customer: {
+          nombre,
+          apellido: "Prueba",
+          telefono,
+          ciudad: "QUITO",
+          direccion: "Av. Amazonas 123",
+        },
+        items: [{ productId: product.json().id, quantity: 1 }],
+      });
+      expect(r.statusCode, r.body).toBe(201);
+      const id = r.json().order.id as string;
+      await withTenant(db, o.org.id, async (tx) => {
+        await tx.update(schema.orders).set({ stage: "en_oficina" }).where(eq(schema.orders.id, id));
+        await tx.insert(schema.orderEvents).values({
+          orderId: id,
+          source: "dropi",
+          stage: "en_oficina",
+          createdAt: new Date(Date.now() - 5 * 3600_000),
+        });
+      });
+      return id;
+    };
+    const llamar = await mk("Rosa", "0981230001");
+    const confirmo = await mk("Pedro", "0981230002");
+    await withTenant(db, o.org.id, (tx) =>
+      tx
+        .update(schema.orders)
+        .set({
+          pickup: { status: "confirmo", note: "", promisedFor: null, at: new Date().toISOString() },
+        })
+        .where(eq(schema.orders.id, confirmo)),
+    );
+    // Todo el día (00:00 a 00:00) para que la prueba no dependa de la hora a la que corre.
+    const save = await h.call(o.cookie, "PUT", "/api/integrations/llamadas", {
+      apiKey: "sk_test",
+      agentId: "agent_bueno",
+      webhookSecret: "wsec_auto",
+      channel: "whatsapp",
+      waPhoneNumberId: "524029457612345",
+      waTemplate: "permiso_llamada",
+      auto: { ...AUTO_DEFAULTS, enabled: true, start: "00:00", end: "00:00", nextAt: "00:00" },
+    });
+    expect(save.statusCode, save.body).toBe(200);
+    expect(save.json().auto).toMatchObject({ enabled: true, max: 2, firstDelayH: 4 });
+    expect(save.json().initWebhookUrl).toContain(`/api/webhooks/elevenlabs/${o.org.id}/inicio`);
+
+    const to = (id: string) =>
+      calls.filter(
+        (c) =>
+          c.url.endsWith("/whatsapp/outbound-call") &&
+          (
+            c.body?.conversation_initiation_client_data as {
+              dynamic_variables: { selichat_pedido: string };
+            }
+          )?.dynamic_variables.selichat_pedido === id,
+      ).length;
+    await runAuto();
+    expect(to(llamar)).toBe(1);
+    expect(to(confirmo)).toBe(0);
+    // Mismo día: no vuelve a llamar.
+    await runAuto();
+    expect(to(llamar)).toBe(1);
+    // Al día siguiente, la segunda; después ya no (máximo 2).
+    await runAuto(new Date(Date.now() + 86400_000));
+    expect(to(llamar)).toBe(2);
+    await runAuto(new Date(Date.now() + 2 * 86400_000));
+    expect(to(llamar)).toBe(2);
+
+    const v = (await h.call(o.cookie, "GET", "/api/orders/agency")).json().orders as AgencyOrder[];
+    const row = v.find((x) => x.id === llamar);
+    expect(row?.callTimes).toHaveLength(2);
+    expect(row?.lastCall).toMatchObject({ estado: "iniciada" });
+
+    // La llamada detecta un problema: queda como alerta en la gestión.
+    const event = {
+      type: "post_call_transcription",
+      event_timestamp: Math.floor(Date.now() / 1000),
+      data: {
+        conversation_id: "conv_auto_1",
+        status: "done",
+        transcript: [
+          { role: "agent", message: "Hola, ¿hablo con Rosa?" },
+          { role: "user", message: "Yo no hice ningún pedido." },
+        ],
+        metadata: { call_duration_secs: 20 },
+        analysis: {
+          data_collection_results: {
+            resultado: { value: "no_quiere" },
+            alerta: { value: "no_hizo_pedido" },
+            nota: { value: "Dice que no lo pidió" },
+          },
+        },
+        conversation_initiation_client_data: { dynamic_variables: { selichat_pedido: llamar } },
+      },
+    };
+    const raw = JSON.stringify(event);
+    const hook = await app.inject({
+      method: "POST",
+      url: `/api/webhooks/elevenlabs/${o.org.id}`,
+      headers: {
+        "content-type": "application/json",
+        "elevenlabs-signature": signCallWebhook(raw, "wsec_auto"),
+      },
+      payload: raw,
+    });
+    expect(hook.statusCode, hook.body).toBe(200);
+    const after = (await h.call(o.cookie, "GET", "/api/orders/agency")).json()
+      .orders as AgencyOrder[];
+    expect(after.find((x) => x.id === llamar)).toMatchObject({
+      status: "no_quiere",
+      lastCall: { estado: "terminada", alerta: "no_hizo_pedido", result: "no_quiere" },
+    });
+    expect(after.find((x) => x.id === llamar)?.note).toContain("no hizo ese pedido");
+
+    // Resultados.
+    const stats = (await h.call(o.cookie, "GET", "/api/calls/stats?days=30")).json();
+    expect(stats).toMatchObject({ calls: 2, called: 1, answered: 1, alerts: 1 });
+
+    // El cliente llama al número de llamadas: el agente recibe los datos de su pedido.
+    const init = (key: string, caller: string) =>
+      app.inject({
+        method: "POST",
+        url: `/api/webhooks/elevenlabs/${o.org.id}/inicio`,
+        headers: { "content-type": "application/json", "x-selichat-key": key },
+        payload: JSON.stringify({ caller_id: caller, called_number: "524029457612345" }),
+      });
+    expect((await init("otra", "593981230002")).statusCode).toBe(401);
+    const known = await init("wsec_auto", "593981230002");
+    expect(known.statusCode, known.body).toBe(200);
+    expect(known.json().dynamic_variables).toMatchObject({
+      nombre: "Pedro",
+      selichat_pedido: confirmo,
+      contacto: "entrante",
+    });
+    const unknown = (await init("wsec_auto", "593900000000")).json();
+    expect(unknown.dynamic_variables).toMatchObject({ selichat_pedido: "", contacto: "entrante" });
+  });
+
+  it("cuándo toca la llamada automática", () => {
+    const tz = "America/Guayaquil"; // UTC-5
+    const s = AUTO_DEFAULTS; // 09:00–19:00, 4 h, luego 11:00, máximo 2
+    const at = (d: string, hm: string) => new Date(`2027-01-${d}T${hm}:00-05:00`);
+    const due = (now: Date, over: Partial<Parameters<typeof autoCallDue>[0]> = {}) =>
+      autoCallDue({
+        now,
+        timeZone: tz,
+        s,
+        arrivedAt: at("05", "10:00").toISOString(),
+        status: "avisado",
+        promisedFor: null,
+        calls: [],
+        ...over,
+      });
+    // Llegó a las 10:00: a las 14:00.
+    expect(due(at("05", "13:59"))).toBe(false);
+    expect(due(at("05", "14:00"))).toBe(true);
+    // Llegó a las 17:00 (las 4 h caen de noche): al día siguiente a las 11:00.
+    const night = { arrivedAt: at("05", "17:00").toISOString() };
+    expect(due(at("05", "18:30"), night)).toBe(false);
+    expect(due(at("06", "10:30"), night)).toBe(false);
+    expect(due(at("06", "11:00"), night)).toBe(true);
+    // Llegó de madrugada (03:00 → 07:00): ese mismo día a las 11:00.
+    const dawn = { arrivedAt: at("05", "03:00").toISOString() };
+    expect(due(at("05", "09:30"), dawn)).toBe(false);
+    expect(due(at("05", "11:00"), dawn)).toBe(true);
+    // Ya se llamó hoy: la siguiente otro día a las 11:00; con 2 llamadas, ninguna más.
+    const one = { calls: [at("05", "14:00").toISOString()] };
+    expect(due(at("05", "16:00"), one)).toBe(false);
+    expect(due(at("06", "10:59"), one)).toBe(false);
+    expect(due(at("06", "11:00"), one)).toBe(true);
+    expect(due(at("07", "11:00"), { calls: [...one.calls, at("06", "11:00").toISOString()] })).toBe(
+      false,
+    );
+    // Fuera del horario de llamadas, nunca.
+    expect(due(at("06", "19:30"), one)).toBe(false);
+    // Confirmó que retira: sin fecha no; con fecha futura no; si la fecha pasó, sí.
+    expect(due(at("06", "11:00"), { ...one, status: "confirmo" })).toBe(false);
+    expect(due(at("06", "11:00"), { ...one, status: "confirmo", promisedFor: "2027-01-07" })).toBe(
+      false,
+    );
+    expect(due(at("06", "11:00"), { ...one, status: "confirmo", promisedFor: "2027-01-05" })).toBe(
+      true,
+    );
+    // Ya retiró o ya no lo quiere: no.
+    expect(due(at("05", "14:00"), { status: "retirado" })).toBe(false);
+    expect(due(at("05", "14:00"), { status: "no_quiere" })).toBe(false);
   });
 });

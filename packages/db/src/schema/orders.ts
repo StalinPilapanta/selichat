@@ -175,6 +175,16 @@ export const telegramTenants = pgTable("telegram_tenants", {
     .references(() => organization.id, { onDelete: "cascade" }),
 });
 
+/**
+ * Tiendas con las llamadas automáticas de retiro activas. Sin RLS (como telegram_tenants): la
+ * tarea periódica las recorre sin abrir tienda por tienda. La configuración va en integrations.
+ */
+export const autoCallTenants = pgTable("auto_call_tenants", {
+  tenantId: text("tenant_id")
+    .primaryKey()
+    .references(() => organization.id, { onDelete: "cascade" }),
+});
+
 /** URL secreta por tienda para recibir pedidos de su tienda web (sin sesión, como Dropi). */
 export const webOrderRoutes = pgTable("web_order_routes", {
   secret: text("secret").primaryKey(),

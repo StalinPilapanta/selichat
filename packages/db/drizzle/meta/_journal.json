@@ -260,6 +260,13 @@
       "when": 1797455276980,
       "tag": "0036_costo_proveedor",
       "breakpoints": true
+    },
+    {
+      "idx": 37,
+      "version": "7",
+      "when": 1798469534881,
+      "tag": "0037_llamadas_automaticas",
+      "breakpoints": true
     }
   ]
 }

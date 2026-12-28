@@ -48,6 +48,21 @@ const lastAttempt = sql<{
   byName: string | null;
   note: string | null;
 } | null>`(select json_build_object('at', e.created_at, 'channel', e.payload->'seguimiento'->>'channel', 'result', e.payload->'seguimiento'->>'result', 'byName', e.payload->>'byName', 'note', e.payload->'seguimiento'->>'note') from order_events e where ${inStay} order by e.created_at desc limit 1)`;
+/** Llamadas con IA de esta estadía en la agencia (las que se iniciaron). */
+const callInStay = sql`e.order_id = ${orders.id} and e.payload ? 'llamada' and e.created_at >= coalesce(${arrivedAt}::timestamptz, ${orders.updatedAt}) - interval '1 minute'`;
+const callTimes = sql<
+  string[]
+>`(select coalesce(json_agg(e.created_at order by e.created_at), '[]'::json) from order_events e where ${callInStay} and e.payload->'llamada'->>'estado' = 'iniciada')`;
+/** Lo último de las llamadas: iniciada (aún sin resultado) o terminada con lo que pasó. */
+const lastCall = sql<{
+  at: string;
+  estado: string;
+  result: FollowupResult | null;
+  alerta: string | null;
+  note: string | null;
+  duracion: number | null;
+  error: string | null;
+} | null>`(select json_build_object('at', e.created_at, 'estado', e.payload->'llamada'->>'estado', 'result', e.payload->'seguimiento'->>'result', 'alerta', e.payload->'llamada'->>'alerta', 'note', e.payload->'seguimiento'->>'note', 'duracion', (e.payload->'llamada'->>'duracion')::numeric, 'error', e.payload->'llamada'->>'error') from order_events e where ${callInStay} order by e.created_at desc limit 1)`;
 /** Último mensaje del cliente en el chat del pedido. */
 const lastReply = sql<{
   body: string;
@@ -104,6 +119,19 @@ export interface AgencyOrder {
     byName: string | null;
     note: string | null;
   } | null;
+  /** Llamadas con IA iniciadas en esta estadía (ISO, de la más antigua a la más reciente). */
+  callTimes: string[];
+  /** Última llamada: «iniciada» (esperando resultado), «terminada» o «fallida». */
+  lastCall: {
+    at: string;
+    estado: string;
+    result: FollowupResult | null;
+    alerta: string | null;
+    note: string | null;
+    duracion: number | null;
+    /** No salió (sin saldo, sin teléfono…). */
+    error: string | null;
+  } | null;
   /** Próxima gestión agendada (ISO). */
   nextAt: string | null;
   /** Toca gestionarlo hoy (lista «Para hoy»). */
@@ -136,6 +164,8 @@ export async function listAgencyOrders(
       lastReply,
       attemptCount,
       lastAttempt,
+      callTimes,
+      lastCall,
     })
     .from(orders)
     .leftJoin(contacts, eq(contacts.id, orders.contactId))
@@ -191,6 +221,14 @@ export async function listAgencyOrders(
       reply,
       attempts: r.attemptCount,
       lastAttempt: r.lastAttempt,
+      callTimes: (r.callTimes ?? []).map((t) => new Date(t).toISOString()),
+      lastCall: r.lastCall
+        ? {
+            ...r.lastCall,
+            at: new Date(r.lastCall.at).toISOString(),
+            duracion: r.lastCall.duracion == null ? null : Number(r.lastCall.duracion),
+          }
+        : null,
       nextAt,
       due: followupDue(
         {

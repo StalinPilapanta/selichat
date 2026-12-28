@@ -74,6 +74,18 @@ type AgencyOrder = {
     byName: string | null;
     note: string | null;
   } | null;
+  /** Llamadas con IA de esta estadía en la agencia (ISO). */
+  callTimes?: string[];
+  /** Última llamada con IA: iniciada (esperando resultado), terminada o fallida. */
+  lastCall?: {
+    at: string;
+    estado: string;
+    result: FollowupResult | null;
+    alerta: string | null;
+    note: string | null;
+    duracion: number | null;
+    error: string | null;
+  } | null;
   nextAt: string | null;
   due: boolean;
   /** Pedidos nuevos (aún sin subir) para esta agencia con el mismo producto. */
@@ -105,6 +117,39 @@ const STATUS_STYLE: Record<PickupStatus, string> = {
   no_contesta: "bg-red-100 text-red-800 dark:bg-red-950 dark:text-red-200",
   retirado: "bg-sky-100 text-sky-800 dark:bg-sky-950 dark:text-sky-200",
   no_quiere: "bg-red-100 text-red-800 dark:bg-red-950 dark:text-red-200",
+};
+
+/** En qué quedó la última llamada con IA (para la línea «Última llamada» y su filtro). */
+type CallState = "sin_llamar" | "esperando" | "contesto" | "no_contesto" | "alerta";
+const CALL_STATE: Record<CallState, string> = {
+  sin_llamar: "Sin llamar",
+  esperando: "Llamando / esperando permiso",
+  contesto: "Contestó",
+  no_contesto: "No contestó",
+  alerta: "Con alerta",
+};
+const CALL_PROBLEM: Record<string, string> = {
+  no_hizo_pedido: "dice que no hizo ese pedido",
+  no_lo_quiere: "ya no lo quiere",
+  agencia_cerrada: "la agencia estaba cerrada o no le entregaron",
+  otro: "otro problema",
+};
+function callState(o: AgencyOrder): CallState {
+  const c = o.lastCall;
+  if (!c) return "sin_llamar";
+  if (c.alerta) return "alerta";
+  if (c.error) return "no_contesto";
+  if (c.estado === "iniciada") return "esperando";
+  return c.result && c.result !== "no_contesta" && c.result !== "numero_errado"
+    ? "contesto"
+    : "no_contesto";
+}
+const CALL_TONE: Record<CallState, string> = {
+  sin_llamar: "text-zinc-500",
+  esperando: "text-zinc-600 dark:text-zinc-400",
+  contesto: "text-emerald-700 dark:text-emerald-400",
+  no_contesto: "text-red-700 dark:text-red-400",
+  alerta: "font-medium text-amber-700 dark:text-amber-400",
 };
 
 /** Enlace de WhatsApp a la agencia con el mensaje listo para que registre el retiro. */
@@ -464,6 +509,20 @@ function Row({
             ) : (
               <div className="text-xs text-zinc-500">Nadie lo ha gestionado todavía</div>
             )}
+            {o.lastCall && (
+              <div className={`text-xs ${CALL_TONE[callState(o)]}`} title={o.lastCall.note ?? ""}>
+                📞 Última llamada {relative(o.lastCall.at)}:{" "}
+                {o.lastCall.error
+                  ? `no salió (${o.lastCall.error})`
+                  : o.lastCall.alerta
+                    ? `⚠️ ${CALL_PROBLEM[o.lastCall.alerta] ?? o.lastCall.alerta}`
+                    : CALL_STATE[callState(o)].toLowerCase()}
+                {o.lastCall.duracion ? ` · ${Math.round(o.lastCall.duracion)} s` : ""}
+                {o.callTimes?.length
+                  ? ` · ${o.callTimes.length} llamada${o.callTimes.length === 1 ? "" : "s"}`
+                  : ""}
+              </div>
+            )}
             {o.nextAt && (
               <div
                 className={`inline-flex items-center gap-1 text-xs ${o.due ? "font-medium text-amber-700 dark:text-amber-400" : "text-zinc-500"}`}
@@ -653,6 +712,8 @@ export function AgencyView({
   const [notice, setNotice] = useState("");
   /** «Para hoy» primero: lo que el equipo tiene que gestionar en el día. */
   const [filter, setFilter] = useState<PickupStatus | "todos" | "hoy">("hoy");
+  /** Filtro por la última llamada con IA (solo si las llamadas están conectadas). */
+  const [callFilter, setCallFilter] = useState<CallState | "todas">("todas");
   /** Llamadas con IA conectadas (muestra «Llamar con IA» en cada fila). */
   const [canCall, setCanCall] = useState(false);
   useEffect(() => {
@@ -689,20 +750,21 @@ export function AgencyView({
         : orders.filter((o) => o.status === filter);
   const shown = byFilter.filter(
     (o) =>
-      !needle ||
-      [
-        o.name,
-        o.phone,
-        localPhone(o),
-        o.city,
-        o.agencyName,
-        o.trackingCode ?? "",
-        o.dropiOrderId ?? "",
-        o.product,
-      ]
-        .join(" ")
-        .toLowerCase()
-        .includes(needle),
+      (callFilter === "todas" || callState(o) === callFilter) &&
+      (!needle ||
+        [
+          o.name,
+          o.phone,
+          localPhone(o),
+          o.city,
+          o.agencyName,
+          o.trackingCode ?? "",
+          o.dropiOrderId ?? "",
+          o.product,
+        ]
+          .join(" ")
+          .toLowerCase()
+          .includes(needle)),
   );
 
   return (
@@ -769,6 +831,28 @@ export function AgencyView({
           </button>
         ))}
       </div>
+      {(canCall || orders.some((o) => o.lastCall)) && (
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="text-xs text-zinc-500">Llamadas con IA:</span>
+          {(["todas", ...(Object.keys(CALL_STATE) as CallState[])] as const).map((s) => (
+            <button
+              key={s}
+              type="button"
+              aria-pressed={callFilter === s}
+              onClick={() => setCallFilter(s)}
+              className={`rounded-full px-3 py-1 text-xs ${
+                callFilter === s
+                  ? "bg-brand-600 text-brand-ink"
+                  : "bg-zinc-100 text-zinc-700 hover:bg-zinc-200 dark:bg-zinc-800 dark:text-zinc-300"
+              }`}
+            >
+              {s === "todas"
+                ? "Todas"
+                : `${CALL_STATE[s]} ${byFilter.filter((o) => callState(o) === s).length}`}
+            </button>
+          ))}
+        </div>
+      )}
       <ErrorText>{error}</ErrorText>
       {notice && (
         <div className="flex items-start justify-between gap-3 rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-2 text-sm text-emerald-900 dark:border-emerald-800 dark:bg-emerald-950 dark:text-emerald-100">

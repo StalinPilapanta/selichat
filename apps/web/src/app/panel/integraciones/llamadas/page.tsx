@@ -28,7 +28,33 @@ type Info = {
   waPhoneNumberId: string;
   waTemplate: string;
   waTemplateLang: string;
+  auto: AutoCalls;
+  initWebhookUrl: string;
 };
+
+type AutoCalls = {
+  enabled: boolean;
+  start: string;
+  end: string;
+  firstDelayH: number;
+  nextAt: string;
+  max: number;
+  preNotice: boolean;
+  preNoticeText: string;
+};
+
+type Stats = {
+  days: number;
+  calls: number;
+  called: number;
+  answered: number;
+  pickedUp: number;
+  returned: number;
+  waiting: number;
+  alerts: number;
+};
+
+const pct = (n: number, of: number) => (of ? `${Math.round((n / of) * 100)}%` : "—");
 
 type Channel = "telefono" | "whatsapp";
 
@@ -90,6 +116,10 @@ export default function CallsIntegrationPage() {
   const [testBusy, setTestBusy] = useState(false);
   const [testMsg, setTestMsg] = useState("");
   const [testError, setTestError] = useState("");
+  const [auto, setAuto] = useState<AutoCalls | null>(null);
+  const [stats, setStats] = useState<Stats | null>(null);
+  const [copiedInit, setCopiedInit] = useState(false);
+  const setA = (p: Partial<AutoCalls>) => setAuto((a) => (a ? { ...a, ...p } : a));
 
   const load = useCallback(async () => {
     try {
@@ -102,6 +132,8 @@ export default function CallsIntegrationPage() {
       setWaTemplate(i.waTemplate ?? "");
       setWaTemplateLang(i.waTemplateLang || "es");
       setVoiceId(i.voiceId);
+      setAuto(i.auto);
+      if (i.ready) api<Stats>("/api/calls/stats?days=30").then(setStats, () => null);
     } catch (e) {
       setError(errorMessage(e));
     }
@@ -144,9 +176,11 @@ export default function CallsIntegrationPage() {
           waPhoneNumberId,
           waTemplate,
           waTemplateLang: waTemplateLang || "es",
+          auto: auto ?? undefined,
         },
       });
       setInfo(i);
+      setAuto(i.auto);
       setApiKey("");
       setWebhookSecret("");
       const parts = [
@@ -200,6 +234,13 @@ export default function CallsIntegrationPage() {
       setTestBusy(false);
     }
   }
+
+  const copyInit = async () => {
+    if (!info) return;
+    await navigator.clipboard.writeText(info.initWebhookUrl).catch(() => null);
+    setCopiedInit(true);
+    setTimeout(() => setCopiedInit(false), 1500);
+  };
 
   const copy = async () => {
     if (!info) return;
@@ -445,6 +486,108 @@ export default function CallsIntegrationPage() {
           </div>
         </Step>
 
+        {auto && info?.connected && (
+          <Step n={5} done={auto.enabled && info.ready} title="Llamadas automáticas de retiro">
+            <p>
+              El agente llama solo a los pedidos que llegan a la agencia: la primera vez unas horas
+              después de que llegan y, si no retiran, otra vez otro día. No se llama a quien ya
+              retiró, ya no lo quiere o dijo que retira (si dio una fecha y pasó sin retirar, sí).
+              Las llamadas de «Llamar con IA» también cuentan para el máximo.
+            </p>
+            <label className="flex items-center gap-2 font-medium text-zinc-800 dark:text-zinc-200">
+              <input
+                type="checkbox"
+                checked={auto.enabled}
+                onChange={(e) => setA({ enabled: e.target.checked })}
+              />
+              Llamar automáticamente
+            </label>
+            <div className="grid gap-2 sm:grid-cols-2">
+              <div className="space-y-1">
+                <span>Horario de llamadas</span>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="time"
+                    className="input"
+                    aria-label="Llamar desde"
+                    value={auto.start}
+                    onChange={(e) => setA({ start: e.target.value })}
+                  />
+                  a
+                  <input
+                    type="time"
+                    className="input"
+                    aria-label="Llamar hasta"
+                    value={auto.end}
+                    onChange={(e) => setA({ end: e.target.value })}
+                  />
+                </div>
+              </div>
+              <label className="space-y-1">
+                <span>Primera llamada (horas después de llegar)</span>
+                <input
+                  type="number"
+                  min={0}
+                  max={48}
+                  className="input"
+                  value={auto.firstDelayH}
+                  onChange={(e) => setA({ firstDelayH: Number(e.target.value) || 0 })}
+                />
+              </label>
+              <label className="space-y-1">
+                <span>Las siguientes, otro día a las</span>
+                <input
+                  type="time"
+                  className="input"
+                  value={auto.nextAt}
+                  onChange={(e) => setA({ nextAt: e.target.value })}
+                />
+              </label>
+              <label className="space-y-1">
+                <span>Máximo de llamadas por pedido</span>
+                <select
+                  className="input"
+                  value={auto.max}
+                  onChange={(e) => setA({ max: Number(e.target.value) })}
+                >
+                  {[1, 2, 3].map((n) => (
+                    <option key={n} value={n}>
+                      {n}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+            <p className="text-xs">
+              Si la primera cae de noche (fuera del horario), se hace al día siguiente a la hora de
+              las siguientes. WhatsApp quita el permiso de llamar si el cliente no contesta varias
+              veces seguidas: por eso conviene pocas llamadas.
+            </p>
+            <label className="flex items-center gap-2 font-medium text-zinc-800 dark:text-zinc-200">
+              <input
+                type="checkbox"
+                checked={auto.preNotice}
+                onChange={(e) => setA({ preNotice: e.target.checked })}
+              />
+              Avisar por el chat de la tienda antes de llamar
+            </label>
+            {auto.preNotice && (
+              <>
+                <textarea
+                  className="input min-h-20"
+                  aria-label="Mensaje antes de la llamada"
+                  value={auto.preNoticeText}
+                  onChange={(e) => setA({ preNoticeText: e.target.value })}
+                />
+                <p className="text-xs">
+                  Variables: {"{nombre}"} y {"{tienda}"}. Sale solo si el cliente escribió en las
+                  últimas 24 h (fuera de esa ventana WhatsApp no deja escribir sin plantilla).
+                </p>
+              </>
+            )}
+          </Step>
+        )}
+
         <div className="flex items-center gap-3">
           <button type="submit" className="btn" disabled={busy}>
             {busy ? "Comprobando…" : "Guardar"}
@@ -490,6 +633,67 @@ export default function CallsIntegrationPage() {
           {testMsg && <p className="text-sm text-emerald-700">{testMsg}</p>}
           <ErrorText>{testError}</ErrorText>
         </form>
+      )}
+
+      {info?.ready && stats && (
+        <div className="card mt-6 max-w-2xl space-y-2">
+          <div className="font-medium">Resultados de las llamadas · últimos {stats.days} días</div>
+          {stats.called === 0 ? (
+            <p className="text-sm text-zinc-600 dark:text-zinc-400">Aún no hay llamadas.</p>
+          ) : (
+            <div className="grid grid-cols-2 gap-3 text-sm sm:grid-cols-4">
+              <div>
+                <div className="text-2xl font-semibold tabular-nums">{stats.called}</div>
+                pedidos llamados ({stats.calls} llamadas)
+              </div>
+              <div>
+                <div className="text-2xl font-semibold tabular-nums">
+                  {pct(stats.answered, stats.called)}
+                </div>
+                contestaron ({stats.answered})
+              </div>
+              <div>
+                <div className="text-2xl font-semibold tabular-nums text-emerald-700">
+                  {pct(stats.pickedUp, stats.called)}
+                </div>
+                retiraron ({stats.pickedUp})
+              </div>
+              <div>
+                <div className="text-2xl font-semibold tabular-nums">{stats.returned}</div>
+                devueltos · {stats.waiting} esperando
+              </div>
+            </div>
+          )}
+          {stats.alerts > 0 && (
+            <p className="text-sm text-amber-700">
+              ⚠️ {stats.alerts} llamada{stats.alerts === 1 ? "" : "s"} con un problema para revisar
+              (filtro «Con alerta» en Pedidos → En agencia).
+            </p>
+          )}
+        </div>
+      )}
+
+      {info?.ready && info.hasWebhookSecret && (
+        <div className="card mt-6 max-w-2xl space-y-2 text-sm text-zinc-600 dark:text-zinc-400">
+          <div className="font-medium text-zinc-900 dark:text-zinc-100">
+            Si el cliente llama o escribe al número de llamadas
+          </div>
+          <p>
+            Para que el agente lo atienda con los datos reales de su pedido (y no con los de
+            ejemplo), en ElevenLabs → Agents → Settings, en el webhook de «Conversation initiation
+            client data», pega esta URL y agrega la cabecera <code>x-selichat-key</code> con la
+            misma clave del webhook del paso 3. Luego, en el agente → Security, activa «Fetch
+            initiation client data from webhook».
+          </p>
+          <div className="flex items-center gap-2">
+            <code className="flex-1 truncate rounded bg-zinc-100 px-2 py-1 dark:bg-zinc-800">
+              {info.initWebhookUrl}
+            </code>
+            <button type="button" className="btn-ghost" onClick={copyInit}>
+              <Copy className="size-4" /> {copiedInit ? "Copiado" : "Copiar"}
+            </button>
+          </div>
+        </div>
       )}
     </>
   );
