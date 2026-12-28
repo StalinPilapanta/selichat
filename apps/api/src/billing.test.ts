@@ -51,6 +51,16 @@ describe("complementos", () => {
     expect(addonsState({ ...base, suspended: true, addons }, now).telegram.active).toBe(false);
   });
 
+  it("sin cobro: solo los marcados desde el admin", () => {
+    const s = addonsState(
+      { ...base, exempt: true, addons: { telegram: { active: true, price: 0 } } },
+      now,
+    );
+    expect(s.telegram).toMatchObject({ active: true, purchased: true });
+    expect(s.llamadas.active).toBe(false);
+    expect(s.espia.active).toBe(false);
+  });
+
   it("ignora complementos guardados con otra forma", () => {
     expect(addonsState({ ...base, addons: "basura" }, now).espia.purchased).toBe(false);
   });

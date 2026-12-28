@@ -338,10 +338,36 @@ export async function textToSpeech(
 
 const firstName = (full: string) => full.trim().split(/\s+/)[0] ?? "";
 
+/**
+ * Primera frase del agente ({{saludo}} en ElevenLabs). Cambia según la llamada: con contexto
+ * de prueba no anuncia el retiro (si no, el agente sigue ese guion e ignora el contexto), y si
+ * el cliente es quien llama, lo atiende en vez de preguntar por él.
+ */
+export function greeting(v: {
+  nombre: string;
+  tienda: string;
+  producto: string;
+  agencia: string;
+  contacto: string;
+  contexto: string;
+}) {
+  if (v.contacto === "entrante")
+    return `Hola, le saluda el asistente de ${v.tienda}. ¿En qué le puedo ayudar?`;
+  const hola = v.nombre ? `Hola, ¿hablo con ${v.nombre}?` : "Hola.";
+  if (v.contexto && v.contexto !== "ninguno")
+    return `${hola} Le saluda el asistente de ${v.tienda}. ¿Tiene un minutito?`;
+  return `${hola} Le saluda el asistente de ${v.tienda}. Le llamo porque su pedido de ${v.producto} ya está esperándolo en la agencia ${v.agencia}. ¿Tiene un minutito?`;
+}
+
+const withGreeting = <T extends Parameters<typeof greeting>[0]>(v: T) => ({
+  ...v,
+  saludo: greeting(v),
+});
+
 /** Variables que usa el guion del agente ({{nombre}}, {{agencia}}…). */
 export function callVariables(o: AgencyOrder, tienda: string, orderId: string, tenantId: string) {
   const money = Number(o.total);
-  return {
+  return withGreeting({
     nombre: firstName(o.name) || "cliente",
     tienda: tienda || "la tienda",
     producto: o.product || "su pedido",
@@ -360,7 +386,7 @@ export function callVariables(o: AgencyOrder, tienda: string, orderId: string, t
     contacto: "saliente",
     // Indicaciones extra (solo las llamadas de prueba las traen).
     contexto: "ninguno",
-  };
+  });
 }
 
 /** Teléfono en formato E.164 (+593…) para llamar. */
@@ -529,7 +555,7 @@ export async function startTestCall(
   const body = await placeCall(
     cfg,
     to,
-    {
+    withGreeting({
       nombre,
       tienda,
       producto: "su pedido de prueba",
@@ -543,7 +569,7 @@ export async function startTestCall(
       selichat_tienda: tenantId,
       contacto: "saliente",
       contexto: contexto.trim() || "ninguno",
-    },
+    }),
     deps.fetchImpl,
   );
   await withTenant(deps.db, tenantId, (tx) =>
@@ -670,8 +696,12 @@ export async function inboundCallVariables(
     .from(organization)
     .where(eq(organization.id, tenantId));
   const tienda = st?.brandName?.trim() || org?.name || "";
-  if (order) return { ...callVariables(order, tienda, order.id, tenantId), contacto: "entrante" };
-  return {
+  if (order)
+    return withGreeting({
+      ...callVariables(order, tienda, order.id, tenantId),
+      contacto: "entrante",
+    });
+  return withGreeting({
     nombre: "",
     tienda: tienda || "la tienda",
     producto: "su pedido",
@@ -685,7 +715,7 @@ export async function inboundCallVariables(
     selichat_tienda: tenantId,
     contacto: "entrante",
     contexto: "ninguno",
-  };
+  });
 }
 
 /**

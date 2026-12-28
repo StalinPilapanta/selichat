@@ -392,7 +392,15 @@ export async function whatsappRoutes(
         ch.phoneNumberId,
         pin,
       );
-      return err ? reply.code(400).send(err) : { ok: true };
+      if (err) return reply.code(400).send(err);
+      if (ch.status === "error")
+        await withTenant(db, req.ctx.tenantId, (tx) =>
+          tx
+            .update(channels)
+            .set({ status: "activo", lastError: null })
+            .where(eq(channels.id, ch.id)),
+        );
+      return { ok: true };
     },
   );
 

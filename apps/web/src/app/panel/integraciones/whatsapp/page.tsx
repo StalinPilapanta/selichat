@@ -1314,9 +1314,12 @@ function ChannelCard({ ch, onChange }: { ch: Channel; onChange: () => void }) {
         </div>
       </details>
 
-      <details className="rounded-lg border border-zinc-200 p-3 dark:border-zinc-800">
+      <details
+        className="rounded-lg border border-zinc-200 p-3 dark:border-zinc-800"
+        open={ch.status === "error" && !!ch.lastError?.includes("no está registrado")}
+      >
         <summary className="cursor-pointer text-sm font-medium">
-          ¿El número aparece «pendiente» en Meta? Regístralo con PIN
+          ¿El número aparece «pendiente» o «no registrado» en Meta? Regístralo con PIN
         </summary>
         <div className="mt-3 flex flex-wrap items-end gap-2">
           <input
@@ -1331,10 +1334,14 @@ function ChannelCard({ ch, onChange }: { ch: Channel; onChange: () => void }) {
           <button
             type="button"
             className="btn-ghost"
-            disabled={pin.length !== 6}
+            disabled={pin.length !== 6 && pin.length !== 0}
             onClick={() =>
               run(async () => {
-                await api(`/api/channels/${ch.id}/register`, { method: "POST", body: { pin } });
+                // Sin PIN escrito, el servidor usa el que guardó al conectar el número.
+                await api(`/api/channels/${ch.id}/register`, {
+                  method: "POST",
+                  body: pin ? { pin } : {},
+                });
                 setPin("");
               }, "Número registrado en Meta. Guarda tu PIN.")
             }
@@ -1343,6 +1350,7 @@ function ChannelCard({ ch, onChange }: { ch: Channel; onChange: () => void }) {
           </button>
           <p className="w-full text-xs text-zinc-500">
             PIN de 6 dígitos de verificación en dos pasos. Si el número ya tenía uno, usa ese mismo.
+            Déjalo vacío para usar el que Selichat guardó al conectarlo.
           </p>
         </div>
       </details>

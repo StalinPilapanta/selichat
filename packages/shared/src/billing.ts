@@ -232,8 +232,8 @@ export type StoredAddons = z.infer<typeof addonsSchema>;
 export const readAddons = (raw: unknown): StoredAddons => addonsSchema.safeParse(raw).data ?? {};
 
 /**
- * Estado de cada complemento. En la prueba y en tiendas sin cobro vienen todos incluidos (para
- * que los conozcan); con la tienda al día, solo los que activó; vencida o suspendida, ninguno.
+ * Estado de cada complemento. En la prueba vienen todos incluidos (para que los conozcan); al día
+ * o sin cobro, solo los activados (por la tienda o desde el admin); vencida o suspendida, ninguno.
  */
 export function addonsState(
   s: SubscriptionLike & { addons?: unknown },
@@ -245,7 +245,7 @@ export function addonsState(
   for (const k of ADDON_KEYS) {
     const st = stored[k];
     const purchased = Boolean(st?.active);
-    const included = status === "prueba" || status === "sin_cobro";
+    const included = status === "prueba";
     out[k] = {
       active: status === "vencida" || status === "suspendida" ? false : included || purchased,
       included: included && !purchased,

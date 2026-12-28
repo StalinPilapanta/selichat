@@ -659,7 +659,8 @@ function StorePanel({
 
         <Section title="Complementos">
           <p className="text-xs text-zinc-500">
-            En la prueba y sin cobro vienen todos incluidos. Precio vacío = el precio base.
+            En la prueba vienen todos incluidos; sin cobro, solo los marcados. Precio vacío = el
+            precio base.
           </p>
           <ul className="space-y-2">
             {ADDON_KEYS.map((k) => (

@@ -741,6 +741,17 @@ export async function sendToConversation(
         .update(channels)
         .set({ status: "error", lastError: "Token inválido o vencido" })
         .where(eq(channels.id, row.channel.id));
+    // 133010: el número perdió su registro en la API de WhatsApp (p. ej. al conectarlo a
+    // otra plataforma). No sale ni entra nada hasta registrarlo de nuevo con su PIN.
+    else if (g.code === 133010 && !isMeta(row.channel) && !isQr(row.channel))
+      await tx
+        .update(channels)
+        .set({
+          status: "error",
+          lastError:
+            "Meta dice que el número no está registrado: regístralo de nuevo con su PIN en Integraciones → WhatsApp.",
+        })
+        .where(eq(channels.id, row.channel.id));
   }
 
   const now = new Date();
