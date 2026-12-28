@@ -3,7 +3,7 @@
  * con IA» en un pedido en agencia, el webhook firmado que trae el resultado de cada llamada y
  * «Enviar como audio» en la bandeja (texto → nota de voz con la voz de la tienda).
  */
-import { timingSafeEqual } from "node:crypto";
+import { createHmac, timingSafeEqual } from "node:crypto";
 import { resolve } from "node:path";
 import { type Database, schema, withTenant } from "@chatea/db";
 import { eq } from "drizzle-orm";
@@ -86,7 +86,11 @@ const voicesBody = z.object({
 
 const ttsBody = z.object({ text: z.string().trim().min(1).max(TTS_MAX_CHARS) });
 
-const testCallBody = z.object({ phone: z.string().trim().min(7).max(20) });
+const testCallBody = z.object({
+  phone: z.string().trim().min(7).max(20),
+  /** Contexto de la llamada de prueba (qué simular, qué decir). */
+  contexto: z.string().trim().max(1500).default(""),
+});
 
 const isUuid = (v: string) => z.uuid().safeParse(v).success;
 
@@ -120,12 +124,21 @@ export async function callsRoutes(
   const { auth, db, encryptionKey } = opts;
   const anyMember = requireTenant(auth, db);
   const admins = requireTenant(auth, db, ["owner", "admin"]);
+  // Clave propia del webhook de inicio: sale de la clave de cifrado del servidor y la tienda
+  // (no se guarda; la del webhook de fin de llamada la genera ElevenLabs y no se ve después).
+  const initKeyOf = (tenantId: string) =>
+    createHmac("sha256", encryptionKey)
+      .update(`elevenlabs-inicio:${tenantId}`)
+      .digest("hex")
+      .slice(0, 40);
   const webhookUrlOf = (tenantId: string) =>
     `${opts.publicBaseUrl}/api/webhooks/elevenlabs/${tenantId}`;
   const urls = (tenantId: string) => ({
     webhookUrl: webhookUrlOf(tenantId),
     /** Webhook de inicio (cuando el cliente llama o escribe al número de llamadas). */
     initWebhookUrl: `${webhookUrlOf(tenantId)}/inicio`,
+    /** Clave de la cabecera x-selichat-key de ese webhook (la ven solo los admins). */
+    initWebhookKey: initKeyOf(tenantId),
   });
 
   app.get("/api/integrations/llamadas", { preHandler: admins }, async (req) => {
@@ -281,6 +294,8 @@ export async function callsRoutes(
         req.ctx.tenantId,
         body.data.phone,
         { id: req.ctx.userId, name: me?.name ?? "" },
+        new Date(),
+        body.data.contexto,
       );
       return { ok: true, ...r };
     } catch (e) {
@@ -374,9 +389,9 @@ export async function callsRoutes(
         const { tenantId } = req.params;
         if (!/^[A-Za-z0-9_-]{8,64}$/.test(tenantId)) return reply.code(404).send();
         const cfg = await loadCallsConfig(db, tenantId, encryptionKey).catch(() => null);
-        if (!cfg?.webhookSecret) return reply.code(404).send();
+        if (!cfg?.apiKey) return reply.code(404).send();
         const key = req.headers["x-selichat-key"];
-        if (typeof key !== "string" || !sameSecret(key, cfg.webhookSecret))
+        if (typeof key !== "string" || !sameSecret(key, initKeyOf(tenantId)))
           return reply.code(401).send({ error: "clave_invalida" });
         let body: { caller_id?: unknown };
         try {

@@ -356,6 +356,8 @@ export function callVariables(o: AgencyOrder, tienda: string, orderId: string, t
     selichat_tienda: tenantId,
     // «entrante» cuando el cliente es quien llama o escribe al número de llamadas.
     contacto: "saliente",
+    // Indicaciones extra (solo las llamadas de prueba las traen).
+    contexto: "ninguno",
   };
 }
 
@@ -475,6 +477,8 @@ export async function startTestCall(
   phone: string,
   by: { id: string; name: string },
   now = new Date(),
+  /** Indicaciones para esta llamada de prueba (qué simular, qué decir…). */
+  contexto = "",
 ) {
   const cfg = await readyCallsConfig(deps, tenantId);
   const { st, recent } = await withTenant(deps.db, tenantId, async (tx) => {
@@ -500,6 +504,16 @@ export async function startTestCall(
   const digits = internationalPhone(dial, phone);
   if (!digits) throw new CallError("sin_telefono", "Escribe un número de celular válido.", 400);
   const to = `+${digits}`;
+  // Nombre con el que está registrado ese número en los contactos de la tienda.
+  const [contact] = await withTenant(deps.db, tenantId, (tx) =>
+    tx
+      .select({ name: schema.contacts.name, profileName: schema.contacts.profileName })
+      .from(schema.contacts)
+      .where(eq(schema.contacts.phone, digits))
+      .limit(1),
+  );
+  const nombre =
+    firstName(contact?.name?.trim() || contact?.profileName?.trim() || by.name) || "cliente";
   const [org] = await deps.db
     .select({ name: organization.name })
     .from(organization)
@@ -509,7 +523,7 @@ export async function startTestCall(
     cfg,
     to,
     {
-      nombre: firstName(by.name) || "cliente",
+      nombre,
       tienda,
       producto: "su pedido de prueba",
       agencia: "Servientrega Quito Norte",
@@ -521,6 +535,7 @@ export async function startTestCall(
       selichat_pedido: "prueba",
       selichat_tienda: tenantId,
       contacto: "saliente",
+      contexto: contexto.trim() || "ninguno",
     },
     deps.fetchImpl,
   );
@@ -531,7 +546,7 @@ export async function startTestCall(
       data: { to, canal: cfg.channel, conversationId: body.conversation_id ?? null },
     }),
   );
-  return { conversationId: body.conversation_id ?? null, to, channel: cfg.channel };
+  return { conversationId: body.conversation_id ?? null, to, channel: cfg.channel, nombre };
 }
 
 /**
@@ -662,6 +677,7 @@ export async function inboundCallVariables(
     selichat_pedido: "",
     selichat_tienda: tenantId,
     contacto: "entrante",
+    contexto: "ninguno",
   };
 }
 

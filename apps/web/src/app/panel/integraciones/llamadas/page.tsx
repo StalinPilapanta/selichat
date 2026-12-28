@@ -30,6 +30,7 @@ type Info = {
   waTemplateLang: string;
   auto: AutoCalls;
   initWebhookUrl: string;
+  initWebhookKey: string;
 };
 
 type AutoCalls = {
@@ -116,9 +117,10 @@ export default function CallsIntegrationPage() {
   const [testBusy, setTestBusy] = useState(false);
   const [testMsg, setTestMsg] = useState("");
   const [testError, setTestError] = useState("");
+  const [testContext, setTestContext] = useState("");
   const [auto, setAuto] = useState<AutoCalls | null>(null);
   const [stats, setStats] = useState<Stats | null>(null);
-  const [copiedInit, setCopiedInit] = useState(false);
+  const [copiedInit, setCopiedInit] = useState("");
   const setA = (p: Partial<AutoCalls>) => setAuto((a) => (a ? { ...a, ...p } : a));
 
   const load = useCallback(async () => {
@@ -219,14 +221,14 @@ export default function CallsIntegrationPage() {
     setTestError("");
     setTestMsg("");
     try {
-      const r = await api<{ to: string; channel: Channel }>("/api/integrations/llamadas/test", {
-        method: "POST",
-        body: { phone: testPhone },
-      });
+      const r = await api<{ to: string; channel: Channel; nombre: string }>(
+        "/api/integrations/llamadas/test",
+        { method: "POST", body: { phone: testPhone, contexto: testContext } },
+      );
       setTestMsg(
         r.channel === "whatsapp"
-          ? `Llamando por WhatsApp al ${r.to}. Si es la primera vez, te llega antes el mensaje para permitir la llamada: acéptalo y entra la llamada.`
-          : `Llamando al ${r.to}…`,
+          ? `Llamando por WhatsApp a ${r.nombre} (${r.to}). Si es la primera vez, te llega antes el mensaje para permitir la llamada: acéptalo y entra la llamada.`
+          : `Llamando a ${r.nombre} (${r.to})…`,
       );
     } catch (err) {
       setTestError(errorMessage(err));
@@ -235,11 +237,13 @@ export default function CallsIntegrationPage() {
     }
   }
 
-  const copyInit = async () => {
+  const copyInit = async (what: "url" | "key") => {
     if (!info) return;
-    await navigator.clipboard.writeText(info.initWebhookUrl).catch(() => null);
-    setCopiedInit(true);
-    setTimeout(() => setCopiedInit(false), 1500);
+    await navigator.clipboard
+      .writeText(what === "url" ? info.initWebhookUrl : info.initWebhookKey)
+      .catch(() => null);
+    setCopiedInit(what);
+    setTimeout(() => setCopiedInit(""), 1500);
   };
 
   const copy = async () => {
@@ -630,6 +634,18 @@ export default function CallsIntegrationPage() {
               <Phone className="size-4" /> {testBusy ? "Llamando…" : "Llamarme"}
             </button>
           </div>
+          <textarea
+            className="input min-h-24"
+            maxLength={1500}
+            aria-label="Contexto de la llamada de prueba"
+            placeholder="Contexto de la llamada (opcional). Ej.: Llama para confirmar un pedido de 2 colágenos a $49 con envío a Ambato; si el cliente pregunta por el envío, dile que llega en 2 días."
+            value={testContext}
+            onChange={(e) => setTestContext(e.target.value)}
+          />
+          <p className="text-xs text-zinc-500">
+            El agente te llama por el nombre con el que ese número está registrado en tus contactos
+            (si no está, por el tuyo). El contexto se suma a sus instrucciones solo en esta llamada.
+          </p>
           {testMsg && <p className="text-sm text-emerald-700">{testMsg}</p>}
           <ErrorText>{testError}</ErrorText>
         </form>
@@ -673,7 +689,7 @@ export default function CallsIntegrationPage() {
         </div>
       )}
 
-      {info?.ready && info.hasWebhookSecret && (
+      {info?.ready && (
         <div className="card mt-6 max-w-2xl space-y-2 text-sm text-zinc-600 dark:text-zinc-400">
           <div className="font-medium text-zinc-900 dark:text-zinc-100">
             Si el cliente llama o escribe al número de llamadas
@@ -682,17 +698,27 @@ export default function CallsIntegrationPage() {
             Para que el agente lo atienda con los datos reales de su pedido (y no con los de
             ejemplo), en ElevenLabs → Agents → Settings, en el webhook de «Conversation initiation
             client data», pega esta URL y agrega la cabecera <code>x-selichat-key</code> con la
-            misma clave del webhook del paso 3. Luego, en el agente → Security, activa «Fetch
-            initiation client data from webhook».
+            clave de abajo. Luego, en el agente → Security, activa «Fetch initiation client data
+            from webhook» y permite cambiar el «First message».
           </p>
-          <div className="flex items-center gap-2">
-            <code className="flex-1 truncate rounded bg-zinc-100 px-2 py-1 dark:bg-zinc-800">
-              {info.initWebhookUrl}
-            </code>
-            <button type="button" className="btn-ghost" onClick={copyInit}>
-              <Copy className="size-4" /> {copiedInit ? "Copiado" : "Copiar"}
-            </button>
-          </div>
+          {(
+            [
+              ["url", "URL", info.initWebhookUrl],
+              ["key", "Cabecera x-selichat-key", info.initWebhookKey],
+            ] as const
+          ).map(([what, label, value]) => (
+            <div key={what} className="space-y-1">
+              <div className="text-xs">{label}</div>
+              <div className="flex items-center gap-2">
+                <code className="flex-1 truncate rounded bg-zinc-100 px-2 py-1 dark:bg-zinc-800">
+                  {value}
+                </code>
+                <button type="button" className="btn-ghost" onClick={() => copyInit(what)}>
+                  <Copy className="size-4" /> {copiedInit === what ? "Copiado" : "Copiar"}
+                </button>
+              </div>
+            </div>
+          ))}
         </div>
       )}
     </>

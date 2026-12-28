@@ -610,15 +610,27 @@ describe.skipIf(!hasDb)("llamadas con IA (ElevenLabs): retiro en agencia", () =>
       waTemplate: "permiso_llamada",
     });
     expect((await h.call(o.cookie, "POST", path, { phone: "12" })).statusCode).toBe(400);
+    // El número está en los contactos: el agente lo llama por ese nombre.
+    await withTenant(db, o.org.id, (tx) =>
+      tx.insert(schema.contacts).values({ phone: "593987000111", profileName: "María Gómez" }),
+    );
     const before = calls.length;
-    const r = await h.call(o.cookie, "POST", path, { phone: "098 700 0111" });
+    const r = await h.call(o.cookie, "POST", path, {
+      phone: "098 700 0111",
+      contexto: "Confirma un pedido de 2 colágenos a $49.",
+    });
     expect(r.statusCode, r.body).toBe(200);
-    expect(r.json()).toMatchObject({ to: "+593987000111", channel: "whatsapp" });
+    expect(r.json()).toMatchObject({ to: "+593987000111", channel: "whatsapp", nombre: "María" });
     const sent = calls.slice(before).find((c) => c.url.endsWith("/whatsapp/outbound-call"))?.body;
     expect(sent).toMatchObject({
       whatsapp_user_id: "593987000111",
       conversation_initiation_client_data: {
-        dynamic_variables: { selichat_pedido: "prueba", guia: "PRUEBA123" },
+        dynamic_variables: {
+          selichat_pedido: "prueba",
+          guia: "PRUEBA123",
+          nombre: "María",
+          contexto: "Confirma un pedido de 2 colágenos a $49.",
+        },
       },
     });
     // Un segundo intento enseguida se frena.
@@ -705,6 +717,8 @@ describe.skipIf(!hasDb)("llamadas con IA (ElevenLabs): retiro en agencia", () =>
     expect(save.statusCode, save.body).toBe(200);
     expect(save.json().auto).toMatchObject({ enabled: true, max: 2, firstDelayH: 4 });
     expect(save.json().initWebhookUrl).toContain(`/api/webhooks/elevenlabs/${o.org.id}/inicio`);
+    const initKey = save.json().initWebhookKey as string;
+    expect(initKey).toMatch(/^[0-9a-f]{40}$/);
 
     const to = (id: string) =>
       calls.filter(
@@ -787,14 +801,16 @@ describe.skipIf(!hasDb)("llamadas con IA (ElevenLabs): retiro en agencia", () =>
         payload: JSON.stringify({ caller_id: caller, called_number: "524029457612345" }),
       });
     expect((await init("otra", "593981230002")).statusCode).toBe(401);
-    const known = await init("wsec_auto", "593981230002");
+    expect((await init("wsec_auto", "593981230002")).statusCode).toBe(401);
+    const known = await init(initKey, "593981230002");
     expect(known.statusCode, known.body).toBe(200);
     expect(known.json().dynamic_variables).toMatchObject({
       nombre: "Pedro",
       selichat_pedido: confirmo,
       contacto: "entrante",
     });
-    const unknown = (await init("wsec_auto", "593900000000")).json();
+    expect(known.json().conversation_config_override.agent.first_message).toContain("Pedro");
+    const unknown = (await init(initKey, "593900000000")).json();
     expect(unknown.dynamic_variables).toMatchObject({ selichat_pedido: "", contacto: "entrante" });
   });
 
