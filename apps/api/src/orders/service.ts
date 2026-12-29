@@ -1196,7 +1196,7 @@ async function doUpload(
     const reason = await withTenant(db, tenantId, async (tx) => {
       const [p] = await parkedPackagesFor(tx, order, config.options.reuseAgencyDays);
       if (!p) return null;
-      const why = `hay un paquete igual parado en ${p.agencyName} hace ${p.days} días (pedido de ${p.name}${p.trackingCode ? `, guía ${p.trackingCode}` : ""}). Úsalo para este pedido o súbelo igual.`;
+      const why = `hay un paquete igual parado en ${p.agencyName} hace ${p.days} días (pedido de ${p.name}${p.trackingCode ? `, guía ${p.trackingCode}` : ""}). ${p.transfer ? "Es otra agencia de la misma provincia: úsalo pidiendo a Servientrega el traslado, o súbelo igual." : "Úsalo para este pedido o súbelo igual."}`;
       await tx
         .update(orders)
         .set({ stage: "revision", uploadError: why })
@@ -1495,11 +1495,14 @@ export async function applyDropiStatus(
   return withTenant(db, tenantId, async (tx) => {
     const [order] = await tx.select().from(orders).where(eq(orders.dropiOrderId, ev.dropiOrderId));
     if (!order) return { matched: false as const };
-    const stage = nextStage(
+    let stage = nextStage(
       order.stage as OrderStage,
       stageFromDropi(ev.status),
       ev.trackingCode || order.trackingCode || undefined,
     );
+    // Traslado a otra agencia pedido a Servientrega: Dropi sigue viendo el paquete en la
+    // agencia de origen. Sigue «En tránsito» hasta que el asesor marque que llegó.
+    if (stage === "en_oficina" && order.transfer?.status === "solicitado") stage = "en_transito";
     const changed =
       (ev.status && ev.status !== order.dropiStatus) ||
       (ev.trackingCode && ev.trackingCode !== order.trackingCode) ||

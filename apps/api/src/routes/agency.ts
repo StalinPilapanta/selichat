@@ -17,10 +17,13 @@ import {
   recordFollowup,
 } from "../orders/agency.js";
 import {
+  cancelTransfer,
   parkedByOrder,
   parkedPackagesFor,
+  pendingTransfers,
   ReassignError,
   reassignPackage,
+  transferArrived,
   waitingOrdersByPackage,
 } from "../orders/reassign.js";
 import { requireTenant } from "../plugins/tenant.js";
@@ -194,6 +197,48 @@ export async function agencyRoutes(
       } catch (err) {
         if (err instanceof ReassignError)
           return reply.code(409).send({ error: "no_reasignado", message: err.message });
+        throw err;
+      }
+    },
+  );
+
+  /** Traslados de paquetes pedidos a Servientrega que todavía no llegan a la agencia nueva. */
+  app.get("/api/orders/transfers", { preHandler: anyMember }, async (req) => ({
+    transfers: await withTenant(db, req.ctx.tenantId, (tx) => pendingTransfers(tx)),
+  }));
+
+  /**
+   * Traslado: «llegó» (pasa a En agencia y sale el aviso de retiro con la guía) o «cancelar»
+   * (Servientrega no lo hizo: el paquete vuelve al pedido anterior y este queda por subir).
+   */
+  app.post<{ Params: { id: string; action: string } }>(
+    "/api/orders/:id/transfer/:action",
+    { preHandler: anyMember },
+    async (req, reply) => {
+      const { id, action } = req.params;
+      if (!isUuid(id) || !["llego", "cancelar"].includes(action))
+        return reply.code(404).send({ error: "no_existe" });
+      const [me] = await db
+        .select({ name: user.name })
+        .from(user)
+        .where(eq(user.id, req.ctx.userId));
+      const by = { id: req.ctx.userId, name: me?.name ?? "" };
+      try {
+        if (action === "cancelar") {
+          const r = await withTenant(db, req.ctx.tenantId, (tx) => cancelTransfer(tx, id, by));
+          return { ok: true, ...r };
+        }
+        const r = await withTenant(db, req.ctx.tenantId, (tx) => transferArrived(tx, id, by));
+        const notified = await (
+          opts.onReassigned?.(req.ctx.tenantId, r.orderId) ?? Promise.resolve(false)
+        ).catch((err: unknown) => {
+          req.log.error({ err: (err as Error).message }, "falló el aviso del traslado");
+          return false;
+        });
+        return { ok: true, ...r, notified };
+      } catch (err) {
+        if (err instanceof ReassignError)
+          return reply.code(409).send({ error: "no_trasladado", message: err.message });
         throw err;
       }
     },

@@ -21,6 +21,9 @@ export type ParkedPackage = {
   cashOnDelivery: boolean;
   /** El paquete trae otros adicionales (regalo de la oferta) que los de este pedido. */
   extrasDiffer?: boolean;
+  /** Está en otra agencia de la misma provincia: hay que pedir el traslado a Servientrega. */
+  transfer?: boolean;
+  province?: string;
 };
 
 type ReassignResult = {
@@ -29,6 +32,7 @@ type ReassignResult = {
   previousTotal: string;
   priceChanged: boolean;
   extrasDiffer?: boolean;
+  transfer?: boolean;
   notified: boolean;
   previousNotified: boolean | null;
 };
@@ -48,9 +52,11 @@ export async function reassign(p: {
   });
   return [
     `Paquete reasignado ✓ Guía ${r.trackingCode ?? "—"}.`,
-    r.notified
-      ? "Al cliente nuevo le enviamos el aviso con la agencia y el número de guía."
-      : "No salió el aviso al cliente nuevo (aviso «Llegó a la agencia» apagado, sin chat o fuera de 24 h sin plantilla): envíale la guía desde «En agencia».",
+    r.transfer
+      ? "Ahora pide el traslado a Servientrega: está en «En agencia» → Traslados, con el mensaje listo. Al cliente nuevo le llega «va en camino» y, cuando marques que llegó, el aviso de retiro con la guía."
+      : r.notified
+        ? "Al cliente nuevo le enviamos el aviso con la agencia y el número de guía."
+        : "No salió el aviso al cliente nuevo (aviso «Llegó a la agencia» apagado, sin chat o fuera de 24 h sin plantilla): envíale la guía desde «En agencia».",
     r.previousNotified === true
       ? `A ${p.fromName} le avisamos que su pedido se canceló.`
       : r.previousNotified === false
@@ -75,6 +81,7 @@ export function ReassignConfirm({
   orderTotal,
   notifyDefault,
   extrasDiffer = false,
+  transferTo,
   busy,
   onConfirm,
   onCancel,
@@ -87,6 +94,8 @@ export function ReassignConfirm({
   notifyDefault: boolean;
   /** El paquete trae otro regalo/adicional que el que tenía el pedido nuevo. */
   extrasDiffer?: boolean;
+  /** El paquete está en otra agencia de la provincia: agencia a la que hay que trasladarlo. */
+  transferTo?: string;
   busy: boolean;
   onConfirm: (notifyPrevious: boolean) => void;
   onCancel: () => void;
@@ -100,9 +109,18 @@ export function ReassignConfirm({
         {guia ? ` (guía ${guia})` : ""} para {to}?
       </p>
       <ul className="list-disc space-y-1 pl-5 text-xs text-zinc-600 dark:text-zinc-300">
-        <li>
-          No se envía otro paquete: {to} lo retira con esa guía y le llega el aviso con la agencia.
-        </li>
+        {transferTo ? (
+          <li className="font-medium text-sky-700 dark:text-sky-400">
+            Está en otra agencia: hay que pedir a Servientrega que lo traslade a {transferTo}. Te
+            dejamos el mensaje listo en «En agencia» → Traslados. A {to} le llega «va en camino» y,
+            cuando marques que llegó, el aviso con la agencia y la guía.
+          </li>
+        ) : (
+          <li>
+            No se envía otro paquete: {to} lo retira con esa guía y le llega el aviso con la
+            agencia.
+          </li>
+        )}
         <li>El pedido de {from} se cancela y ya no se le recuerda el retiro.</li>
         {priceChanged && (
           <li className="font-medium text-amber-700 dark:text-amber-400">
@@ -168,7 +186,8 @@ export function ParkedBadge({ packages }: { packages?: ParkedPackage[] }) {
     >
       <PackageOpen className="mt-px size-3 shrink-0" />
       <span>
-        Hay uno igual en agencia · {p.name}, {p.days} d{more > 0 ? ` (+${more})` : ""}
+        Hay uno igual en {p.transfer ? "la provincia" : "agencia"} · {p.name}, {p.days} d
+        {more > 0 ? ` (+${more})` : ""}
         {p.extrasDiffer ? " · otro regalo" : ""}
       </span>
     </span>
@@ -234,7 +253,8 @@ export function ParkedPackages({
   return (
     <div className="space-y-2 rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm dark:border-amber-800 dark:bg-amber-950">
       <p className="flex items-center gap-1.5 font-medium">
-        <PackageOpen className="size-4" /> Hay un paquete igual parado en la agencia
+        <PackageOpen className="size-4" /> Hay un paquete igual parado en{" "}
+        {packages.every((p) => p.transfer) ? "otra agencia de la provincia" : "la agencia"}
       </p>
       <p className="text-xs text-zinc-600 dark:text-zinc-300">
         Su cliente no lo retira. Úsalo para este pedido y no se envía otro: así no se devuelve.
@@ -246,6 +266,11 @@ export function ParkedPackages({
               <div className="min-w-0">
                 <div className="font-medium">
                   {p.name} · {p.days} días en agencia
+                  {p.transfer && (
+                    <span className="ml-1.5 rounded bg-sky-100 px-1.5 py-0.5 text-[11px] text-sky-800 dark:bg-sky-950 dark:text-sky-200">
+                      otra agencia · con traslado
+                    </span>
+                  )}
                 </div>
                 <div className="text-xs text-zinc-500">
                   {p.agencyName}
@@ -273,6 +298,7 @@ export function ParkedPackages({
                 orderTotal={total}
                 notifyDefault={notifyDefault}
                 extrasDiffer={p.extrasDiffer}
+                transferTo={p.transfer ? "la agencia de este pedido" : undefined}
                 busy={busy}
                 onConfirm={(notify) => use(p, notify)}
                 onCancel={() => setAsking(null)}

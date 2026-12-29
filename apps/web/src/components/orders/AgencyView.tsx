@@ -31,6 +31,7 @@ import { useCallback, useEffect, useState } from "react";
 import { FollowupForm, FollowupTimeline } from "@/components/orders/Followups";
 import { ReassignConfirm, reassign } from "@/components/orders/ParkedPackages";
 import { Profit } from "@/components/orders/Profit";
+import { Transfers } from "@/components/orders/Transfers";
 import { ErrorText } from "@/components/ui";
 import { api, errorMessage } from "@/lib/api";
 
@@ -97,6 +98,9 @@ type AgencyOrder = {
     createdAt: string;
     /** El paquete trae otro regalo/adicional que el de ese pedido. */
     extrasDiffer?: boolean;
+    /** El pedido es para otra agencia de la provincia: hay que trasladar el paquete. */
+    transfer?: boolean;
+    agencyName?: string;
   }[];
 };
 type Summary = {
@@ -667,7 +671,9 @@ function Row({
             {o.waiting.length === 1
               ? "Hay un pedido nuevo"
               : `Hay ${o.waiting.length} pedidos nuevos`}{" "}
-            del mismo producto para esta agencia: dale este paquete y no se devuelve.
+            del mismo producto para esta agencia
+            {o.waiting.some((w) => w.transfer) ? " o la provincia (con traslado)" : ""}: dale este
+            paquete y no se devuelve.
           </span>
           {o.waiting.map((w) => (
             <button
@@ -676,9 +682,10 @@ function Row({
               className="btn btn-sm"
               disabled={busy || giving !== null}
               onClick={() => setGiving(w)}
-              title={`Pedido del ${shortDate(w.createdAt)} · $${Number(w.total).toFixed(2)}`}
+              title={`Pedido del ${shortDate(w.createdAt)} · $${Number(w.total).toFixed(2)}${w.transfer ? ` · hay que trasladarlo a ${w.agencyName}` : ""}`}
             >
               Dárselo a {w.name}
+              {w.transfer ? ` (traslado a ${w.agencyName})` : ""}
             </button>
           ))}
           {giving && (
@@ -691,6 +698,7 @@ function Row({
                 orderTotal={giving.total}
                 notifyDefault={notifyPreviousDefault}
                 extrasDiffer={giving.extrasDiffer}
+                transferTo={giving.transfer ? (giving.agencyName ?? "su agencia") : undefined}
                 busy={busy}
                 onConfirm={(notify) => giveTo(giving, notify)}
                 onCancel={() => setGiving(null)}
@@ -900,6 +908,7 @@ export function AgencyView({
           </button>
         </div>
       )}
+      <Transfers version={version} onChange={load} onNotice={setNotice} />
       {shown.length === 0 ? (
         <p className="card text-sm text-zinc-500">
           {orders.length === 0

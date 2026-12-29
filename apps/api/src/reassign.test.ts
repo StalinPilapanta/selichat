@@ -2,7 +2,8 @@ import { createDb, schema, withTenant } from "@chatea/db";
 import { eq } from "drizzle-orm";
 import type { FastifyInstance } from "fastify";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { agencyKey, extrasDiffer, packageKey } from "./orders/reassign.js";
+import { agencyOfMove, parseTracking } from "./carriers/servientrega-tracking.js";
+import { agencyKey, checkTransfers, extrasDiffer, packageKey } from "./orders/reassign.js";
 import { client, hasDb, testApp } from "./test-helpers.js";
 import { sign } from "./whatsapp/signature.js";
 
@@ -50,6 +51,38 @@ describe("paquete parado: reglas", () => {
   });
 });
 
+/** Página de rastreo de Servientrega con estos movimientos (hora de Ecuador). */
+const ecTime = (d: Date) =>
+  new Date(d.getTime() - 5 * 3600_000).toISOString().slice(0, 16).replace("T", " ");
+const trackingHtml = (moves: { at: Date; text: string }[]) =>
+  `<html><div class="timeline" id="timeline">${moves
+    .map(
+      (m) =>
+        `<div class="timeline-item"><div class="timeline-content"><h6>EN PROCESAMIENTO</h6><p>${ecTime(m.at)}</p><p>${m.text}</p></div></div>`,
+    )
+    .join("")}</div></html>`;
+
+describe("rastreo de Servientrega", () => {
+  it("lee los movimientos con su hora de Ecuador y la agencia a la que entra", () => {
+    const html = `<div class="timeline-content">
+        <h6>EN PROCESAMIENTO</h6>
+        <p>2026-12-24 19:59</p>
+        <p>En Ruta a Centro Logistico CL MACHALA</p>
+      </div><div class="timeline-content">
+        <h6>EN PROCESAMIENTO</h6>
+        <p>2026-12-26 11:00</p>
+        <p>Ingresando en Agencia MACHALA_LAS PALMERAS</p>
+      </div>`;
+    const moves = parseTracking(html);
+    expect(moves).toHaveLength(2);
+    expect(moves[0]?.text).toBe("Ingresando en Agencia MACHALA_LAS PALMERAS");
+    expect(moves[0]?.at.toISOString()).toBe("2026-12-26T16:00:00.000Z");
+    expect(agencyOfMove(moves[0]?.text ?? "")).toBe("MACHALA_LAS PALMERAS");
+    expect(agencyOfMove("Ingresando Operativo a Centro Logistico CL MACHALA")).toBeNull();
+    expect(parseTracking("<html>Guía no encontrada</html>")).toEqual([]);
+  });
+});
+
 describe.skipIf(!hasDb)("paquete parado: reasignar a un pedido nuevo", () => {
   let app: FastifyInstance;
   let h: ReturnType<typeof client>;
@@ -81,6 +114,10 @@ describe.skipIf(!hasDb)("paquete parado: reasignar a un pedido nuevo", () => {
     return Response.json({ message: "no simulado" }, { status: 404 });
   }) as unknown as typeof fetch;
 
+  // Rastreo de Servientrega falso.
+  const tracking = { html: "" };
+  const trackingFetch = (async () => new Response(tracking.html)) as unknown as typeof fetch;
+
   // WhatsApp falso: guarda los mensajes enviados.
   const waSent: { to: string; text: string }[] = [];
   const metaFetch = (async (url: string, init?: RequestInit) => {
@@ -95,7 +132,13 @@ describe.skipIf(!hasDb)("paquete parado: reasignar a un pedido nuevo", () => {
   }) as unknown as typeof fetch;
 
   beforeAll(async () => {
-    app = await testApp({ AGENT_DEBOUNCE_MS: "0" }, { dropiFetch, metaFetch });
+    app = await testApp(
+      { AGENT_DEBOUNCE_MS: "0" },
+      {
+        dropiFetch,
+        metaFetch,
+      },
+    );
     h = client(app);
   });
   afterAll(async () => {
@@ -122,7 +165,7 @@ describe.skipIf(!hasDb)("paquete parado: reasignar a un pedido nuevo", () => {
     const newOrder = async (
       nombre: string,
       telefono: string,
-      over: { upload?: boolean; agencia?: string } = {},
+      over: { upload?: boolean; agencia?: string; provincia?: string } = {},
     ) => {
       const r = await h.call(o.cookie, "POST", "/api/orders", {
         customer: {
@@ -130,7 +173,7 @@ describe.skipIf(!hasDb)("paquete parado: reasignar a un pedido nuevo", () => {
           apellido: "Pérez",
           telefono,
           ciudad: "TENA",
-          provincia: "NAPO",
+          provincia: over.provincia ?? "NAPO",
           direccion: "Retiro en agencia",
           agencia: over.agencia ?? TENA,
         },
@@ -240,14 +283,18 @@ describe.skipIf(!hasDb)("paquete parado: reasignar a un pedido nuevo", () => {
     expect(luisRow.waiting.map((w: { orderId: string }) => w.orderId)).toEqual([ana]);
     expect(view.orders.find((x: { id: string }) => x.id === reciente).waiting).toEqual([]);
 
-    // Otra agencia: no se ofrece.
-    const otra = (await newOrder("Pedro", "0991110004", { agencia: "TENA_NORTE---NORTE---AV X" }))
-      .order.id as string;
+    // Otra agencia de otra provincia: no se ofrece.
+    const otra = (
+      await newOrder("Pedro", "0991110004", {
+        agencia: "PUYO_CENTRO---CENTRO---AV X",
+        provincia: "PASTAZA",
+      })
+    ).order.id as string;
     expect((await h.call(o.cookie, "GET", `/api/orders/${otra}/parked`)).json().packages).toEqual(
       [],
     );
 
-    // Columna «Por subir»: Ana aparece con el paquete de Luis; Pedro (otra agencia), no.
+    // Columna «Por subir»: Ana aparece con el paquete de Luis; Pedro (otra provincia), no.
     const board = (await h.call(o.cookie, "GET", "/api/orders/parked-packages")).json();
     expect(Object.keys(board.byOrder)).toEqual([ana]);
     expect(board.byOrder[ana]).toMatchObject([{ orderId: luis, name: "Luis Pérez", days: 5 }]);
@@ -348,6 +395,147 @@ describe.skipIf(!hasDb)("paquete parado: reasignar a un pedido nuevo", () => {
     );
     view = (await h.call(o.cookie, "GET", "/api/orders/agency")).json();
     expect(view.orders.find((x: { id: string }) => x.id === ana)?.waiting ?? []).toEqual([]);
+  });
+
+  it("otra agencia de la misma provincia: se usa con traslado y llega cuando el asesor lo marca", async () => {
+    const { o, newOrder, arrive, row } = await store("parado-traslado");
+    const NORTE = "TENA_NORTE---NORTE---AV X";
+    const [route] = await db
+      .select({ secret: schema.dropiRoutes.secret })
+      .from(schema.dropiRoutes)
+      .where(eq(schema.dropiRoutes.tenantId, o.org.id));
+    const dropiSays = (id: number, status: string) =>
+      app.inject({
+        method: "POST",
+        url: `/api/webhooks/dropi/${route?.secret}`,
+        payload: { id, status },
+      });
+
+    const luis = (await newOrder("Luis", "0991120001")).order.id as string;
+    await arrive(luis, 5, "5001");
+    // Pedido nuevo para otra agencia de Napo: queda en «Revisar» ofreciendo el traslado.
+    const nuevo = await newOrder("Ana", "0991120002", { upload: true, agencia: NORTE });
+    const ana = nuevo.order.id as string;
+    expect(nuevo.result).toMatchObject({ status: "revision" });
+    expect(nuevo.result.reason).toContain("traslado");
+    const parked = (await h.call(o.cookie, "GET", `/api/orders/${ana}/parked`)).json();
+    expect(parked.packages).toMatchObject([{ orderId: luis, transfer: true }]);
+    const view = (await h.call(o.cookie, "GET", "/api/orders/agency")).json();
+    expect(view.orders.find((x: { id: string }) => x.id === luis).waiting).toMatchObject([
+      { orderId: ana, transfer: true },
+    ]);
+
+    const r = await h.call(o.cookie, "POST", `/api/orders/${ana}/reassign`, { fromOrderId: luis });
+    expect(r.statusCode, r.body).toBe(200);
+    expect(r.json()).toMatchObject({ transfer: true, trackingCode: "G5001", notified: false });
+    let a = await row(ana);
+    expect(a).toMatchObject({ stage: "en_transito", dropiOrderId: "5001", trackingCode: "G5001" });
+    expect(a.customer.agencia).toBe(NORTE);
+    expect(a.transfer).toMatchObject({ status: "solicitado", fromOrderId: luis, toAgency: NORTE });
+    expect(await row(luis)).toMatchObject({ stage: "cancelado", dropiOrderId: null });
+
+    // Traslado pendiente con el mensaje para Servientrega.
+    const list = (await h.call(o.cookie, "GET", "/api/orders/transfers")).json().transfers;
+    expect(list).toHaveLength(1);
+    expect(list[0]).toMatchObject({ orderId: ana, name: "Ana Pérez", trackingCode: "G5001" });
+    expect(list[0].message).toContain("guía G5001");
+    expect(list[0].message).toContain("Ana Pérez");
+    // No está en «En agencia» mientras viaja, aunque Dropi diga que está en oficina (la de origen).
+    expect((await dropiSays(5001, "EN OFICINA")).statusCode).toBe(200);
+    expect((await row(ana)).stage).toBe("en_transito");
+    const during = (await h.call(o.cookie, "GET", "/api/orders/agency")).json();
+    expect(during.orders.some((x: { id: string }) => x.id === ana)).toBe(false);
+
+    // Llegó: pasa a «En agencia» con los días desde hoy.
+    const ok = await h.call(o.cookie, "POST", `/api/orders/${ana}/transfer/llego`);
+    expect(ok.statusCode, ok.body).toBe(200);
+    a = await row(ana);
+    expect(a.stage).toBe("en_oficina");
+    expect(a.transfer?.status).toBe("llego");
+    const after = (await h.call(o.cookie, "GET", "/api/orders/agency")).json();
+    expect(after.orders.find((x: { id: string }) => x.id === ana)).toMatchObject({ days: 0 });
+    expect((await h.call(o.cookie, "GET", "/api/orders/transfers")).json().transfers).toEqual([]);
+    expect((await h.call(o.cookie, "POST", `/api/orders/${ana}/transfer/llego`)).statusCode).toBe(
+      409,
+    );
+
+    // Otro traslado que Servientrega no hace: se deshace y cada pedido vuelve a lo suyo.
+    const mario = (await newOrder("Mario", "0991120003")).order.id as string;
+    await arrive(mario, 6, "5002");
+    const rosa = (await newOrder("Rosa", "0991120004", { agencia: NORTE })).order.id as string;
+    expect(
+      (await h.call(o.cookie, "POST", `/api/orders/${rosa}/reassign`, { fromOrderId: mario }))
+        .statusCode,
+    ).toBe(200);
+    const undo = await h.call(o.cookie, "POST", `/api/orders/${rosa}/transfer/cancelar`);
+    expect(undo.statusCode, undo.body).toBe(200);
+    expect(await row(rosa)).toMatchObject({
+      stage: "revision",
+      dropiOrderId: null,
+      trackingCode: null,
+      transfer: null,
+    });
+    expect(await row(mario)).toMatchObject({ stage: "en_oficina", dropiOrderId: "5002" });
+    expect((await dropiSays(5002, "ENTREGADO")).statusCode).toBe(200);
+    expect((await row(mario)).stage).toBe("entregado");
+    expect((await row(rosa)).stage).toBe("revision");
+  });
+
+  it("el traslado se da por llegado solo cuando el rastreo muestra la agencia de destino", async () => {
+    const { o, newOrder, arrive, row } = await store("traslado-rastreo");
+    const NORTE = "TENA_NORTE---NORTE---AV X";
+    const luis = (await newOrder("Luis", "0991130001")).order.id as string;
+    await arrive(luis, 5, "6001");
+    const ana = (await newOrder("Ana", "0991130002", { agencia: NORTE })).order.id as string;
+    const r = await h.call(o.cookie, "POST", `/api/orders/${ana}/reassign`, { fromOrderId: luis });
+    expect(r.statusCode, r.body).toBe(200);
+    const hour = 3600_000;
+
+    // Todavía en la agencia de origen: no llega, pero queda el último movimiento.
+    tracking.html = trackingHtml([
+      { at: new Date(Date.now() - 5 * 86400_000), text: "Ingresando en Agencia TENA_PRINCIPAL" },
+    ]);
+    await checkTransfers({ db, fetchImpl: trackingFetch, tenantIds: [o.org.id] });
+    let a = await row(ana);
+    expect(a.stage).toBe("en_transito");
+    expect(a.transfer?.lastMove?.text).toBe("Ingresando en Agencia TENA_PRINCIPAL");
+    expect(a.transfer?.checkedAt).toBeTruthy();
+    const list = (await h.call(o.cookie, "GET", "/api/orders/transfers")).json().transfers;
+    expect(list[0].lastMove.text).toBe("Ingresando en Agencia TENA_PRINCIPAL");
+
+    // Entra a la agencia nueva, pero no se vuelve a consultar antes de 2 horas.
+    const at = new Date(Date.now() + hour);
+    tracking.html = trackingHtml([
+      { at, text: "Ingresando en Agencia TENA_NORTE" },
+      { at: new Date(Date.now() - 5 * 86400_000), text: "Ingresando en Agencia TENA_PRINCIPAL" },
+    ]);
+    await checkTransfers({ db, fetchImpl: trackingFetch, tenantIds: [o.org.id] });
+    expect((await row(ana)).stage).toBe("en_transito");
+
+    // Pasadas las 2 horas: llega, con la hora del rastreo como llegada.
+    await withTenant(db, o.org.id, async (tx) => {
+      const cur = await row(ana);
+      await tx
+        .update(schema.orders)
+        .set({
+          transfer: cur.transfer
+            ? { ...cur.transfer, checkedAt: new Date(Date.now() - 3 * hour).toISOString() }
+            : null,
+        })
+        .where(eq(schema.orders.id, ana));
+    });
+    await checkTransfers({ db, fetchImpl: trackingFetch, tenantIds: [o.org.id] });
+    a = await row(ana);
+    expect(a.stage).toBe("en_oficina");
+    expect(a.transfer?.status).toBe("llego");
+    expect(a.transfer?.arrivedAt).toBe(
+      new Date(Math.floor(at.getTime() / 60_000) * 60_000).toISOString(),
+    );
+    const ev = (await h.call(o.cookie, "GET", `/api/orders/${ana}`)).json().events;
+    expect(ev.map((e: { message: string }) => e.message).join("\n")).toContain(
+      "El rastreo de Servientrega muestra que el paquete ya está en",
+    );
+    expect((await h.call(o.cookie, "GET", "/api/orders/transfers")).json().transfers).toEqual([]);
   });
 
   it("«subir igual» salta la revisión y con 0 días no se revisa", async () => {

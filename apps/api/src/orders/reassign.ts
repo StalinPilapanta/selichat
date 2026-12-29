@@ -13,15 +13,29 @@
  *    recordatorios, gestión y cobro) con el chat del cliente nuevo;
  *  - el pedido parado queda cancelado y ya no se le recuerda nada a ese cliente.
  * La agencia cobra el valor de la guía: el pedido nuevo queda con ese valor.
+ *
+ * Si el paquete está en otra agencia de la misma provincia, se puede usar con un traslado: el
+ * asesor le pide a Servientrega (chat o llamada) que lo mueva a la agencia del cliente nuevo.
+ * Mientras tanto el pedido nuevo queda «En tránsito» (Dropi sigue viendo la agencia de origen)
+ * y, cuando el asesor marca que llegó, pasa a «En agencia» con su aviso y sus recordatorios. Si
+ * Servientrega no lo traslada, se deshace: el paquete vuelve al pedido anterior.
  */
-import { schema, type Tx } from "@chatea/db";
+import { type Database, schema, type Tx, withTenant } from "@chatea/db";
 import { LOCAL_STAGES, type OrderStage, type PickupStatus, pickupForStay } from "@chatea/shared";
 import { and, eq, inArray, isNotNull, sql } from "drizzle-orm";
-import { agencyFromRegistro, agencyName } from "../carriers/agency-info.js";
+import { norm } from "../carriers/agencias-geo.js";
+import {
+  agencyFromRegistro,
+  agencyName,
+  agencyWhatsapp,
+  prettyPhone,
+} from "../carriers/agency-info.js";
+import { agencyOfMove, fetchTracking } from "../carriers/servientrega-tracking.js";
 import { advanceLead, syncLeadFromOrder } from "../services/leads.js";
 
 const { orders, orderEvents } = schema;
 type OrderRow = typeof orders.$inferSelect;
+type OrderTransfer = NonNullable<OrderRow["transfer"]>;
 
 const DAY = 86400_000;
 /** Mientras el cliente dijo que retira o ya retiró, el paquete no se ofrece a otro. */
@@ -71,6 +85,9 @@ export interface ParkedPackage {
   cashOnDelivery: boolean;
   /** El paquete trae otros adicionales (regalo de la oferta) que los de este pedido. */
   extrasDiffer: boolean;
+  /** Está en otra agencia de la misma provincia: hay que pedir a Servientrega el traslado. */
+  transfer: boolean;
+  province: string;
 }
 
 interface Parked {
@@ -78,6 +95,12 @@ interface Parked {
   at: Date;
   days: number;
 }
+
+/** «Servientrega Ambato Castillo» a partir del registro guardado en el pedido. */
+const agencyLabel = (registro: string | null | undefined) => {
+  const ag = agencyFromRegistro(registro);
+  return ag ? agencyName(ag) : agencyKey(registro);
+};
 
 const fullName = (o: OrderRow) =>
   [o.customer.nombre, o.customer.apellido].filter(Boolean).join(" ") || "Sin nombre";
@@ -144,10 +167,24 @@ async function parkedPackages(tx: Tx, minDays: number, now: number): Promise<Par
   });
 }
 
-const fits = (p: OrderRow, o: OrderRow) =>
-  p.id !== o.id &&
-  agencyKey(p.customer.agencia) === agencyKey(o.customer.agencia) &&
-  packageKey(p.items, false) === packageKey(o.items, false);
+/** Provincia de la agencia del pedido (del directorio; si no está, la que dio el cliente). */
+export const provinceOf = (o: Pick<OrderRow, "customer">) =>
+  norm(agencyFromRegistro(o.customer.agencia)?.provincia || o.customer.provincia || "");
+
+/**
+ * ¿El paquete parado `p` le sirve al pedido `o`? Mismo producto y la misma agencia («same») u
+ * otra agencia de la misma provincia, con traslado («transfer»).
+ */
+export function fitKind(p: OrderRow, o: OrderRow): "same" | "transfer" | null {
+  if (p.id === o.id || packageKey(p.items, false) !== packageKey(o.items, false)) return null;
+  if (agencyKey(p.customer.agencia) === agencyKey(o.customer.agencia)) return "same";
+  const prov = provinceOf(p);
+  return prov && prov === provinceOf(o) ? "transfer" : null;
+}
+const fits = (p: OrderRow, o: OrderRow) => fitKind(p, o) !== null;
+/** Primero los de la misma agencia; luego el que lleva más días (el que se devuelve antes). */
+const byPreference = (a: ParkedPackage, b: ParkedPackage) =>
+  Number(a.transfer) - Number(b.transfer) || b.days - a.days;
 
 const asParked = (p: Parked, o: OrderRow): ParkedPackage => {
   const ag = agencyFromRegistro(p.o.customer.agencia);
@@ -161,6 +198,8 @@ const asParked = (p: Parked, o: OrderRow): ParkedPackage => {
     total: p.o.total,
     cashOnDelivery: p.o.rateType === "CON RECAUDO",
     extrasDiffer: extrasDiffer(p.o.items, o.items),
+    transfer: fitKind(p.o, o) === "transfer",
+    province: ag?.provincia ?? p.o.customer.provincia ?? "",
   };
 };
 
@@ -171,8 +210,9 @@ const reusable = (o: OrderRow) =>
   Boolean(agencyKey(o.customer.agencia));
 
 /**
- * Paquetes parados que le sirven a este pedido (misma agencia y mismo producto), del que lleva
- * más días (el que se devuelve primero) al más reciente. Vacío si el pedido ya está en Dropi.
+ * Paquetes parados que le sirven a este pedido (mismo producto, en su agencia o en otra de la
+ * provincia con traslado): primero los de su agencia y, entre ellos, el que lleva más días.
+ * Vacío si el pedido ya está en Dropi.
  */
 export async function parkedPackagesFor(
   tx: Tx,
@@ -183,8 +223,8 @@ export async function parkedPackagesFor(
   if (minDays <= 0 || !reusable(order)) return [];
   return (await parkedPackages(tx, minDays, now))
     .filter((p) => fits(p.o, order))
-    .sort((a, b) => b.days - a.days)
-    .map((p) => asParked(p, order));
+    .map((p) => asParked(p, order))
+    .sort(byPreference);
 }
 
 export interface WaitingOrder {
@@ -194,6 +234,10 @@ export interface WaitingOrder {
   createdAt: string;
   /** El paquete trae otros adicionales (regalo de la oferta) que los de este pedido. */
   extrasDiffer: boolean;
+  /** El pedido es para otra agencia de la provincia: hay que trasladar el paquete. */
+  transfer: boolean;
+  /** Agencia del pedido nuevo (a donde iría el paquete). */
+  agencyName: string;
 }
 
 /**
@@ -228,6 +272,8 @@ export async function waitingOrdersByPackage(
           total: o.total,
           createdAt: o.createdAt.toISOString(),
           extrasDiffer: extrasDiffer(p.o.items, o.items),
+          transfer: fitKind(p.o, o) === "transfer",
+          agencyName: agencyLabel(o.customer.agencia),
         })),
       );
   }
@@ -245,18 +291,14 @@ export async function parkedByOrder(
 ): Promise<Map<string, ParkedPackage[]>> {
   const out = new Map<string, ParkedPackage[]>();
   if (minDays <= 0) return out;
-  const parked = (await parkedPackages(tx, minDays, now)).sort((a, b) => b.days - a.days);
+  const parked = await parkedPackages(tx, minDays, now);
   if (!parked.length) return out;
   const local = (
     await tx.select().from(orders).where(inArray(orders.stage, LOCAL_STAGES)).limit(500)
   ).filter(reusable);
   for (const o of local) {
     const list = parked.filter((p) => fits(p.o, o));
-    if (list.length)
-      out.set(
-        o.id,
-        list.map((p) => asParked(p, o)),
-      );
+    if (list.length) out.set(o.id, list.map((p) => asParked(p, o)).sort(byPreference));
   }
   return out;
 }
@@ -294,6 +336,8 @@ export async function reassignPackage(
   const fromName = fullName(from);
   const toName = fullName(to);
   const who = by.name || "Equipo";
+  if (fitKind(from, to) === "transfer")
+    return startTransfer(tx, { from, to, days: ok.days, by, now, priceChanged, otherExtras });
 
   // El pedido parado se cancela y suelta la orden de Dropi (la sigue el pedido nuevo).
   await tx
@@ -392,5 +436,400 @@ export async function reassignPackage(
     previousTotal: to.total,
     priceChanged,
     extrasDiffer: otherExtras,
+    transfer: false,
   };
+}
+
+/** Lo que se guarda para deshacer un traslado (cómo estaban los dos pedidos). */
+const undoTo = (o: OrderRow) => ({
+  stage: o.stage,
+  total: o.total,
+  rateType: o.rateType,
+  items: o.items,
+  customer: o.customer,
+  uploadError: o.uploadError,
+});
+const undoFrom = (o: OrderRow) => ({
+  stage: o.stage,
+  notes: o.notes,
+  dropiOrderId: o.dropiOrderId,
+  pickup: o.pickup,
+});
+
+/**
+ * El paquete está en otra agencia de la provincia: el pedido nuevo lo toma (guía, orden y
+ * costos) y queda «En tránsito» hasta que el asesor marque que llegó a su agencia; el pedido
+ * parado se cancela como en una reasignación normal.
+ */
+async function startTransfer(
+  tx: Tx,
+  a: {
+    from: OrderRow;
+    to: OrderRow;
+    days: number;
+    by: { id: string; name: string };
+    now: Date;
+    priceChanged: boolean;
+    otherExtras: boolean;
+  },
+) {
+  const { from, to, by, now } = a;
+  const who = by.name || "Equipo";
+  const guia = from.trackingCode ? `guía ${from.trackingCode}` : `orden #${from.dropiOrderId}`;
+  const origin = agencyLabel(from.customer.agencia);
+  const target = agencyLabel(to.customer.agencia);
+  const transfer: OrderTransfer = {
+    status: "solicitado",
+    fromOrderId: from.id,
+    fromAgency: from.customer.agencia ?? "",
+    toAgency: to.customer.agencia ?? "",
+    requestedAt: now.toISOString(),
+    by: by.id,
+    undo: { to: undoTo(to), from: undoFrom(from) },
+  };
+
+  await tx
+    .update(orders)
+    .set({
+      stage: "cancelado",
+      dropiOrderId: null,
+      notes: [from.notes, `Paquete trasladado a ${target} para ${fullName(to)}.`]
+        .filter(Boolean)
+        .join(" · "),
+    })
+    .where(eq(orders.id, from.id));
+  await tx.insert(orderEvents).values({
+    orderId: from.id,
+    source: "humano",
+    stage: "cancelado",
+    message: `${who} dio el paquete (${guia}, ${a.days} días en ${origin}) al pedido de ${fullName(to)}: se traslada a ${target}. Este pedido queda cancelado y ya no se le recuerda el retiro.`,
+    payload: {
+      reasignado: { to: to.id, dropiOrderId: from.dropiOrderId, traslado: true },
+      by: by.id,
+    },
+  });
+  if (from.conversationId) {
+    const [other] = await tx
+      .select({ id: orders.id })
+      .from(orders)
+      .where(
+        and(
+          eq(orders.conversationId, from.conversationId),
+          sql`${orders.stage} <> 'cancelado'`,
+          sql`${orders.id} <> ${from.id}`,
+        ),
+      )
+      .limit(1);
+    if (!other)
+      await advanceLead(tx, from.conversationId, "perdido", {
+        force: true,
+        lostReason: "no_retiro",
+      });
+  }
+
+  // El pedido nuevo sigue el paquete; su agencia es la de destino del traslado.
+  await tx
+    .update(orders)
+    .set({
+      stage: "en_transito",
+      dropiOrderId: from.dropiOrderId,
+      dropiStatus: from.dropiStatus,
+      trackingCode: from.trackingCode,
+      carrier: from.carrier,
+      guideUrl: from.guideUrl,
+      supplierCost: from.supplierCost,
+      shippingCost: from.shippingCost,
+      uploadedAt: from.uploadedAt ?? now,
+      total: from.total,
+      rateType: from.rateType,
+      items: from.items,
+      uploadError: null,
+      pickup: null,
+      transfer,
+    })
+    .where(eq(orders.id, to.id));
+  await tx.insert(orderEvents).values({
+    orderId: to.id,
+    source: "humano",
+    stage: "en_transito",
+    message: [
+      `${who} usó para este pedido el paquete que estaba en ${origin} (${guia}, era de ${fullName(from)}). Falta pedir a Servientrega el traslado a ${target}; cuando llegue, márcalo en «En agencia» → Traslados.`,
+      a.priceChanged
+        ? ` La agencia cobra $${Number(from.total).toFixed(2)} (valor de la guía); el pedido era de $${Number(to.total).toFixed(2)}.`
+        : "",
+      a.otherExtras
+        ? " El paquete trae los productos adicionales (regalo) del otro pedido, no los de este."
+        : "",
+    ].join(""),
+    payload: {
+      reasignado: { from: from.id, dropiOrderId: from.dropiOrderId, traslado: true },
+      totalAnterior: to.total,
+      by: by.id,
+    },
+  });
+  if (to.conversationId) await syncLeadFromOrder(tx, to.conversationId, "en_transito");
+
+  return {
+    orderId: to.id,
+    fromOrderId: from.id,
+    trackingCode: from.trackingCode,
+    total: from.total,
+    previousTotal: to.total,
+    priceChanged: a.priceChanged,
+    extrasDiffer: a.otherExtras,
+    transfer: true,
+  };
+}
+
+export interface TransferRequest {
+  orderId: string;
+  name: string;
+  phone: string;
+  trackingCode: string | null;
+  fromAgency: string;
+  toAgency: string;
+  province: string;
+  requestedAt: string;
+  /** Mensaje listo para el chat de Servientrega o la agencia. */
+  message: string;
+  /** Agencia de origen: su teléfono y, si es celular, su WhatsApp (593…). */
+  originPhone: string;
+  originWhatsapp: string | null;
+  /** Último movimiento en el rastreo de Servientrega (si ya se consultó). */
+  lastMove: { text: string; at: string } | null;
+  checkedAt: string | null;
+}
+
+/** El texto que se le manda a Servientrega para pedir el traslado. */
+export function transferMessage(o: Pick<OrderRow, "customer" | "trackingCode" | "transfer">) {
+  const t = o.transfer;
+  const dest = agencyFromRegistro(t?.toAgency);
+  const destText = dest
+    ? `${agencyName(dest)} (${[dest.direccion, dest.ciudad].filter(Boolean).join(", ")})`
+    : agencyLabel(t?.toAgency);
+  const name = [o.customer.nombre, o.customer.apellido].filter(Boolean).join(" ");
+  return [
+    "Hola, buen día 👋",
+    `Les escribo para solicitar el traslado de la guía ${o.trackingCode ?? "(sin guía)"}, que está en ${agencyLabel(t?.fromAgency)}, hacia la agencia ${destText}.`,
+    `El paquete lo retira ${name}${o.customer.telefono ? `, celular ${o.customer.telefono}` : ""}. Si es posible, por favor actualicen el destinatario a su nombre.`,
+    "¿Me confirman cuando esté disponible en la nueva agencia? Muchas gracias.",
+  ].join("\n\n");
+}
+
+/** Traslados pedidos que todavía no llegan a la agencia nueva. */
+export async function pendingTransfers(tx: Tx): Promise<TransferRequest[]> {
+  const list = await tx
+    .select()
+    .from(orders)
+    .where(sql`${orders.transfer}->>'status' = 'solicitado'`)
+    .orderBy(orders.updatedAt)
+    .limit(200);
+  return list.map((o) => {
+    const t = o.transfer as OrderTransfer;
+    const origin = agencyFromRegistro(t.fromAgency);
+    return {
+      orderId: o.id,
+      name: fullName(o),
+      phone: o.customer.telefono,
+      trackingCode: o.trackingCode,
+      fromAgency: agencyLabel(t.fromAgency),
+      toAgency: agencyLabel(t.toAgency),
+      province: origin?.provincia ?? o.customer.provincia ?? "",
+      requestedAt: t.requestedAt,
+      message: transferMessage(o),
+      originPhone: prettyPhone(origin?.telefono),
+      originWhatsapp: agencyWhatsapp(origin?.telefono),
+      lastMove: t.lastMove ?? null,
+      checkedAt: t.checkedAt ?? null,
+    };
+  });
+}
+
+async function transferOrder(tx: Tx, orderId: string) {
+  const [o] = await tx.select().from(orders).where(eq(orders.id, orderId)).for("update");
+  const t = o?.transfer;
+  if (!o || t?.status !== "solicitado")
+    throw new ReassignError("Este pedido no tiene un traslado pendiente.");
+  return { o, t };
+}
+
+/**
+ * Servientrega confirmó que el paquete ya está en la agencia nueva: el pedido pasa a «En
+ * agencia» desde ahora (los días para retirar cuentan desde la llegada) y empiezan el aviso,
+ * los recordatorios y las llamadas.
+ */
+export async function transferArrived(
+  tx: Tx,
+  orderId: string,
+  by: { id: string | null; name: string },
+  now = new Date(),
+) {
+  const { o, t } = await transferOrder(tx, orderId);
+  if (o.stage !== "en_transito")
+    throw new ReassignError("El pedido cambió de estado en Dropi: revisa su historial.");
+  await tx
+    .update(orders)
+    .set({ stage: "en_oficina", transfer: { ...t, status: "llego", arrivedAt: now.toISOString() } })
+    .where(eq(orders.id, o.id));
+  // Llegada a la agencia: con esta fecha cuentan los días, los recordatorios y las llamadas.
+  await tx.insert(orderEvents).values({
+    orderId: o.id,
+    source: "dropi",
+    stage: "en_oficina",
+    message: `Llegó a ${agencyLabel(t.toAgency)} (traslado desde ${agencyLabel(t.fromAgency)}).`,
+    payload: { traslado: "llego" },
+    createdAt: now,
+  });
+  await tx.insert(orderEvents).values({
+    orderId: o.id,
+    stage: "en_oficina",
+    message: by.id
+      ? `${by.name || "Equipo"} marcó que el paquete ya está en ${agencyLabel(t.toAgency)}.`
+      : `El rastreo de Servientrega muestra que el paquete ya está en ${agencyLabel(t.toAgency)}.`,
+    payload: { traslado: "llego", by: by.id },
+    ...(by.id ? { source: "humano" as const } : { source: "sistema" as const }),
+  });
+  if (o.conversationId) await syncLeadFromOrder(tx, o.conversationId, "en_oficina");
+  return { orderId: o.id };
+}
+
+/**
+ * Servientrega no hizo el traslado: se deshace. El paquete vuelve al pedido anterior (en su
+ * agencia, como estaba) y el pedido nuevo queda en «Revisar» para subirlo a Dropi.
+ */
+export async function cancelTransfer(tx: Tx, orderId: string, by: { id: string; name: string }) {
+  const { o, t } = await transferOrder(tx, orderId);
+  if (o.stage !== "en_transito")
+    throw new ReassignError("El pedido cambió de estado en Dropi: ya no se puede deshacer.");
+  const [from] = await tx.select().from(orders).where(eq(orders.id, t.fromOrderId)).for("update");
+  const who = by.name || "Equipo";
+  const before = t.undo.to as Partial<OrderRow>;
+  await tx
+    .update(orders)
+    .set({
+      stage: "revision",
+      dropiOrderId: null,
+      dropiStatus: null,
+      trackingCode: null,
+      carrier: null,
+      guideUrl: null,
+      supplierCost: null,
+      shippingCost: null,
+      uploadedAt: null,
+      total: before.total ?? o.total,
+      rateType: before.rateType ?? o.rateType,
+      items: before.items ?? o.items,
+      customer: before.customer ?? o.customer,
+      uploadError: "Servientrega no trasladó el paquete: súbelo a Dropi para enviarle uno nuevo.",
+      transfer: null,
+    })
+    .where(eq(orders.id, o.id));
+  await tx.insert(orderEvents).values({
+    orderId: o.id,
+    source: "humano",
+    stage: "revision",
+    message: `${who} deshizo el traslado (Servientrega no lo hizo): el paquete vuelve al pedido anterior. Este pedido queda por subir a Dropi.`,
+    payload: { traslado: "deshecho", by: by.id },
+  });
+  if (o.conversationId) await syncLeadFromOrder(tx, o.conversationId, "revision");
+  if (from) {
+    const prev = t.undo.from as Partial<OrderRow>;
+    await tx
+      .update(orders)
+      .set({
+        stage: prev.stage ?? "en_oficina",
+        dropiOrderId: prev.dropiOrderId ?? o.dropiOrderId,
+        notes: prev.notes ?? from.notes,
+        pickup: prev.pickup ?? null,
+      })
+      .where(eq(orders.id, from.id));
+    await tx.insert(orderEvents).values({
+      orderId: from.id,
+      source: "humano",
+      stage: prev.stage ?? "en_oficina",
+      message: `${who} deshizo el traslado: el paquete vuelve a este pedido.`,
+      payload: { traslado: "deshecho", by: by.id },
+    });
+    if (from.conversationId)
+      await syncLeadFromOrder(tx, from.conversationId, (prev.stage as OrderStage) ?? "en_oficina");
+  }
+  return { orderId: o.id, fromOrderId: t.fromOrderId };
+}
+
+/** Cada cuánto se vuelve a consultar el rastreo de una misma guía. */
+const TRACK_EVERY_MS = 2 * 3600_000;
+
+/**
+ * Traslados pendientes: consulta el rastreo de Servientrega de cada guía (como mucho cada 2 h)
+ * y guarda el último movimiento. Si muestra «Ingresando en Agencia …» a la agencia de destino
+ * después de pedir el traslado, lo da por llegado y avisa al cliente (`onArrived`).
+ */
+export async function checkTransfers(deps: {
+  db: Database;
+  fetchImpl?: typeof fetch;
+  onArrived?: (tenantId: string, orderId: string) => Promise<unknown>;
+  now?: Date;
+  log?: { warn: (o: object, m: string) => void };
+  /** Solo estas tiendas (por defecto, todas las que tienen Dropi conectado). */
+  tenantIds?: string[];
+}) {
+  const now = deps.now ?? new Date();
+  const tenants = deps.tenantIds
+    ? deps.tenantIds.map((tenantId) => ({ tenantId }))
+    : await deps.db.select({ tenantId: schema.dropiRoutes.tenantId }).from(schema.dropiRoutes);
+  let arrived = 0;
+  for (const { tenantId } of tenants) {
+    const list = await withTenant(deps.db, tenantId, (tx) =>
+      tx
+        .select({ id: orders.id, trackingCode: orders.trackingCode, transfer: orders.transfer })
+        .from(orders)
+        .where(sql`${orders.transfer}->>'status' = 'solicitado'`)
+        .limit(50),
+    );
+    for (const o of list) {
+      const t = o.transfer;
+      if (!t || !o.trackingCode) continue;
+      if (t.checkedAt && now.getTime() - new Date(t.checkedAt).getTime() < TRACK_EVERY_MS) continue;
+      let moves: Awaited<ReturnType<typeof fetchTracking>>;
+      try {
+        moves = await fetchTracking(o.trackingCode, deps.fetchImpl);
+      } catch (err) {
+        deps.log?.warn(
+          { err: (err as Error).message, orderId: o.id },
+          "no se pudo leer el rastreo",
+        );
+        continue;
+      }
+      const dest = agencyKey(t.toAgency);
+      const requested = new Date(t.requestedAt).getTime();
+      const there = moves.find((m) => m.at.getTime() >= requested && agencyOfMove(m.text) === dest);
+      const last = moves[0];
+      const done = await withTenant(deps.db, tenantId, async (tx) => {
+        await tx
+          .update(orders)
+          .set({
+            transfer: {
+              ...t,
+              checkedAt: now.toISOString(),
+              lastMove: last
+                ? { text: last.text, at: last.at.toISOString() }
+                : (t.lastMove ?? null),
+            },
+          })
+          .where(eq(orders.id, o.id));
+        if (!there) return false;
+        // Si Dropi ya lo movió (p. ej. entregado), no se toca: el asesor lo revisa.
+        const r = await transferArrived(tx, o.id, { id: null, name: "" }, there.at).catch((err) => {
+          if (err instanceof ReassignError) return null;
+          throw err;
+        });
+        return Boolean(r);
+      });
+      if (done) {
+        arrived++;
+        await deps.onArrived?.(tenantId, o.id);
+      }
+    }
+  }
+  return { arrived };
 }

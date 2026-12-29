@@ -89,6 +89,33 @@ export interface OrderPickup {
   at: string;
 }
 
+/**
+ * Traslado de un paquete parado a otra agencia de la misma provincia para un comprador nuevo.
+ * El asesor lo pide a Servientrega (chat o llamada); mientras no llega, el pedido sigue «En
+ * tránsito» aunque Dropi diga que está en oficina (es la agencia de origen).
+ */
+export interface OrderTransfer {
+  /** solicitado: pedido a Servientrega · llego: ya está en la agencia nueva. */
+  status: "solicitado" | "llego";
+  /** Pedido del cliente que no retiró (queda cancelado). */
+  fromOrderId: string;
+  /** Registro (NOMBRE---SECTOR---DIRECCIÓN) de la agencia donde estaba el paquete. */
+  fromAgency: string;
+  /** Agencia a la que se traslada (la del comprador nuevo). */
+  toAgency: string;
+  requestedAt: string;
+  arrivedAt?: string | null;
+  by?: string | null;
+  /** Último movimiento en el rastreo de Servientrega y cuándo se consultó (ISO). */
+  lastMove?: { text: string; at: string } | null;
+  checkedAt?: string | null;
+  /** Para deshacer si Servientrega no lo traslada: cómo estaban los dos pedidos antes. */
+  undo: {
+    to: Record<string, unknown>;
+    from: Record<string, unknown>;
+  };
+}
+
 export const orders = pgTable(
   "orders",
   {
@@ -121,6 +148,8 @@ export const orders = pgTable(
     uploadAttempts: integer("upload_attempts").notNull().default(0),
     uploadedAt: timestamp("uploaded_at", { withTimezone: true }),
     risk: jsonb("risk").$type<OrderRisk>(),
+    /** Traslado del paquete a otra agencia (pedido que tomó un paquete parado de otra agencia). */
+    transfer: jsonb("transfer").$type<OrderTransfer>(),
     notes: text("notes").notNull().default(""),
     ...timestamps,
   },

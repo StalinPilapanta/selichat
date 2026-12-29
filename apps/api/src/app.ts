@@ -26,6 +26,7 @@ import {
   remindPickupNow,
   runOrderNotices,
 } from "./orders/notify.js";
+import { checkTransfers } from "./orders/reassign.js";
 import { fillOrderCosts, loadDropi, type OnStage, syncDropiStatuses } from "./orders/service.js";
 import { type RateRule, rateLimit } from "./plugins/rate-limit.js";
 import { RealtimeBus } from "./realtime.js";
@@ -75,6 +76,8 @@ export interface AppDeps extends ImportDeps {
   callsFetch?: typeof fetch;
   /** fetch hacia el buscador de agencias Servientrega (inyectable en pruebas). */
   agencyFetch?: typeof fetch;
+  /** fetch hacia el rastreo público de Servientrega (traslados; en pruebas sin esto no se consulta). */
+  trackingFetch?: typeof fetch;
   /** fetch hacia el geocodificador (OpenStreetMap); en pruebas sin esto no se geocodifica. */
   geoFetch?: typeof fetch;
   bus?: RealtimeBus;
@@ -205,6 +208,17 @@ export async function buildApp(env: Env, deps: AppDeps = {}) {
     // De fondo: completar costos consulta Dropi por pedido y no debe atrasar los avisos.
     if (env.NODE_ENV !== "test") void fillAllCosts().catch(() => null);
     const { sent } = await runOrderNotices(notifyDeps);
+    // Traslados de paquetes entre agencias: llegan cuando el rastreo lo muestra.
+    if (env.NODE_ENV !== "test" || deps.trackingFetch)
+      await checkTransfers({
+        db,
+        fetchImpl: deps.trackingFetch,
+        log: app.log,
+        onArrived: (tenantId, orderId) =>
+          notifyReassigned(notifyDeps, tenantId, orderId).catch((err) =>
+            app.log.error({ err, orderId }, "falló el aviso del traslado"),
+          ),
+      }).catch((err) => app.log.error({ err }, "falló la revisión de traslados"));
     return { updated: r.updated, reminders: sent };
   };
   // Al arrancar: completar costos al minuto, sin esperar la primera pasada de estados.
