@@ -4,7 +4,13 @@ import type { FastifyInstance } from "fastify";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { agencyOfMove, parseTracking } from "./carriers/servientrega-tracking.js";
 import { checkNovelties, readCourier } from "./orders/courier.js";
-import { agencyKey, checkTransfers, extrasDiffer, packageKey } from "./orders/reassign.js";
+import {
+  agencyKey,
+  checkTransfers,
+  extrasDiffer,
+  packageKey,
+  pickupHolds,
+} from "./orders/reassign.js";
 import { client, hasDb, testApp } from "./test-helpers.js";
 import { sign } from "./whatsapp/signature.js";
 
@@ -631,6 +637,21 @@ describe.skipIf(!hasDb)("paquete parado: reasignar a un pedido nuevo", () => {
     // El aviso usa el motivo en {motivo}.
     const list = (await h.call(o.cookie, "GET", "/api/orders?stage=novedad")).json();
     expect(JSON.stringify(list)).toContain("Demorado por condiciones climatologicas adversas");
+  });
+
+  it("«confirmó que retira» aparta el paquete solo hasta el día prometido", () => {
+    // 29 dic, 10:00 en Ecuador.
+    const now = Date.parse("2026-12-29T15:00:00Z");
+    const at = "2026-12-28T14:00:00Z";
+    expect(pickupHolds({ status: "confirmo", promisedFor: "2026-12-28", at }, now)).toBe(false);
+    expect(pickupHolds({ status: "confirmo", promisedFor: "2026-12-29", at }, now)).toBe(true);
+    expect(pickupHolds({ status: "confirmo", promisedFor: "2026-12-30", at }, now)).toBe(true);
+    // Sin día prometido: vale el día en que lo dijo.
+    expect(pickupHolds({ status: "confirmo", at }, now)).toBe(false);
+    expect(pickupHolds({ status: "confirmo", at: "2026-12-29T13:00:00Z" }, now)).toBe(true);
+    expect(pickupHolds({ status: "retirado", at }, now)).toBe(true);
+    expect(pickupHolds({ status: "no_contesta", at }, now)).toBe(false);
+    expect(pickupHolds(null, now)).toBe(false);
   });
 
   it("«subir igual» salta la revisión y con 0 días no se revisa", async () => {

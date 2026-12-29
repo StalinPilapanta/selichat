@@ -21,7 +21,7 @@
  * Servientrega no lo traslada, se deshace: el paquete vuelve al pedido anterior.
  */
 import { type Database, schema, type Tx, withTenant } from "@chatea/db";
-import { LOCAL_STAGES, type OrderStage, type PickupStatus, pickupForStay } from "@chatea/shared";
+import { LOCAL_STAGES, type OrderStage, pickupForStay } from "@chatea/shared";
 import { and, eq, inArray, isNotNull, sql } from "drizzle-orm";
 import { norm } from "../carriers/agencias-geo.js";
 import {
@@ -38,8 +38,23 @@ type OrderRow = typeof orders.$inferSelect;
 type OrderTransfer = NonNullable<OrderRow["transfer"]>;
 
 const DAY = 86400_000;
-/** Mientras el cliente dijo que retira o ya retiró, el paquete no se ofrece a otro. */
-const TAKEN: PickupStatus[] = ["confirmo", "retirado"];
+/** Día en Ecuador (UTC−5), AAAA-MM-DD. */
+const ecDay = (t: number) => new Date(t - 5 * 3600_000).toISOString().slice(0, 10);
+
+/**
+ * ¿El paquete sigue apartado para su cliente? Si ya lo retiró, sí. Si dijo que lo retira, solo
+ * hasta el día que prometió (o el día que lo dijo): pasado ese día sin retirarlo, la promesa se
+ * venció y el paquete se puede ofrecer a otro.
+ */
+export function pickupHolds(
+  pickup: { status: string; promisedFor?: string | null; at: string } | null,
+  now: number,
+): boolean {
+  if (pickup?.status === "retirado") return true;
+  if (pickup?.status !== "confirmo") return false;
+  const day = pickup.promisedFor || ecDay(new Date(pickup.at).getTime());
+  return day >= ecDay(now);
+}
 
 /** Nombre de la agencia del registro «NOMBRE---SECTOR---DIRECCIÓN» (para comparar). */
 export const agencyKey = (registro: string | null | undefined) =>
@@ -162,7 +177,7 @@ async function parkedPackages(tx: Tx, minDays: number, now: number): Promise<Par
     const since = given.get(o.id);
     const waited = since ? Math.floor((now - since.getTime()) / DAY) : days;
     const pickup = pickupForStay(o.pickup, at.toISOString());
-    if (waited < minDays || TAKEN.includes(pickup?.status as PickupStatus)) return [];
+    if (waited < minDays || pickupHolds(pickup, now)) return [];
     return [{ o, at, days }];
   });
 }

@@ -475,8 +475,11 @@ function Row({
 
         {/* Agencia: nombre, dirección, horario y mapa */}
         <div className="min-w-0 text-sm">
-          <div className="font-medium">{o.city || o.agencyName}</div>
-          {o.city && o.agencyName && <div className="text-xs text-zinc-500">{o.agencyName}</div>}
+          {/* El nombre de la agencia es lo que se busca: va destacado; la ciudad, en la línea de abajo. */}
+          <div className="flex items-center gap-1.5 text-base font-semibold text-zinc-900 dark:text-white">
+            <Store className="size-4 shrink-0 text-brand-600 dark:text-brand-400" aria-hidden />
+            <span>{o.agencyName || o.city}</span>
+          </div>
           {(o.province || o.city) && (
             <div className="text-xs text-zinc-600 dark:text-zinc-300">
               {[
