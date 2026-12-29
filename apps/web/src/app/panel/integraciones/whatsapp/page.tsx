@@ -936,10 +936,11 @@ function Templates({ channel }: { channel: Channel }) {
           method: "POST",
           body: {
             name: s.name,
-            language: "es",
+            language: s.language ?? "es",
             category: "UTILITY",
             body: s.body,
             examples: s.examples,
+            ...(s.callPermission ? { callPermission: true } : {}),
           },
         });
       } catch (err) {
@@ -977,7 +978,7 @@ function Templates({ channel }: { channel: Channel }) {
           <div className="flex flex-wrap items-center gap-2">
             <Sparkles className="size-4 text-brand-600" />
             <span className="mr-auto font-medium">
-              Plantillas sugeridas para los avisos de pedidos
+              Plantillas sugeridas (las que ya aprobó Meta en Selichat)
             </span>
             <button type="button" className="btn" disabled={busy} onClick={createAllSuggested}>
               {busy ? "Enviando…" : `Enviar las ${missing.length} a Meta`}
@@ -995,19 +996,29 @@ function Templates({ channel }: { channel: Channel }) {
                 <div className="min-w-0 flex-1">
                   <div>
                     <span className="font-mono font-medium">{s.name}</span>{" "}
-                    <span className="text-xs text-zinc-500">· {NOTICE_INFO[s.kind].label}</span>
+                    <span className="text-xs text-zinc-500">
+                      · {s.kind ? NOTICE_INFO[s.kind].label : s.label}
+                    </span>
                   </div>
-                  <div className="text-zinc-500">{s.body}</div>
+                  <div className="whitespace-pre-line text-zinc-500">{s.body}</div>
                 </div>
-                <button
-                  type="button"
-                  className="btn-ghost shrink-0"
-                  onClick={() =>
-                    startNew({ name: s.name, body: s.body, examples: [...s.examples] })
-                  }
-                >
-                  Revisar antes
-                </button>
+                {/* El formulario no arma el botón de permiso de llamada: esa se envía tal cual. */}
+                {!s.callPermission && (
+                  <button
+                    type="button"
+                    className="btn-ghost shrink-0"
+                    onClick={() =>
+                      startNew({
+                        name: s.name,
+                        language: s.language ?? "es",
+                        body: s.body,
+                        examples: [...s.examples],
+                      })
+                    }
+                  >
+                    Revisar antes
+                  </button>
+                )}
               </li>
             ))}
           </ul>
@@ -1427,7 +1438,9 @@ function ChannelCard({ ch, onChange }: { ch: Channel; onChange: () => void }) {
           className="ml-auto text-sm text-red-600 hover:underline"
           onClick={() => {
             if (
-              confirm("¿Desconectar este número? Se borran también sus conversaciones en chatea.")
+              confirm(
+                "¿Desconectar este número? Sus chats se conservan como historial y, si vuelves a conectar el mismo número, siguen ahí.",
+              )
             ) {
               run(
                 () => api(`/api/channels/${ch.id}`, { method: "DELETE" }),

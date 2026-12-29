@@ -71,7 +71,10 @@ describe("avisos logísticos", () => {
   });
 
   it("las plantillas sugeridas cumplen las reglas de Meta", () => {
-    expect(SUGGESTED_TEMPLATES.map((t) => t.kind).sort()).toEqual([...NOTICE_KINDS].sort());
+    const kinds = SUGGESTED_TEMPLATES.flatMap((t) => (t.kind ? [t.kind] : []));
+    expect(kinds.sort()).toEqual([...NOTICE_KINDS].sort());
+    // Las que no son aviso dicen para qué sirven.
+    for (const t of SUGGESTED_TEMPLATES) expect(t.kind ?? t.label).toBeTruthy();
     for (const t of SUGGESTED_TEMPLATES) {
       expect(t.name).toMatch(/^[a-z0-9_]+$/);
       const nums = [...t.body.matchAll(/\{\{(\d+)\}\}/g)].map((m) => Number(m[1]));

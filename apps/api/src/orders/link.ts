@@ -10,6 +10,7 @@ import { schema, type Tx } from "@chatea/db";
 import type { OrderStage } from "@chatea/shared";
 import { and, asc, desc, eq, gt, inArray, isNull, ne, sql } from "drizzle-orm";
 import { advanceLead, leadStageForOrder } from "../services/leads.js";
+import { CHANNEL_ARCHIVED } from "../whatsapp/archived.js";
 import { ORDER_OPEN } from "./service.js";
 
 const { orders, conversations, channels } = schema;
@@ -35,7 +36,9 @@ export async function latestConversation(tx: Tx, contactId: string) {
   const [conv] = await tx
     .select({ id: conversations.id, contactId: conversations.contactId })
     .from(conversations)
-    .where(eq(conversations.contactId, contactId))
+    .innerJoin(channels, eq(channels.id, conversations.channelId))
+    // Un número archivado ya no envía: su chat queda de historial y se abre otro en el activo.
+    .where(and(eq(conversations.contactId, contactId), ne(channels.status, CHANNEL_ARCHIVED)))
     .orderBy(sql`${conversations.lastMessageAt} desc nulls last`, desc(conversations.createdAt))
     .limit(1);
   return conv ?? null;
@@ -161,7 +164,7 @@ export async function conversationForNotice(
   const [ch] = await tx
     .select({ id: channels.id })
     .from(channels)
-    .where(eq(channels.kind, "whatsapp"))
+    .where(and(eq(channels.kind, "whatsapp"), ne(channels.status, CHANNEL_ARCHIVED)))
     .orderBy(sql`(${channels.status} = 'activo') desc`, asc(channels.createdAt))
     .limit(1);
   if (!ch) return null;

@@ -17,6 +17,7 @@ import {
 import { attachPendingOrder } from "../orders/web.js";
 import type { InboxEvent } from "../realtime.js";
 import { reopenOnInbound } from "../services/leads.js";
+import { CHANNEL_ARCHIVED } from "./archived.js";
 import {
   Evolution,
   type EvolutionConfig,
@@ -70,6 +71,7 @@ export const isMeta = (ch: Pick<Channel, "kind">) => isMetaKind(ch.kind);
 
 /** ¿Canal conectado por QR (no oficial)? No tiene ventana de 24 h ni plantillas. */
 export const isQr = (ch: Pick<Channel, "kind">) => ch.kind === QR_KIND;
+export { CHANNEL_ARCHIVED };
 
 /** En una consulta: ¿la conversación es de un canal QR? (sin ventana de 24 h). */
 export const qrConversation = sql<boolean>`coalesce((select ch.kind = 'whatsapp_qr' from channels ch where ch.id = ${conversations.channelId}), false)`;
@@ -695,6 +697,11 @@ export async function sendToConversation(
   let waMessageId: string | null = null;
   let error: { code?: number; title?: string; detail?: string } | null = null;
   try {
+    // Número quitado: el chat queda de historial y desde aquí ya no sale nada.
+    if (row.channel.status === CHANNEL_ARCHIVED)
+      throw new Error(
+        "Este número se desconectó de Selichat: el chat queda solo como historial. Escríbele desde el número conectado.",
+      );
     if (isMeta(row.channel)) {
       waMessageId = await sendMeta(row.channel, cfg, metaUserId(row.phone), input);
     } else if (isQr(row.channel)) {

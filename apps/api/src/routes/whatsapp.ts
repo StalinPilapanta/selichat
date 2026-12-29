@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { type Database, schema, withTenant } from "@chatea/db";
 import { decryptSecret, encryptSecret } from "@chatea/shared";
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, ne } from "drizzle-orm";
 import type { FastifyInstance, FastifyReply } from "fastify";
 import { z } from "zod";
 import type { Auth } from "../auth.js";
@@ -22,6 +22,7 @@ import {
 } from "../whatsapp/onboarding.js";
 import { parseWebhook } from "../whatsapp/parse.js";
 import {
+  CHANNEL_ARCHIVED as ARCHIVED,
   type Channel,
   evolutionFor,
   graphFor,
@@ -30,7 +31,7 @@ import {
 } from "../whatsapp/service.js";
 import { verifySignature } from "../whatsapp/signature.js";
 
-const { channels, channelRoutes, messageTemplates, auditLog } = schema;
+const { channels, channelRoutes, conversations, messageTemplates, auditLog } = schema;
 const isUuid = (v: string) => z.uuid().safeParse(v).success;
 
 const channelBody = z.object({
@@ -60,10 +61,17 @@ const templateBody = z.object({
   /** Ejemplos para {{1}}, {{2}}… (Meta los exige para aprobar). */
   examples: z.array(z.string().min(1)).max(20).default([]),
   footer: z.string().max(60).optional(),
+  /** Botón de Meta que pide al cliente permiso para llamarle por WhatsApp. */
+  callPermission: z.boolean().optional(),
 });
 
 /** Arma los componentes de Meta; exige un ejemplo por cada {{n}}. */
-function buildComponents(t: { body: string; examples: string[]; footer?: string }) {
+function buildComponents(t: {
+  body: string;
+  examples: string[];
+  footer?: string;
+  callPermission?: boolean;
+}) {
   const vars = [...t.body.matchAll(/\{\{(\d+)\}\}/g)].map((m) => Number(m[1]));
   const count = vars.length ? Math.max(...vars) : 0;
   if (t.examples.length < count) return { missing: count };
@@ -75,6 +83,7 @@ function buildComponents(t: { body: string; examples: string[]; footer?: string 
     },
   ];
   if (t.footer) components.push({ type: "FOOTER", text: t.footer });
+  if (t.callPermission) components.push({ type: "CALL_PERMISSION_REQUEST" });
   return { components };
 }
 const templateEdit = templateBody.pick({
@@ -214,7 +223,10 @@ export async function whatsappRoutes(
 
   // ---------- Canales ----------
   app.get("/api/channels", { preHandler: anyMember }, async (req) => {
-    const rows = await withTenant(db, req.ctx.tenantId, (tx) => tx.select().from(channels));
+    // Los archivados solo guardan el historial: no se listan ni sirven para escribir.
+    const rows = await withTenant(db, req.ctx.tenantId, (tx) =>
+      tx.select().from(channels).where(ne(channels.status, ARCHIVED)),
+    );
     return rows.map(publicChannel);
   });
 
@@ -460,23 +472,49 @@ export async function whatsappRoutes(
     }
 
     const ch = await withTenant(db, ctx.tenantId, async (tx) => {
-      const [row] = await tx
-        .insert(channels)
-        .values({
-          name: input.name,
-          phoneNumberId: input.phoneNumberId,
-          wabaId: input.wabaId,
-          displayPhone: info.display_phone_number ?? "",
-          verifiedName: info.verified_name ?? "",
-          accessTokenEnc: draft.accessTokenEnc,
-          appSecretEnc: draft.appSecretEnc,
-          twoStepPinEnc: input.pin ? encryptSecret(input.pin, wa.encryptionKey) : null,
-          verifyToken: randomBytes(18).toString("base64url"),
-          status: "activo",
-        })
-        .returning();
+      const fields = {
+        phoneNumberId: input.phoneNumberId,
+        wabaId: input.wabaId,
+        displayPhone: info.display_phone_number ?? "",
+        verifiedName: info.verified_name ?? "",
+        accessTokenEnc: draft.accessTokenEnc,
+        appSecretEnc: draft.appSecretEnc,
+        twoStepPinEnc: input.pin ? encryptSecret(input.pin, wa.encryptionKey) : null,
+        status: "activo",
+        lastError: null,
+      };
+      // El mismo número se había desconectado: vuelve el mismo canal, con sus chats y plantillas.
+      const [old] = await tx
+        .select({ id: channels.id, pin: channels.twoStepPinEnc })
+        .from(channels)
+        .where(
+          and(
+            eq(channels.kind, "whatsapp"),
+            eq(channels.phoneNumberId, input.phoneNumberId),
+            eq(channels.status, ARCHIVED),
+          ),
+        )
+        .limit(1);
+      const [row] = old
+        ? await tx
+            .update(channels)
+            .set({ ...fields, twoStepPinEnc: fields.twoStepPinEnc ?? old.pin })
+            .where(eq(channels.id, old.id))
+            .returning()
+        : await tx
+            .insert(channels)
+            .values({
+              ...fields,
+              name: input.name,
+              verifyToken: randomBytes(18).toString("base64url"),
+            })
+            .returning();
       if (!row) throw new Error("no se creó el canal");
-      await tx.insert(auditLog).values({ actorUserId: ctx.userId, action, target: row.id });
+      await tx.insert(auditLog).values({
+        actorUserId: ctx.userId,
+        action: old ? "channel.reconnected" : action,
+        target: row.id,
+      });
       return row;
     });
     await db
@@ -646,10 +684,31 @@ export async function whatsappRoutes(
     async (req, reply) => {
       if (!isUuid(req.params.id)) return reply.code(404).send();
       const n = await withTenant(db, req.ctx.tenantId, async (tx) => {
-        const rows = await tx
-          .delete(channels)
-          .where(eq(channels.id, req.params.id))
-          .returning({ id: channels.id, kind: channels.kind, instance: channels.phoneNumberId });
+        const [ch] = await tx
+          .select({ id: channels.id, status: channels.status })
+          .from(channels)
+          .where(eq(channels.id, req.params.id));
+        if (!ch || ch.status === ARCHIVED) return 0;
+        const [chat] = await tx
+          .select({ id: conversations.id })
+          .from(conversations)
+          .where(eq(conversations.channelId, ch.id))
+          .limit(1);
+        // Con chats no se borra: el canal queda archivado y el historial sigue en el inbox.
+        // Borrarlo se llevaría en cascada todas sus conversaciones y mensajes.
+        const rows = chat
+          ? await tx
+              .update(channels)
+              .set({ status: ARCHIVED, lastError: null })
+              .where(eq(channels.id, ch.id))
+              .returning({ id: channels.id, kind: channels.kind, instance: channels.phoneNumberId })
+          : await tx.delete(channels).where(eq(channels.id, ch.id)).returning({
+              id: channels.id,
+              kind: channels.kind,
+              instance: channels.phoneNumberId,
+            });
+        // Sin ruta el webhook ya no entra a este canal y el número queda libre para reconectarse.
+        if (chat) await tx.delete(channelRoutes).where(eq(channelRoutes.channelId, ch.id));
         // Canal por QR: se cierra la sesión de WhatsApp y se borra su instancia.
         for (const r of rows)
           if (r.kind === "whatsapp_qr" && wa.evolution?.url)
@@ -657,7 +716,7 @@ export async function whatsappRoutes(
         if (rows.length)
           await tx.insert(auditLog).values({
             actorUserId: req.ctx.userId,
-            action: "channel.deleted",
+            action: chat ? "channel.disconnected" : "channel.deleted",
             target: req.params.id,
           });
         return rows.length;

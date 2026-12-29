@@ -339,6 +339,45 @@ describe.skipIf(!hasDb)("WhatsApp + bandeja", () => {
     ).toBeTruthy();
   });
 
+  it("desconectar un número con chats no borra el historial; reconectarlo lo recupera", async () => {
+    await webhook(inbound("wamid.KEEP1", "quiero 2 unidades"));
+    const conv = (await h.call(owner.cookie, "GET", "/api/conversations")).json()[0];
+
+    expect((await h.call(owner.cookie, "DELETE", `/api/channels/${channel.id}`)).statusCode).toBe(
+      204,
+    );
+    // El canal ya no aparece ni recibe, pero el chat y sus mensajes siguen.
+    expect((await h.call(owner.cookie, "GET", "/api/channels")).json()).toHaveLength(0);
+    expect((await webhook(inbound("wamid.KEEP2", "hola?"))).statusCode).toBe(404);
+    const kept = (
+      await h.call(owner.cookie, "GET", `/api/conversations/${conv.id}/messages`)
+    ).json();
+    expect(kept.map((m: { body: string }) => m.body)).toContain("quiero 2 unidades");
+    // Desde un número archivado no sale nada.
+    const sent = meta.sent.length;
+    const res = await h.call(owner.cookie, "POST", `/api/conversations/${conv.id}/messages`, {
+      kind: "text",
+      body: "hola",
+    });
+    expect(res.json().status).toBe("fallido");
+    expect(meta.sent.length).toBe(sent);
+
+    // Reconectar el mismo número: vuelve el mismo canal y el chat continúa.
+    const again = await h.call(owner.cookie, "POST", "/api/channels", {
+      name: "Principal",
+      phoneNumberId: pnid,
+      wabaId: "987654321",
+      accessToken: TOKEN,
+      appSecret: APP_SECRET,
+    });
+    expect(again.statusCode, again.body).toBe(201);
+    expect(again.json().id).toBe(channel.id);
+    expect((await webhook(inbound("wamid.KEEP3", "sigo aquí"))).statusCode).toBe(200);
+    const list = (await h.call(owner.cookie, "GET", "/api/conversations")).json();
+    expect(list).toHaveLength(1);
+    expect(list[0]).toMatchObject({ id: conv.id, lastMessagePreview: "sigo aquí" });
+  });
+
   it("ventana cerrada: solo plantillas aprobadas, con parámetros", async () => {
     const start = await h.call(owner.cookie, "POST", "/api/conversations", {
       channelId: channel.id,
@@ -479,6 +518,23 @@ describe.skipIf(!hasDb)("WhatsApp + bandeja", () => {
     expect(meta.sent.at(-1)?.body).toMatchObject({
       components: [
         { type: "BODY", text: "Hola {{1}}, tu pedido sale hoy", example: { body_text: [["Ana"]] } },
+      ],
+    });
+
+    // La sugerida de Llamadas IA lleva el botón de permiso para llamar.
+    const call = await h.call(owner.cookie, "POST", `/api/channels/${channel.id}/templates`, {
+      name: "permiso_llamada_utilidad",
+      language: "es_EC",
+      category: "UTILITY",
+      body: "Hola, ¿podemos llamarte por WhatsApp?",
+      callPermission: true,
+    });
+    expect(call.statusCode, call.body).toBe(201);
+    expect(meta.sent.at(-1)?.body).toMatchObject({
+      language: "es_EC",
+      components: [
+        { type: "BODY", text: "Hola, ¿podemos llamarte por WhatsApp?" },
+        { type: "CALL_PERMISSION_REQUEST" },
       ],
     });
 

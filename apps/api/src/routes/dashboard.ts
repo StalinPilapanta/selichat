@@ -4,11 +4,12 @@
  */
 import { type Database, schema, withTenant } from "@chatea/db";
 import { ORDER_STAGE_KEYS, type OrderStage, OWN_STOCK_STAGES, orderProfit } from "@chatea/shared";
-import { and, count, desc, eq, inArray, sql } from "drizzle-orm";
+import { and, count, desc, eq, inArray, ne, sql } from "drizzle-orm";
 import type { FastifyInstance } from "fastify";
 import type { Auth } from "../auth.js";
 import { readDropiConfig } from "../orders/service.js";
 import { requireTenant } from "../plugins/tenant.js";
+import { CHANNEL_ARCHIVED } from "../whatsapp/archived.js";
 
 /** Estado y primer paso «Conecta WhatsApp»: Messenger e Instagram no cuentan. */
 const WHATSAPP_KINDS = ["whatsapp", "whatsapp_qr"];
@@ -131,7 +132,9 @@ export async function dashboardRoutes(
         tx
           .select({ status: channels.status, lastError: channels.lastError })
           .from(channels)
-          .where(inArray(channels.kind, WHATSAPP_KINDS)),
+          .where(
+            and(inArray(channels.kind, WHATSAPP_KINDS), ne(channels.status, CHANNEL_ARCHIVED)),
+          ),
         tx
           .select({ status: integrations.status, configEnc: integrations.configEnc })
           .from(integrations)
@@ -294,7 +297,12 @@ export async function dashboardRoutes(
           .orderBy(desc(orders.createdAt))
           .limit(6),
         Promise.all([
-          tx.select({ n: count() }).from(channels).where(inArray(channels.kind, WHATSAPP_KINDS)),
+          tx
+            .select({ n: count() })
+            .from(channels)
+            .where(
+              and(inArray(channels.kind, WHATSAPP_KINDS), ne(channels.status, CHANNEL_ARCHIVED)),
+            ),
           tx.select({ n: count() }).from(products),
           tx.select({ n: count() }).from(aiProviders),
           tx.select({ n: count() }).from(integrations).where(eq(integrations.kind, "dropi")),

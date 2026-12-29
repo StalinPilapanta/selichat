@@ -244,7 +244,7 @@ export function QrChannelCard({ ch, onChange }: { ch: QrChannelRow; onChange: ()
           className="btn-ghost text-red-600"
           disabled={busy}
           onClick={() => {
-            if (confirm(`¿Eliminar «${ch.name}»? Se borran también sus conversaciones.`))
+            if (confirm(`¿Eliminar «${ch.name}»? Sus chats se conservan como historial.`))
               run(() => api(`/api/channels/${ch.id}`, { method: "DELETE" }));
           }}
         >

@@ -4,11 +4,12 @@
  */
 import { type Database, schema, withTenant } from "@chatea/db";
 import { metaConversionsSchema, readMetaConversions } from "@chatea/shared";
-import { and, desc, eq, gte, isNotNull, sql } from "drizzle-orm";
+import { and, desc, eq, gte, isNotNull, ne, sql } from "drizzle-orm";
 import type { FastifyInstance } from "fastify";
 import type { Auth } from "../auth.js";
 import { metaErrorText } from "../meta/conversions.js";
 import { requireTenant } from "../plugins/tenant.js";
+import { CHANNEL_ARCHIVED } from "../whatsapp/archived.js";
 import { graphFor, type WaConfig } from "../whatsapp/service.js";
 
 const { channels, orderEvents, orders, tenantSettings } = schema;
@@ -36,7 +37,7 @@ export async function metaRoutes(
           datasetId: channels.metaDatasetId,
         })
         .from(channels)
-        .where(eq(channels.kind, "whatsapp"))
+        .where(and(eq(channels.kind, "whatsapp"), ne(channels.status, CHANNEL_ARCHIVED)))
         .orderBy(channels.createdAt);
       const since = new Date(Date.now() - 30 * 24 * 3600_000);
       const recent = await tx

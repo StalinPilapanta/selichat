@@ -251,25 +251,35 @@ export const NOTICE_TEMPLATE_PARAMS = [
 ] as const;
 
 /**
- * Plantillas listas para enviar a Meta, una por aviso. Usan las variables en el orden de
+ * Plantillas sugeridas al conectar un número: las mismas que Meta ya aprobó en la cuenta de
+ * Selichat (textos tal cual). Las de aviso usan las variables en el orden de
  * NOTICE_TEMPLATE_PARAMS y no empiezan ni terminan con variable (Meta las rechaza).
  */
-export const SUGGESTED_TEMPLATES: {
-  kind: NoticeKind;
+export interface SuggestedTemplate {
+  /** Aviso automático que la usa; sin aviso, se envía a mano o la usa otra función. */
+  kind?: NoticeKind;
+  /** Para qué sirve, si no es un aviso. */
+  label?: string;
   name: string;
+  /** Por defecto "es". */
+  language?: string;
   body: string;
   examples: string[];
-}[] = [
+  /** Agrega el botón de Meta que pide permiso para llamar por WhatsApp. */
+  callPermission?: boolean;
+}
+
+export const SUGGESTED_TEMPLATES: SuggestedTemplate[] = [
   {
     kind: "creado",
     name: "pedido_creado",
-    body: "Hola {{1}}, tu pedido de {{2}} fue creado con éxito. Llegará en 2 a 3 días laborables y te enviaremos la guía apenas se genere. ¡Gracias por tu compra!",
+    body: "Hola {{1}}, \n\nQueremos confirmar que tu pedido de {{2}} fue creado con éxito. \n\nLlegará en 2 a 3 días laborables y te enviaremos la guía apenas se genere. ¡Gracias por tu compra!",
     examples: ["Ana", "Mega Red"],
   },
   {
     kind: "guia",
     name: "pedido_despachado",
-    body: "Hola {{1}}, tu pedido de {{2}} ya fue despachado. Guía {{3}} con {{4}} hacia {{5}}. Puedes seguirlo aquí: {{6}} ¡Gracias por tu compra!",
+    body: "Hola {{1}}, \n\nTu pedido de {{2}} ya fue despachado con la siguiente guía\n #{{3}} 🚚\n\nPuedes hacer el seguimiento de tu pedido en la página de la transportadora {{4}}\nAgencia {{5}}\n\nPuedes seguirlo aquí: {{6}} ¡Gracias por tu compra!",
     examples: [
       "Ana",
       "Mega Red",
@@ -282,31 +292,31 @@ export const SUGGESTED_TEMPLATES: {
   {
     kind: "transito",
     name: "pedido_en_camino",
-    body: "Hola {{1}}, tu pedido de {{2}} con guía {{3}} ya está en camino. Te avisaremos cuando llegue.",
+    body: "Hola {{1}}, \n\nTe informamos que tu pedido de {{2}} con guía {{3}} se encuentra actualmente en proceso de reparto por parte de la transportadora.\n\nCualquier novedad relacionada con la entrega será informada por este mismo chat.",
     examples: ["Ana", "Mega Red", "1800456789"],
   },
   {
     kind: "retiro",
     name: "pedido_en_agencia",
-    body: "Hola {{1}}, tu pedido de {{2}} con guía {{3}} ya llegó a {{4}}. Para retirarlo solo necesitas tu número de guía y el valor a pagar.",
+    body: "Hola {{1}} 😊,\n\nTu pedido de {{2}} con guía {{3}} \nYa se encuentra disponible en {{4}}. \n\nAcércate con tu numero de guía y el valor a pagar para retirarlo.\n\n🙏 Te agradeceríamos mucho realizar el retiro lo antes posible para evitar inconvenientes.\n\n¡Gracias por confiar en nosotros!",
     examples: ["Ana", "Mega Red", "1800456789", "Servientrega Ambato Centro"],
   },
   {
     kind: "recordatorio",
     name: "recordatorio_retiro",
-    body: "Hola {{1}}, te recordamos que tu pedido de {{2}} con guía {{3}} te espera en {{4}}. Retíralo pronto para que no sea devuelto.",
+    body: "Hola {{1}} 👋,\n\nTe recordamos que tu pedido de {{2}} con guía {{3}} continúa disponible para retiro en la oficina de {{4}}. \n\n⏰ Recuerda que la transportadora mantiene el paquete en oficina por un máximo de 4 días calendario. Después de ese tiempo pueden generarse DEVOLUCIONES que me afectan directamente a mi como te habia comentado! 😟\n\n🙏 Te recomendamos realizar el retiro lo antes posible para evitar inconvenientes.\n\nPuedes enviarme una foto del producto cuando ya lo tengas es para garantizar la entrega con la transportadora\n\n¿Nos ayudas acercándote hoy a retirarlo? 🚨",
     examples: ["Ana", "Mega Red", "1800456789", "Servientrega Ambato Centro"],
   },
   {
     kind: "entregado",
     name: "pedido_entregado",
-    body: "Hola {{1}}, tu pedido de {{2}} con guía {{3}} fue entregado. ¡Gracias por tu compra! Si tienes alguna duda, responde a este mensaje.",
+    body: "Hola {{1}}, \n\nQueremos confirmar contigo si tu pedido de {{2}} con guía {{3}} fue entregado. \n\n¡Gracias por tu compra! Si tienes alguna duda, responde a este mensaje.",
     examples: ["Ana", "Mega Red", "1800456789"],
   },
   {
     kind: "novedad",
     name: "pedido_novedad",
-    body: "Hola {{1}}, tu pedido de {{2}} con guía {{3}} tiene una novedad en la entrega. Responde a este mensaje para ayudarte a solucionarlo.",
+    body: "Hola {{1}}, \n\nSe ha registrado una novedad en la entrega de tu pedido  {{2}} con guía {{3}} \n\nResponde a este mensaje para ayudarte a solucionarlo.",
     examples: ["Ana", "Mega Red", "1800456789"],
   },
   {
@@ -314,6 +324,20 @@ export const SUGGESTED_TEMPLATES: {
     name: "pedido_reasignado",
     body: "Hola {{1}}, como no pudimos coordinar el retiro de tu pedido de {{2}}, lo cancelamos y ya no está disponible en la agencia. Si aún lo quieres, responde a este mensaje y te hacemos uno nuevo.",
     examples: ["Ana", "Mega Red"],
+  },
+  {
+    label: "Confirmación de pedido (envío manual)",
+    name: "order_confirmation",
+    body: "Hola {{1}}, tu pedido {{2}} fue confirmado. Te avisaremos cuando salga a entrega.",
+    examples: ["Ana", "#1024"],
+  },
+  {
+    label: "Permiso para llamar por WhatsApp (Llamadas IA)",
+    name: "permiso_llamada_utilidad",
+    language: "es_EC",
+    callPermission: true,
+    body: "Hola 👋 Tu pedido está en la agencia. ¿Podemos llamarte por WhatsApp para coordinar cuándo lo retiras?",
+    examples: [],
   },
 ];
 
