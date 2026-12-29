@@ -1726,6 +1726,7 @@ describe.skipIf(!hasDb)("pedidos y Dropi (IA confirma → Dropi → webhook)", (
       "agencia",
       "ciudad",
       "seguimiento",
+      "mapa",
     ]);
     expect(tv.json().fields[0]).toMatchObject({ value: "Ana", label: "Nombre del cliente" });
     expect(tv.json().fields[1].value).toBe("Mega Red");
@@ -1916,6 +1917,41 @@ describe("avisos con la ficha de la agencia", () => {
       "🚚 Transportadora: Servientrega",
     );
     expect(renderNotice(NOTICE_INFO.retiro.defaultText, v)).toContain("💵 Valor a pagar: $27.99");
+  });
+
+  it("mapa y rastreo: {mapa} lleva la ubicación y, si el rastreo muestra otra agencia, se usa esa", () => {
+    const registro = "AMBATO_CASTILLO---CENTRO---CUENCA 15-06 Y CASTILLO";
+    const v = noticeVars(order({ nombre: "Ana", agencia: registro }), ctx);
+    expect(v.mapa).toMatch(/^https:\/\/maps\.google\.com\/\?q=-?\d/);
+    expect(v.seguimiento).toBe("https://t/?g=1800");
+    for (const kind of ["transito", "novedad"] as const)
+      expect(renderNotice(NOTICE_INFO[kind].defaultText, v), kind).toContain("https://t/?g=1800");
+
+    // En agencia, pero el rastreo dice que entró a otra (desvío por novedad): ficha de esa.
+    const moved = noticeVars(
+      order(
+        { nombre: "Ana", agencia: "QUITO_NORTE---NORTE---AV X" },
+        {
+          stage: "en_oficina",
+          courier: { checkedAt: "x", agency: { name: "AMBATO_CASTILLO", at: "x" } },
+        },
+      ),
+      ctx,
+    );
+    expect(moved.agencia_info).toContain("Servientrega Ambato Castillo");
+    expect(moved.mapa).toBe(v.mapa);
+    // Sin estar en agencia, se mantiene la que eligió el cliente.
+    const transit = noticeVars(
+      order(
+        { nombre: "Ana", agencia: registro },
+        {
+          stage: "en_transito",
+          courier: { checkedAt: "x", agency: { name: "OTRA_INEXISTENTE", at: "x" } },
+        },
+      ),
+      ctx,
+    );
+    expect(transit.mapa).toBe(v.mapa);
   });
 
   it("a domicilio: dirección y transportadora, sin ficha de agencia", () => {

@@ -11,6 +11,7 @@ import {
   type FollowupResult,
   PICKUP_STATUS,
   type PickupStatus,
+  servientregaTrackingUrl,
 } from "@chatea/shared";
 import {
   Bell,
@@ -460,6 +461,14 @@ function Row({
               {o.dropiOrderId && (
                 <span className="text-xs text-zinc-500"> · #{o.dropiOrderId}</span>
               )}
+              <a
+                href={servientregaTrackingUrl(o.trackingCode)}
+                target="_blank"
+                rel="noreferrer"
+                className="block text-xs text-brand-700 underline dark:text-brand-300"
+              >
+                Ver estado de la guía en Servientrega
+              </a>
             </div>
           )}
         </div>

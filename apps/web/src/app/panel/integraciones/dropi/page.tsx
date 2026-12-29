@@ -818,6 +818,7 @@ const SAMPLE: Record<string, string> = {
   transportadora: "Servientrega",
   agencia: "la agencia Servientrega *AMBATO CENTRO*",
   direccion_agencia: "Av. Cevallos y Montalvo",
+  mapa: "https://maps.google.com/?q=-1.240756,-78.630987",
   horario: "Lunes a viernes 08:00 a 18:00 · sábados 09:00 a 13:00",
   total: "$49.99",
   ciudad: "Ambato",

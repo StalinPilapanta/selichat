@@ -5,6 +5,7 @@
  * mandar por WhatsApp a la agencia, o llamando) y, cuando el paquete llega, lo marca: ahí el
  * cliente nuevo recibe el aviso de retiro con la guía. Si no lo trasladan, se deshace.
  */
+import { servientregaTrackingUrl } from "@chatea/shared";
 import { Copy, MessageCircle, Phone, Truck } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { ErrorText } from "@/components/ui";
@@ -25,8 +26,6 @@ type Transfer = {
   lastMove: { text: string; at: string } | null;
   checkedAt: string | null;
 };
-
-const TRACKING = "https://www.servientrega.com.ec/Tracking/?guia={guia}&tipo=GUIA";
 
 const when = (iso: string) =>
   new Date(iso).toLocaleString("es-EC", {
@@ -147,7 +146,7 @@ export function Transfers({
                     {t.trackingCode && (
                       <a
                         className="ml-1.5 underline"
-                        href={TRACKING.replace("{guia}", encodeURIComponent(t.trackingCode))}
+                        href={servientregaTrackingUrl(t.trackingCode)}
                         target="_blank"
                         rel="noreferrer"
                       >

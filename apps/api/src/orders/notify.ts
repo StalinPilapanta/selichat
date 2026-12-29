@@ -31,7 +31,12 @@ import {
 import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import { inSendingHours } from "../agent/followups.js";
 import { directorio } from "../carriers/agencias-geo.js";
-import { agencyBlockFromRegistro, agencyName } from "../carriers/agency-info.js";
+import {
+  agencyBlockFromRegistro,
+  agencyFromRegistro,
+  agencyName,
+  mapUrl,
+} from "../carriers/agency-info.js";
 import type { RealtimeBus } from "../realtime.js";
 import {
   qrConversation,
@@ -109,13 +114,27 @@ function agencyLine(ficha: string) {
   return parts.length ? `(${parts.join(" · ")})` : "";
 }
 
+/**
+ * Agencia donde el cliente retira: la que eligió o, si el rastreo de Servientrega muestra que el
+ * paquete ya está en otra agencia del directorio (desvío por novedad), esa.
+ */
+function pickupAgency(o: OrderRow): string | undefined {
+  const there = o.courier?.agency?.name;
+  if (o.stage === "en_oficina" && there && agencyFromRegistro(there)) {
+    const chosen = o.customer.agencia?.split("---")[0]?.trim().toUpperCase();
+    if (chosen !== there.trim().toUpperCase()) return there;
+  }
+  return o.customer.agencia;
+}
+
 /** Valores de las variables del aviso para este pedido. */
 export function noticeVars(
   o: OrderRow,
   ctx: { nombre: string; tienda: string; trackingUrl: string },
 ): Record<string, string> {
   const c = o.customer;
-  const ag = agencyInfo(c.agencia);
+  const registro = pickupAgency(o);
+  const ag = agencyInfo(registro);
   const carrier = prettyCarrier(o.carrier || (c.agencia ? "Servientrega" : ""));
   const guia = o.trackingCode ?? "";
   const ciudad = (ag?.ciudad || c.ciudad || "").toString();
@@ -126,7 +145,8 @@ export function noticeVars(
     ? [`retiro en ${ag.nombre}`, ag.direccion, ciudad].filter(Boolean).join(", ")
     : [c.direccion, referencia, ciudad].filter(Boolean).join(", ");
   // Ficha de la agencia (nombre, dirección, horarios, teléfono y mapa).
-  const agenciaInfo = agencyBlockFromRegistro(c.agencia);
+  const agenciaInfo = agencyBlockFromRegistro(registro);
+  const geo = agencyFromRegistro(registro);
   const entrega = agenciaInfo
     ? `Lo retiras en 👇\n${agenciaInfo}`
     : direccion
@@ -154,6 +174,7 @@ export function noticeVars(
         ? `la oficina de ${carrier}`
         : "la oficina de la transportadora",
     direccion_agencia: ag?.direccion ?? "",
+    mapa: geo ? mapUrl(geo) : "",
     horario: ag?.horario ?? "",
     total: o.rateType === "CON RECAUDO" ? `$${Number(o.total).toFixed(2)}` : "",
     ciudad,

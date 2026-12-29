@@ -173,7 +173,8 @@ export const NOTICE_INFO: Record<
     label: "En camino",
     when: "Cuando la transportadora lo despacha",
     stage: "en_transito",
-    defaultText: "¡Hola {nombre}! 🚚 Tu pedido de {producto} ya va en camino. Guía: {guia}.",
+    defaultText:
+      "¡Hola {nombre}! 🚚 Tu pedido de {producto} ya va en camino. Guía: {guia}.\n🔎 Revisa el estado de tu guía aquí: {seguimiento}",
   },
   retiro: {
     label: "Llegó a la agencia",
@@ -201,7 +202,7 @@ export const NOTICE_INFO: Record<
     when: "Cuando la transportadora reporta una novedad",
     stage: "novedad",
     defaultText:
-      "Hola {nombre}, la transportadora nos reporta una novedad con tu pedido de {producto} ({motivo}). ¿Nos confirmas tu dirección o cuándo puedes recibirlo para reprogramar la entrega?",
+      "Hola {nombre}, la transportadora nos reporta una novedad con tu pedido de {producto} ({motivo}). ¿Nos confirmas tu dirección o cuándo puedes recibirlo para reprogramar la entrega?\n🔎 Estado de tu guía: {seguimiento}",
   },
   reasignado: {
     label: "Paquete reasignado (al cliente que no retiró)",
@@ -211,6 +212,12 @@ export const NOTICE_INFO: Record<
       "Hola {nombre}, como no pudimos coordinar el retiro de tu pedido de {producto}, lo cancelamos y ya no está disponible en la agencia. Si aún lo quieres, respóndenos por aquí y te hacemos uno nuevo 🙏",
   },
 };
+
+/** Rastreo público de una guía de Servientrega Ecuador. */
+export const SERVIENTREGA_TRACKING =
+  "https://www.servientrega.com.ec/Tracking/?guia={guia}&tipo=GUIA";
+export const servientregaTrackingUrl = (guia: string) =>
+  SERVIENTREGA_TRACKING.replace("{guia}", encodeURIComponent(guia));
 
 /** Variables que se pueden usar en el texto de los avisos. */
 export const NOTICE_VARIABLES: { key: string; label: string }[] = [
@@ -230,6 +237,7 @@ export const NOTICE_VARIABLES: { key: string; label: string }[] = [
   },
   { key: "agencia", label: "Agencia u oficina" },
   { key: "direccion_agencia", label: "Dirección de la agencia" },
+  { key: "mapa", label: "Ubicación de la agencia en Google Maps (enlace)" },
   { key: "horario", label: "Horario de la agencia" },
   { key: "total", label: "Valor a pagar" },
   { key: "ciudad", label: "Ciudad" },
@@ -239,7 +247,8 @@ export const NOTICE_VARIABLES: { key: string; label: string }[] = [
 ];
 /**
  * Orden de las variables de una plantilla de WhatsApp: {{1}} nombre, {{2}} producto,
- * {{3}} guía, {{4}} agencia (o transportadora), {{5}} ciudad, {{6}} enlace de seguimiento.
+ * {{3}} guía, {{4}} agencia (o transportadora), {{5}} ciudad, {{6}} enlace de seguimiento,
+ * {{7}} ubicación de la agencia en el mapa.
  * Se envían tantas como pida la plantilla.
  */
 export const NOTICE_TEMPLATE_PARAMS = [
@@ -249,6 +258,7 @@ export const NOTICE_TEMPLATE_PARAMS = [
   "agencia",
   "ciudad",
   "seguimiento",
+  "mapa",
 ] as const;
 
 /**
@@ -293,20 +303,43 @@ export const SUGGESTED_TEMPLATES: SuggestedTemplate[] = [
   {
     kind: "transito",
     name: "pedido_en_camino",
-    body: "Hola {{1}}, \n\nTe informamos que tu pedido de {{2}} con guía {{3}} se encuentra actualmente en proceso de reparto por parte de la transportadora.\n\nCualquier novedad relacionada con la entrega será informada por este mismo chat.",
-    examples: ["Ana", "Mega Red", "1800456789"],
+    body: "Hola {{1}}, \n\nTe informamos que tu pedido de {{2}} con guía {{3}} se encuentra actualmente en proceso de reparto por parte de la transportadora.\nDestino: {{4}} ({{5}})\n\n🔎 Revisa el estado de tu guía aquí: {{6}}\n\nCualquier novedad relacionada con la entrega será informada por este mismo chat.",
+    examples: [
+      "Ana",
+      "Mega Red",
+      "1800456789",
+      "la agencia Servientrega Ambato Centro",
+      "Ambato",
+      "https://www.servientrega.com.ec/Tracking/?guia=1800456789&tipo=GUIA",
+    ],
   },
   {
     kind: "retiro",
     name: "pedido_en_agencia",
-    body: "Hola {{1}} 😊,\n\nTu pedido de {{2}} con guía {{3}} \nYa se encuentra disponible en {{4}}. \n\nAcércate con tu numero de guía y el valor a pagar para retirarlo.\n\n🙏 Te agradeceríamos mucho realizar el retiro lo antes posible para evitar inconvenientes.\n\n¡Gracias por confiar en nosotros!",
-    examples: ["Ana", "Mega Red", "1800456789", "Servientrega Ambato Centro"],
+    body: "Hola {{1}} 😊,\n\nTu pedido de {{2}} con guía {{3}} \nYa se encuentra disponible en {{4}} ({{5}}).\n\n🔎 Estado de tu guía: {{6}}\n📍 Ubicación de la agencia: {{7}}\n\nAcércate con tu número de guía y el valor a pagar para retirarlo.\n\n🙏 Te agradeceríamos mucho realizar el retiro lo antes posible para evitar inconvenientes.\n\n¡Gracias por confiar en nosotros!",
+    examples: [
+      "Ana",
+      "Mega Red",
+      "1800456789",
+      "la agencia Servientrega Ambato Centro",
+      "Ambato",
+      "https://www.servientrega.com.ec/Tracking/?guia=1800456789&tipo=GUIA",
+      "https://maps.google.com/?q=-1.240756,-78.630987",
+    ],
   },
   {
     kind: "recordatorio",
     name: "recordatorio_retiro",
-    body: "Hola {{1}} 👋,\n\nTe recordamos que tu pedido de {{2}} con guía {{3}} continúa disponible para retiro en la oficina de {{4}}. \n\n⏰ Recuerda que la transportadora mantiene el paquete en oficina por un máximo de 4 días calendario. Después de ese tiempo pueden generarse DEVOLUCIONES que me afectan directamente a mi como te habia comentado! 😟\n\n🙏 Te recomendamos realizar el retiro lo antes posible para evitar inconvenientes.\n\nPuedes enviarme una foto del producto cuando ya lo tengas es para garantizar la entrega con la transportadora\n\n¿Nos ayudas acercándote hoy a retirarlo? 🚨",
-    examples: ["Ana", "Mega Red", "1800456789", "Servientrega Ambato Centro"],
+    body: "Hola {{1}} 👋,\n\nTe recordamos que tu pedido de {{2}} con guía {{3}} continúa disponible para retiro en {{4}} ({{5}}).\n\n🔎 Estado de tu guía: {{6}}\n📍 Ubicación de la agencia: {{7}}\n\n⏰ Recuerda que la transportadora mantiene el paquete en oficina por un máximo de 4 días calendario. Después de ese tiempo pueden generarse DEVOLUCIONES que me afectan directamente a mi como te habia comentado! 😟\n\n🙏 Te recomendamos realizar el retiro lo antes posible para evitar inconvenientes.\n\nPuedes enviarme una foto del producto cuando ya lo tengas es para garantizar la entrega con la transportadora\n\n¿Nos ayudas acercándote hoy a retirarlo? 🚨",
+    examples: [
+      "Ana",
+      "Mega Red",
+      "1800456789",
+      "la agencia Servientrega Ambato Centro",
+      "Ambato",
+      "https://www.servientrega.com.ec/Tracking/?guia=1800456789&tipo=GUIA",
+      "https://maps.google.com/?q=-1.240756,-78.630987",
+    ],
   },
   {
     kind: "entregado",
@@ -317,8 +350,15 @@ export const SUGGESTED_TEMPLATES: SuggestedTemplate[] = [
   {
     kind: "novedad",
     name: "pedido_novedad",
-    body: "Hola {{1}}, \n\nSe ha registrado una novedad en la entrega de tu pedido  {{2}} con guía {{3}} \n\nResponde a este mensaje para ayudarte a solucionarlo.",
-    examples: ["Ana", "Mega Red", "1800456789"],
+    body: "Hola {{1}}, \n\nSe ha registrado una novedad en la entrega de tu pedido  {{2}} con guía {{3}} ({{4}}, {{5}}).\n\n🔎 Revisa el estado de tu guía aquí: {{6}}\n\nResponde a este mensaje para ayudarte a solucionarlo.",
+    examples: [
+      "Ana",
+      "Mega Red",
+      "1800456789",
+      "la agencia Servientrega Ambato Centro",
+      "Ambato",
+      "https://www.servientrega.com.ec/Tracking/?guia=1800456789&tipo=GUIA",
+    ],
   },
   {
     kind: "reasignado",
@@ -414,11 +454,7 @@ export const orderNoticesSchema = z.preprocess(
      * Enlace de seguimiento con {guia} (por defecto el de Servientrega Ecuador). Vacío = no se
      * comparte enlace.
      */
-    trackingUrl: z
-      .string()
-      .trim()
-      .max(300)
-      .default("https://www.servientrega.com.ec/Tracking/?guia={guia}&tipo=GUIA"),
+    trackingUrl: z.string().trim().max(300).default(SERVIENTREGA_TRACKING),
   }),
 );
 export type OrderNotices = z.infer<typeof orderNoticesSchema>;
