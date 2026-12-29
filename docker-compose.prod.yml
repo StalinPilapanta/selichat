@@ -73,6 +73,10 @@ services:
       APP_DB_PASSWORD: ${SERVICE_PASSWORD_APPDB}
     volumes:
       - pgdata:/var/lib/postgresql/data
+      # Respaldo diario (tarea programada de Coolify, contenedor «postgres»): pg_dump a
+      # /backups, se guardan 14 días. Vive en el mismo servidor: protege de borrados, no de
+      # perder el disco.
+      - pgbackups:/backups
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U chatea"]
       interval: 5s
@@ -137,6 +141,7 @@ services:
 
 volumes:
   pgdata:
+  pgbackups:
   redisdata:
   uploads:
   evolution_instances:
