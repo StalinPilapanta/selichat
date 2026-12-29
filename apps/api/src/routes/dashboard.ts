@@ -3,7 +3,15 @@
  * atención y qué falta configurar. Una sola consulta por bloque, todo bajo RLS.
  */
 import { type Database, schema, withTenant } from "@chatea/db";
-import { ORDER_STAGE_KEYS, type OrderStage, OWN_STOCK_STAGES, orderProfit } from "@chatea/shared";
+import {
+  businessTypeOf,
+  enabledDeliveries,
+  locationReady,
+  ORDER_STAGE_KEYS,
+  type OrderStage,
+  OWN_STOCK_STAGES,
+  orderProfit,
+} from "@chatea/shared";
 import { and, count, desc, eq, inArray, ne, sql } from "drizzle-orm";
 import type { FastifyInstance } from "fastify";
 import type { Auth } from "../auth.js";
@@ -200,6 +208,10 @@ export async function dashboardRoutes(
       .select({ n: count() })
       .from(member)
       .where(eq(member.organizationId, tenantId));
+    const [org] = await db
+      .select({ metadata: schema.organization.metadata })
+      .from(schema.organization)
+      .where(eq(schema.organization.id, tenantId));
 
     return withTenant(db, tenantId, async (tx) => {
       const [settings] = await tx.select().from(tenantSettings);
@@ -381,7 +393,14 @@ export async function dashboardRoutes(
           ...o,
           profit: orderProfit({ total: o.total, supplierCost, shippingCost }),
         })),
+        business: businessTypeOf(org?.metadata, settings?.inventoryMode),
         setup: {
+          // Stock propio: al menos una forma de entrega y, si hay retiro, la ficha del local.
+          delivery: Boolean(
+            settings?.localDelivery &&
+              enabledDeliveries(settings.localDelivery).length > 0 &&
+              (!settings.localDelivery.local || locationReady(settings.storeLocation)),
+          ),
           team: num(team[0]?.n) > 1,
           ai: num(ai[0]?.n) > 0,
           // Los ajustes nacen con la tienda: cuentan como hechos cuando alguien los guardó.

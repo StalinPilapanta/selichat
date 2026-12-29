@@ -16,6 +16,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { useEffect, useState } from "react";
+import { BusinessSettings } from "@/components/settings/BusinessSettings";
 import { StoreSettings } from "@/components/settings/StoreSettings";
 import { ErrorText, PageHeader } from "@/components/ui";
 import { api, errorMessage, uploadFile } from "@/lib/api";
@@ -110,6 +111,7 @@ export default function Page() {
         title="Configuración"
         description="Tipo de tienda, país, moneda y horario en que los agentes pueden escribir a tus clientes."
       />
+      <BusinessSettings canEdit={canManage} />
       <StoreSettings canEdit={canManage} />
       <form onSubmit={save} className="card grid gap-4 sm:grid-cols-2">
         <div className="flex items-start gap-3 sm:col-span-2">

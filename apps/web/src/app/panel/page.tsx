@@ -1,5 +1,5 @@
 "use client";
-import { ORDER_STAGES, type OrderStage } from "@chatea/shared";
+import { BUSINESS_INFO, type BusinessType, ORDER_STAGES, type OrderStage } from "@chatea/shared";
 import {
   AlertTriangle,
   CheckCircle2,
@@ -71,41 +71,70 @@ type Dashboard = {
     createdAt: string;
     profit: number | null;
   }[];
-  setup: Record<"team" | "ai" | "settings" | "products" | "whatsapp" | "dropi", boolean>;
+  business: BusinessType;
+  setup: Record<
+    "team" | "ai" | "settings" | "products" | "whatsapp" | "dropi" | "delivery",
+    boolean
+  >;
 };
 
-const STEPS: { key: keyof Dashboard["setup"]; title: string; desc: string; href: string }[] = [
-  {
-    key: "whatsapp",
-    title: "Conecta WhatsApp",
-    desc: "Tu número de WhatsApp Business; los mensajes llegan a Conversaciones.",
-    href: "/panel/integraciones/whatsapp",
-  },
-  {
-    key: "ai",
-    title: "Conecta un modelo de IA",
-    desc: "Claude, OpenAI, Grok, Gemini u OpenRouter para que la IA venda por ti.",
-    href: "/panel/integraciones/ia",
-  },
-  {
-    key: "products",
-    title: "Carga tus productos",
-    desc: "A mano, con IA desde la ficha o importados desde Chatea Pro.",
-    href: "/panel/catalogo",
-  },
-  {
-    key: "dropi",
-    title: "Conecta Dropi",
-    desc: "Los pedidos confirmados se suben solos y su estado vuelve aquí.",
-    href: "/panel/integraciones/dropi",
-  },
-  {
-    key: "settings",
-    title: "Define país, moneda y horario",
-    desc: "Horario en el que la IA puede escribir a tus clientes.",
-    href: "/panel/configuracion",
-  },
-];
+type Step = { key: keyof Dashboard["setup"]; title: string; desc: string; href: string };
+
+/** Primeros pasos según el tipo de negocio (lo demás del panel es igual para todos). */
+function stepsFor(business: BusinessType): Step[] {
+  const items = BUSINESS_INFO[business].items;
+  const own = business !== "dropshipping";
+  const steps: (Step | false)[] = [
+    {
+      key: "whatsapp",
+      title: "Conecta WhatsApp",
+      desc: "Tu número de WhatsApp Business; los mensajes llegan a Conversaciones.",
+      href: "/panel/integraciones/whatsapp",
+    },
+    {
+      key: "ai",
+      title: "Conecta un modelo de IA",
+      desc:
+        business === "restaurante"
+          ? "Claude, OpenAI, Grok, Gemini u OpenRouter para que la IA tome los pedidos."
+          : "Claude, OpenAI, Grok, Gemini u OpenRouter para que la IA venda por ti.",
+      href: "/panel/integraciones/ia",
+    },
+    {
+      key: "products",
+      title: `Carga tus ${items}`,
+      desc:
+        business === "restaurante"
+          ? "Sube la foto o el PDF de tu menú y la IA arma los platos con sus precios."
+          : own
+            ? "Sube la foto o el PDF de tu lista de precios, o créalos uno por uno."
+            : "Impórtalos de Dropi, créalos con IA desde la ficha o tráelos de Chatea Pro.",
+      href: own ? "/panel/catalogo/desde-foto" : "/panel/catalogo",
+    },
+    business === "dropshipping" && {
+      key: "dropi",
+      title: "Conecta Dropi",
+      desc: "Los pedidos confirmados se suben solos y su estado vuelve aquí.",
+      href: "/panel/integraciones/dropi",
+    },
+    own && {
+      key: "delivery",
+      title: business === "restaurante" ? "Define retiro y delivery" : "Define cómo entregas",
+      desc:
+        business === "restaurante"
+          ? "Dirección y horario del local, si haces delivery y su costo."
+          : "Retiro en tu local, envío a domicilio o a agencia, y la ficha del local.",
+      href: "/panel/configuracion",
+    },
+    {
+      key: "settings",
+      title: "Define país, moneda y horario",
+      desc: "Horario en el que la IA puede escribir a tus clientes.",
+      href: "/panel/configuracion",
+    },
+  ];
+  return steps.filter((x): x is Step => Boolean(x));
+}
 
 /** Tramos del envío: cada uno abre Pedidos filtrado por sus etapas. */
 const TRAMOS: { title: string; stages: OrderStage[]; tone?: string }[] = [
@@ -167,14 +196,17 @@ function Kpi({
   );
 }
 
-function Setup({ setup }: { setup: Dashboard["setup"] }) {
+function Setup({ setup, business }: { setup: Dashboard["setup"]; business: BusinessType }) {
+  const STEPS = stepsFor(business);
   const done = STEPS.filter((s) => setup[s.key]).length;
   if (done === STEPS.length) return null;
   return (
     <section className="card p-0">
       <div className="flex items-center justify-between gap-3 border-b border-zinc-200 p-4 dark:border-zinc-800">
         <div>
-          <h2 className="font-medium">Primeros pasos</h2>
+          <h2 className="font-medium">
+            Primeros pasos · {BUSINESS_INFO[business].emoji} {BUSINESS_INFO[business].label}
+          </h2>
           <p className="text-sm text-zinc-500">
             {done} de {STEPS.length} listos
           </p>
@@ -363,7 +395,7 @@ export default function Page() {
         !error && <p className="text-sm text-zinc-500">Cargando…</p>
       ) : (
         <div className={`space-y-4 transition-opacity ${loading ? "opacity-60" : ""}`}>
-          <Setup setup={d.setup} />
+          <Setup setup={d.setup} business={d.business ?? "dropshipping"} />
 
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
             <Kpi

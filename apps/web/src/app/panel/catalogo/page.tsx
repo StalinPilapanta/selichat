@@ -1,5 +1,5 @@
 "use client";
-import { ShoppingBag, Zap } from "lucide-react";
+import { ScanText, ShoppingBag, Zap } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { ErrorText, PageHeader } from "@/components/ui";
@@ -46,6 +46,9 @@ export default function Page() {
         </Link>
         <Link href="/panel/catalogo/nuevo?ia=1" className="btn-ghost">
           Crear con IA desde una ficha
+        </Link>
+        <Link href="/panel/catalogo/desde-foto" className="btn-ghost">
+          <ScanText className="size-4" /> Desde foto o PDF
         </Link>
         <Link href="/panel/catalogo/importar" className="btn-ghost">
           Importar de Dropi o Chatea Pro

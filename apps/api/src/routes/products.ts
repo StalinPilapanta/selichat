@@ -75,6 +75,36 @@ export async function productRoutes(app: FastifyInstance, opts: { auth: Auth; db
     }
   });
 
+  /** Varios productos de una vez (importados de una foto o PDF del catálogo). */
+  const bulkBody = z.object({ products: z.array(productInputSchema).min(1).max(80) });
+  app.post("/api/products/bulk", { preHandler: editors }, async (req, reply) => {
+    const body = bulkBody.safeParse(req.body);
+    if (!body.success)
+      return reply.code(400).send({
+        error: "datos_invalidos",
+        detail: body.error.issues[0]
+          ? `${body.error.issues[0].path.join(".")}: ${body.error.issues[0].message}`
+          : undefined,
+      });
+    try {
+      const ids = await withTenant(db, req.ctx.tenantId, async (tx) => {
+        const out: string[] = [];
+        for (const p of body.data.products) out.push((await saveProduct(tx, p)) as string);
+        await tx.insert(auditLog).values({
+          actorUserId: req.ctx.userId,
+          action: "product.bulk_created",
+          data: { count: out.length },
+        });
+        return out;
+      });
+      return reply.code(201).send({ created: ids.length, ids });
+    } catch (e) {
+      const c = conflict(e);
+      if (c) return reply.code(409).send(c);
+      throw e;
+    }
+  });
+
   app.put<{ Params: { id: string } }>(
     "/api/products/:id",
     { preHandler: editors },

@@ -1,5 +1,5 @@
 "use client";
-import { STORE_COUNTRIES } from "@chatea/shared";
+import { BUSINESS_INFO, BUSINESS_TYPES, type BusinessType, STORE_COUNTRIES } from "@chatea/shared";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { AuthShell, ErrorText } from "@/components/ui";
@@ -22,6 +22,7 @@ export default function Page() {
   const [name, setName] = useState("");
   const [country, setCountry] = useState("EC");
   const [currency, setCurrency] = useState("USD");
+  const [business, setBusiness] = useState<BusinessType>("dropshipping");
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
   // Evita crear la tienda dos veces por doble clic / Enter antes de que se re-renderice.
@@ -64,6 +65,8 @@ export default function Page() {
     } catch {
       // Si falla, se ajusta luego en Configuración; la tienda ya está creada.
     }
+    // Tipo de negocio: decide los primeros pasos y el modo de inventario.
+    await api("/api/business", { method: "PUT", body: { type: business } }).catch(() => null);
     // Carga completa: el panel pudo haber guardado la lista de tiendas vacía de antes
     // (al entrar con Google se pasa por el panel antes de crear la tienda).
     window.location.assign("/panel");
@@ -75,6 +78,51 @@ export default function Page() {
       subtitle="Cada tienda tiene su propio equipo, productos, WhatsApp y configuración de IA."
     >
       <form onSubmit={submit} className="space-y-4">
+        <fieldset>
+          <legend className="label">¿Qué tipo de negocio tienes?</legend>
+          <div className="grid gap-2">
+            {BUSINESS_TYPES.map((t) => {
+              const b = BUSINESS_INFO[t];
+              const on = business === t;
+              return (
+                <label
+                  key={t}
+                  className={`flex items-start gap-3 rounded-xl border p-3 text-left ${
+                    !b.available
+                      ? "cursor-not-allowed border-zinc-200 opacity-50 dark:border-zinc-800"
+                      : on
+                        ? "cursor-pointer border-brand-600 bg-brand-50 dark:bg-brand-950/30"
+                        : "cursor-pointer border-zinc-200 hover:border-zinc-400 dark:border-zinc-800"
+                  }`}
+                >
+                  <input
+                    type="radio"
+                    name="business"
+                    className="sr-only"
+                    value={t}
+                    checked={on}
+                    disabled={!b.available}
+                    onChange={() => setBusiness(t)}
+                  />
+                  <span className="text-xl leading-none" aria-hidden>
+                    {b.emoji}
+                  </span>
+                  <span className="min-w-0">
+                    <span className="block text-sm font-medium">
+                      {b.label}
+                      {!b.available && (
+                        <span className="ml-2 rounded-full bg-zinc-200 px-2 py-0.5 text-xs font-normal dark:bg-zinc-800">
+                          Próximamente
+                        </span>
+                      )}
+                    </span>
+                    <span className="block text-xs text-zinc-500">{b.description}</span>
+                  </span>
+                </label>
+              );
+            })}
+          </div>
+        </fieldset>
         <div>
           <label className="label" htmlFor="name">
             Nombre de la tienda o marca
@@ -130,7 +178,8 @@ export default function Page() {
           </div>
         </div>
         <p className="-mt-2 text-xs text-zinc-500">
-          Con el país ajustamos tu horario y las ciudades de Dropi. Lo puedes cambiar después.
+          Con el país ajustamos tu horario y las ciudades de envío. Todo esto lo puedes cambiar
+          después en Configuración.
         </p>
         <ErrorText>{error}</ErrorText>
         <button type="submit" className="btn w-full" disabled={loading || !name.trim()}>

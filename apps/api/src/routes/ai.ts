@@ -87,6 +87,61 @@ const IMAGE_TYPE: Record<string, string> = {
   webp: "image/webp",
 };
 
+/** Fotos o PDF subidos a la tienda para leer su catálogo. */
+const CATALOG_FILE = /\/api\/files\/([A-Za-z0-9_-]{1,64})\/([0-9a-f-]{36}\.(jpg|png|webp|pdf))$/;
+const CATALOG_TYPE: Record<string, string> = { ...IMAGE_TYPE, pdf: "application/pdf" };
+/** Proveedores cuyo SDK acepta PDF como archivo. */
+const PDF_KINDS = ["anthropic", "openai", "google"];
+
+const catalogSchema = z.object({
+  products: z
+    .array(
+      z.object({
+        name: z
+          .string()
+          .describe(
+            "Nombre del producto tal como aparece (con presentación o tamaño si lo distingue)",
+          ),
+        description: z
+          .string()
+          .describe("1 a 3 frases con lo que diga el catálogo del producto. Vacío si no dice nada"),
+        price: z
+          .string()
+          .describe("Precio unitario, solo número con punto decimal (27.99). Vacío si no aparece"),
+        offers: z
+          .array(
+            z.object({ quantity: z.number().int(), totalPrice: z.string(), label: z.string() }),
+          )
+          .describe("Precios por cantidad (2x, 3x, docena…) que aparezcan. Vacío si no hay"),
+        photo: z
+          .number()
+          .int()
+          .describe("Número del archivo si es una foto donde aparece SOLO este producto; si no, 0"),
+      }),
+    )
+    .max(80),
+});
+
+const CATALOG_INSTRUCTIONS = `Lees catálogos, listas de precios y menús de tiendas de Latinoamérica (fotos o PDF) y sacas sus productos.
+Reglas:
+- Un elemento por producto distinto. Si un producto tiene tallas, colores o sabores con el mismo precio, es un solo producto y las opciones van en la descripción.
+- Usa SOLO lo que se lee. No inventes precios, descripciones ni productos; si el precio no se lee, déjalo vacío.
+- Los precios van como número con punto decimal (12,50 → 12.50), sin símbolo de moneda.
+- Ignora encabezados, datos de contacto, condiciones de envío y textos que no sean productos.
+- Escribe los nombres con mayúscula inicial normal, no todo en mayúsculas.`;
+
+/** «$12,50» → «12.50», «1.250,00» → «1250.00»; vacío si no es un precio. */
+export function cleanMoney(v: string) {
+  let t = v.replace(/[^\d.,]/g, "");
+  const last = Math.max(t.lastIndexOf("."), t.lastIndexOf(","));
+  const decimals = last >= 0 ? t.length - last - 1 : -1;
+  t =
+    decimals >= 1 && decimals <= 2
+      ? `${t.slice(0, last).replace(/[.,]/g, "")}.${t.slice(last + 1)}`
+      : t.replace(/[.,]/g, "");
+  return /^\d{1,10}(\.\d{1,2})?$/.test(t) ? t : "";
+}
+
 const body = z
   .object({
     source: z.string().trim().max(30000),
@@ -195,6 +250,143 @@ export async function aiRoutes(
       req.log.warn(
         { errName: (e as Error).name, status, model: resolved.label },
         "fallo generando producto con IA",
+      );
+      return reply.code(502).send({
+        error: status === 401 || status === 403 ? "ia_api_key_invalida" : "ia_fallo",
+        model: resolved.label,
+      });
+    }
+  });
+
+  /**
+   * Catálogo desde fotos o PDF (lista de precios, catálogo impreso, menú): la IA devuelve los
+   * productos que lee; la tienda los revisa en el panel antes de crearlos.
+   */
+  const catalogBody = z.object({
+    files: z
+      .array(z.string().max(500).regex(CATALOG_FILE, "Archivo no permitido"))
+      .min(1, "Sube al menos una foto o un PDF")
+      .max(6),
+    notes: z.string().trim().max(2000).default(""),
+    currency: z.string().max(3).default("USD"),
+  });
+  app.post("/api/ai/extract-catalog", { preHandler: editors }, async (req, reply) => {
+    const parsed = catalogBody.safeParse(req.body);
+    if (!parsed.success)
+      return reply.code(400).send({
+        error: "datos_invalidos",
+        detail: parsed.error.issues[0]?.message,
+      });
+    let resolved: Awaited<ReturnType<ModelResolver>>;
+    try {
+      resolved = await resolveModel(req.ctx.tenantId, "utilidad");
+    } catch (e) {
+      if (e instanceof AiNotConfiguredError)
+        return reply.code(409).send({ error: "ia_no_configurada", agent: e.agent });
+      throw e;
+    }
+    if (!resolved.kind || !VISION_KINDS.includes(resolved.kind))
+      return reply.code(409).send({
+        error: "ia_sin_vision",
+        message:
+          "El modelo de «Tareas rápidas» no puede leer fotos ni PDF. Usa Claude, OpenAI o Gemini en Integraciones → Modelos de IA.",
+      });
+
+    // Solo archivos de ESTA tienda, leídos del disco (el proveedor de IA no descarga nada).
+    const files: { url: string; data: Buffer; mediaType: string }[] = [];
+    for (const u of parsed.data.files) {
+      const m = CATALOG_FILE.exec(u);
+      if (!m || m[1] !== req.ctx.tenantId || !opts.uploadDir) continue;
+      const data = await readFile(join(opts.uploadDir, m[1], m[2] as string)).catch(() => null);
+      if (data)
+        files.push({ url: u, data, mediaType: CATALOG_TYPE[m[3] as string] ?? "image/jpeg" });
+    }
+    if (!files.length)
+      return reply
+        .code(400)
+        .send({ error: "datos_invalidos", detail: "No se encontraron los archivos subidos" });
+    const hasPdf = files.some((f) => f.mediaType === "application/pdf");
+    if (hasPdf && !PDF_KINDS.includes(resolved.kind))
+      return reply.code(409).send({
+        error: "ia_sin_pdf",
+        message:
+          "Tu modelo de «Tareas rápidas» no lee PDF. Sube fotos o capturas del catálogo, o usa Claude, OpenAI o Gemini.",
+      });
+
+    const started = Date.now();
+    try {
+      const result = await generateText({
+        model: resolved.model,
+        temperature: 0,
+        instructions: CATALOG_INSTRUCTIONS,
+        messages: [
+          {
+            role: "user" as const,
+            content: [
+              {
+                type: "text" as const,
+                text: [
+                  `Moneda de la tienda: ${parsed.data.currency}.`,
+                  `Archivos adjuntos, en orden (el número sirve para "foto"): ${files
+                    .map((f, i) => `${i + 1}=${f.mediaType === "application/pdf" ? "PDF" : "foto"}`)
+                    .join(", ")}.`,
+                  parsed.data.notes ? `Indicaciones de la tienda: ${parsed.data.notes}` : "",
+                ]
+                  .filter(Boolean)
+                  .join("\n"),
+              },
+              ...files.map((f) =>
+                f.mediaType === "application/pdf"
+                  ? { type: "file" as const, data: f.data, mediaType: f.mediaType }
+                  : { type: "image" as const, image: f.data, mediaType: f.mediaType },
+              ),
+            ],
+          },
+        ],
+        output: Output.object({ schema: catalogSchema }),
+        maxRetries: 1,
+        abortSignal: AbortSignal.timeout(120_000),
+      });
+      const products = result.output.products
+        .map((p) => {
+          const src = p.photo >= 1 ? files[p.photo - 1] : undefined;
+          return {
+            name: p.name.trim().slice(0, 120),
+            description: p.description.trim().slice(0, 4000),
+            price: cleanMoney(p.price),
+            offers: p.offers
+              .map((o) => ({
+                quantity: o.quantity,
+                totalPrice: cleanMoney(o.totalPrice),
+                label: o.label.slice(0, 120),
+              }))
+              .filter((o) => o.quantity >= 2 && o.quantity <= 1000 && o.totalPrice),
+            // Solo si la foto muestra ese producto solo (no una página con varios).
+            imageUrl: src && src.mediaType !== "application/pdf" ? src.url : null,
+          };
+        })
+        .filter((p) => p.name);
+      await withTenant(db, req.ctx.tenantId, (tx) =>
+        tx.insert(schema.auditLog).values({
+          actorUserId: req.ctx.userId,
+          action: "ai.extract_catalog",
+          data: {
+            model: resolved.label,
+            files: files.length,
+            pdf: hasPdf,
+            products: products.length,
+            inputTokens: result.usage.inputTokens ?? null,
+            outputTokens: result.usage.outputTokens ?? null,
+            ms: Date.now() - started,
+          },
+        }),
+      );
+      return { products };
+    } catch (e) {
+      const status = APICallError.isInstance(e) ? e.statusCode : undefined;
+      req.log.warn(
+        { errName: (e as Error).name, status, model: resolved.label },
+        "fallo leyendo catálogo con IA",
       );
       return reply.code(502).send({
         error: status === 401 || status === 403 ? "ia_api_key_invalida" : "ia_fallo",

@@ -3,11 +3,15 @@ import {
   AGENT_KINDS,
   type AiProviderKind,
   aiProviderInputSchema,
+  BUSINESS_INFO,
   brandingSchema,
+  businessTypeOf,
+  businessTypeSchema,
   CURRENCY_CODES,
   decryptSecret,
   encryptSecret,
   maskSecret,
+  withBusinessType,
 } from "@chatea/shared";
 import { and, eq } from "drizzle-orm";
 import type { FastifyInstance } from "fastify";
@@ -79,6 +83,45 @@ export async function tenantRoutes(
       await audit(tx, req.ctx.userId, "settings.updated");
       return row;
     });
+  });
+
+  // --- Tipo de negocio (dropshipping, tienda, restaurante…): se guarda en la organización ---
+  const orgMetadata = async (tenantId: string) => {
+    const [org] = await db
+      .select({ metadata: schema.organization.metadata })
+      .from(schema.organization)
+      .where(eq(schema.organization.id, tenantId));
+    return org?.metadata ?? null;
+  };
+
+  app.get("/api/business", { preHandler: anyMember }, async (req) => {
+    const [st] = await withTenant(db, req.ctx.tenantId, (tx) =>
+      tx.select({ mode: schema.tenantSettings.inventoryMode }).from(schema.tenantSettings),
+    );
+    return { type: businessTypeOf(await orgMetadata(req.ctx.tenantId), st?.mode) };
+  });
+
+  app.put("/api/business", { preHandler: admins }, async (req, reply) => {
+    const body = z.object({ type: businessTypeSchema }).safeParse(req.body);
+    if (!body.success)
+      return reply
+        .code(400)
+        .send({ error: "datos_invalidos", message: body.error.issues[0]?.message });
+    const { type } = body.data;
+    await db
+      .update(schema.organization)
+      .set({ metadata: withBusinessType(await orgMetadata(req.ctx.tenantId), type) })
+      .where(eq(schema.organization.id, req.ctx.tenantId));
+    // El tipo decide el modo de inventario (Dropi o stock propio).
+    const inventoryMode = BUSINESS_INFO[type].inventoryMode;
+    await withTenant(db, req.ctx.tenantId, async (tx) => {
+      await tx
+        .insert(schema.tenantSettings)
+        .values({ inventoryMode })
+        .onConflictDoUpdate({ target: schema.tenantSettings.tenantId, set: { inventoryMode } });
+      await audit(tx, req.ctx.userId, "business.updated", type);
+    });
+    return { type };
   });
 
   // --- Branding (nombre, color y logo de la tienda) ---
