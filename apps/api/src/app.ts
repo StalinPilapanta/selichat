@@ -17,6 +17,7 @@ import { Geocoder } from "./carriers/agencias-geo.js";
 import type { Env } from "./env.js";
 import { createMailer } from "./mailer.js";
 import { runMetaConversions } from "./meta/conversions.js";
+import { checkNovelties, refreshCourier } from "./orders/courier.js";
 import {
   notifyCreated,
   notifyPackageTaken,
@@ -167,10 +168,27 @@ export async function buildApp(env: Env, deps: AppDeps = {}) {
     : undefined;
   // Agente logístico: avisos al cliente según el estado del pedido.
   const notifyDeps = { db, ...dropiBase, wa, bus, respectHours: env.NODE_ENV !== "test" };
-  const onStage: OnStage = (tenantId, orderId, stage) =>
-    notifyStage(notifyDeps, tenantId, orderId, stage).catch((err) =>
+  // Rastreo público de Servientrega (traslados y novedades). En pruebas, solo si se inyecta.
+  const tracking = env.NODE_ENV !== "test" || deps.trackingFetch;
+  const onStage: OnStage = async (tenantId, orderId, stage) => {
+    // Novedad: antes del aviso se lee el motivo en el rastreo; si el paquete ya está en una
+    // agencia, el pedido pasa a «En agencia» y el aviso es el de retiro.
+    let notice = stage;
+    if (stage === "novedad" && tracking) {
+      const r = await refreshCourier(
+        { db, fetchImpl: deps.trackingFetch },
+        tenantId,
+        orderId,
+      ).catch((err) => {
+        app.log.warn({ err: (err as Error).message, orderId }, "no se pudo leer el rastreo");
+        return { movedToAgency: false };
+      });
+      if (r.movedToAgency) notice = "en_oficina";
+    }
+    return notifyStage(notifyDeps, tenantId, orderId, notice).catch((err) =>
       app.log.error({ err, orderId }, "falló el aviso del pedido"),
     );
+  };
   // Al subir un pedido a Dropi (IA, asesor o automático): aviso «Pedido creado» al cliente.
   const dropi = {
     ...dropiBase,
@@ -209,7 +227,16 @@ export async function buildApp(env: Env, deps: AppDeps = {}) {
     if (env.NODE_ENV !== "test") void fillAllCosts().catch(() => null);
     const { sent } = await runOrderNotices(notifyDeps);
     // Traslados de paquetes entre agencias: llegan cuando el rastreo lo muestra.
-    if (env.NODE_ENV !== "test" || deps.trackingFetch)
+    if (tracking) {
+      await checkNovelties({
+        db,
+        fetchImpl: deps.trackingFetch,
+        log: app.log,
+        onAgency: (tenantId, orderId) =>
+          notifyStage(notifyDeps, tenantId, orderId, "en_oficina").catch((err) =>
+            app.log.error({ err, orderId }, "falló el aviso de retiro"),
+          ),
+      }).catch((err) => app.log.error({ err }, "falló la revisión de novedades"));
       await checkTransfers({
         db,
         fetchImpl: deps.trackingFetch,
@@ -219,6 +246,7 @@ export async function buildApp(env: Env, deps: AppDeps = {}) {
             app.log.error({ err, orderId }, "falló el aviso del traslado"),
           ),
       }).catch((err) => app.log.error({ err }, "falló la revisión de traslados"));
+    }
     return { updated: r.updated, reminders: sent };
   };
   // Al arrancar: completar costos al minuto, sin esperar la primera pasada de estados.

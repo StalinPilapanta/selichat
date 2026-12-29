@@ -201,7 +201,7 @@ export const NOTICE_INFO: Record<
     when: "Cuando la transportadora reporta una novedad",
     stage: "novedad",
     defaultText:
-      "Hola {nombre}, la transportadora nos reporta una novedad con tu pedido de {producto} ({estado}). ¿Nos confirmas tu dirección o cuándo puedes recibirlo para reprogramar la entrega?",
+      "Hola {nombre}, la transportadora nos reporta una novedad con tu pedido de {producto} ({motivo}). ¿Nos confirmas tu dirección o cuándo puedes recibirlo para reprogramar la entrega?",
   },
   reasignado: {
     label: "Paquete reasignado (al cliente que no retiró)",
@@ -234,6 +234,7 @@ export const NOTICE_VARIABLES: { key: string; label: string }[] = [
   { key: "total", label: "Valor a pagar" },
   { key: "ciudad", label: "Ciudad" },
   { key: "estado", label: "Estado en Dropi" },
+  { key: "motivo", label: "Motivo de la novedad (rastreo de Servientrega)" },
   { key: "tienda", label: "Nombre de la tienda" },
 ];
 /**

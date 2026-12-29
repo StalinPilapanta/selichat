@@ -320,6 +320,7 @@ async function salesTurn(
             carrier: schema.orders.carrier,
             total: schema.orders.total,
             currency: schema.orders.currency,
+            courier: schema.orders.courier,
             compromiso: sql<boolean>`exists (select 1 from ${schema.orderEvents} e where e.order_id = ${schema.orders.id} and e.payload->>'tipo' = ${COMPROMISO})`,
           })
           .from(schema.orders)

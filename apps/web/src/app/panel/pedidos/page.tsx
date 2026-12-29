@@ -60,6 +60,12 @@ type Order = {
   trackingCode: string | null;
   uploadError: string | null;
   risk: { deliveryRate: number | null; delivered: number; returned: number } | null;
+  /** Rastreo de Servientrega de pedidos en novedad. */
+  courier?: {
+    novedad?: { text: string; at: string } | null;
+    review?: { text: string; at: string } | null;
+    agency?: { name: string; at: string } | null;
+  } | null;
   notes: string;
   conversationId: string | null;
   createdAt: string;
@@ -226,6 +232,7 @@ function Card({
         {o.uploadError && (
           <p className="line-clamp-2 text-[11px] text-red-600 dark:text-red-400">{o.uploadError}</p>
         )}
+        <CourierNote courier={o.courier} compact />
       </button>
       {o.conversationId && (
         <div className="border-t border-zinc-100 px-3 py-1.5 dark:border-zinc-800">
@@ -533,6 +540,7 @@ function OrderPanel({
                 {o.uploadError}
               </div>
             )}
+            <CourierNote courier={o.courier} />
             {o.risk && (
               <p className="text-xs text-zinc-500">
                 Huella: {o.risk.delivered} entregados, {o.risk.returned} devueltos
@@ -1014,5 +1022,37 @@ function OrdersPage() {
         />
       )}
     </>
+  );
+}
+
+const shortDay = (iso: string) =>
+  new Date(iso).toLocaleDateString("es-EC", { day: "numeric", month: "short" });
+
+/** Lo que dice el rastreo de Servientrega de un pedido con novedad. */
+function CourierNote({
+  courier,
+  compact = false,
+}: {
+  courier?: Order["courier"];
+  compact?: boolean;
+}) {
+  if (!courier?.novedad && !courier?.review && !courier?.agency) return null;
+  const lines = [
+    courier.novedad && `Motivo: ${courier.novedad.text} (${shortDay(courier.novedad.at)})`,
+    courier.agency &&
+      `Rastreo: en agencia ${courier.agency.name} desde el ${shortDay(courier.agency.at)}`,
+    courier.review &&
+      `Revisar con la agencia: Servientrega registró «${courier.review.text}» sin detalle (${shortDay(courier.review.at)})`,
+  ].filter(Boolean);
+  return compact ? (
+    <p className="line-clamp-2 text-[11px] text-amber-700 dark:text-amber-400">
+      {lines.join(" · ")}
+    </p>
+  ) : (
+    <div className="space-y-0.5 rounded-lg bg-amber-50 p-3 text-sm text-amber-900 dark:bg-amber-950 dark:text-amber-200">
+      {lines.map((l) => (
+        <p key={String(l)}>{l}</p>
+      ))}
+    </div>
   );
 }

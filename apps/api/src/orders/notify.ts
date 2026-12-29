@@ -158,6 +158,8 @@ export function noticeVars(
     total: o.rateType === "CON RECAUDO" ? `$${Number(o.total).toFixed(2)}` : "",
     ciudad,
     estado: (o.dropiStatus ?? "").toLowerCase(),
+    // Motivo de la novedad según el rastreo de Servientrega; sin él, el estado de Dropi.
+    motivo: (o.courier?.novedad?.text ?? o.dropiStatus ?? "").toLowerCase(),
     tienda: ctx.tienda,
   };
 }

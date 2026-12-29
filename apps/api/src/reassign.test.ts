@@ -3,6 +3,7 @@ import { eq } from "drizzle-orm";
 import type { FastifyInstance } from "fastify";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { agencyOfMove, parseTracking } from "./carriers/servientrega-tracking.js";
+import { checkNovelties, readCourier } from "./orders/courier.js";
 import { agencyKey, checkTransfers, extrasDiffer, packageKey } from "./orders/reassign.js";
 import { client, hasDb, testApp } from "./test-helpers.js";
 import { sign } from "./whatsapp/signature.js";
@@ -54,11 +55,11 @@ describe("paquete parado: reglas", () => {
 /** Página de rastreo de Servientrega con estos movimientos (hora de Ecuador). */
 const ecTime = (d: Date) =>
   new Date(d.getTime() - 5 * 3600_000).toISOString().slice(0, 16).replace("T", " ");
-const trackingHtml = (moves: { at: Date; text: string }[]) =>
+const trackingHtml = (moves: { at: Date; text: string; status?: string }[]) =>
   `<html><div class="timeline" id="timeline">${moves
     .map(
       (m) =>
-        `<div class="timeline-item"><div class="timeline-content"><h6>EN PROCESAMIENTO</h6><p>${ecTime(m.at)}</p><p>${m.text}</p></div></div>`,
+        `<div class="timeline-item"><div class="timeline-content"><h6>${m.status ?? "EN PROCESAMIENTO"}</h6><p>${ecTime(m.at)}</p><p>${m.text}</p></div></div>`,
     )
     .join("")}</div></html>`;
 
@@ -80,6 +81,30 @@ describe("rastreo de Servientrega", () => {
     expect(agencyOfMove(moves[0]?.text ?? "")).toBe("MACHALA_LAS PALMERAS");
     expect(agencyOfMove("Ingresando Operativo a Centro Logistico CL MACHALA")).toBeNull();
     expect(parseTracking("<html>Guía no encontrada</html>")).toEqual([]);
+  });
+
+  it("novedad: el motivo es el movimiento «DEVUELTO»; si después entra a una agencia, está ahí", () => {
+    const at = (s: string) => new Date(`${s}:00-05:00`);
+    const moves = [
+      { status: "EN PROCESAMIENTO", at: at("2026-12-28T10:52"), text: "Novedad en CS" },
+      {
+        status: "EN PROCESAMIENTO",
+        at: at("2026-12-23T17:02"),
+        text: "Ingresando en Agencia DURAN_5 DE JUNIO",
+      },
+      {
+        status: "DEVUELTO",
+        at: at("2026-12-23T07:42"),
+        text: "Demorado por Condiciones Climatologicas Adversas",
+      },
+      { status: "EN PROCESAMIENTO", at: at("2026-12-22T22:55"), text: "En Ruta a CL GUAYAQUIL" },
+    ];
+    const r = readCourier(moves);
+    expect(r.novedad?.text).toBe("Demorado por Condiciones Climatologicas Adversas");
+    expect(r.agency).toMatchObject({ name: "DURAN_5 DE JUNIO" });
+    expect(r.review?.text).toBe("Novedad en CS");
+    // Sin entrar a una agencia después del motivo: no está en agencia.
+    expect(readCourier(moves.slice(2)).agency).toBeNull();
   });
 });
 
@@ -536,6 +561,76 @@ describe.skipIf(!hasDb)("paquete parado: reasignar a un pedido nuevo", () => {
       "El rastreo de Servientrega muestra que el paquete ya está en",
     );
     expect((await h.call(o.cookie, "GET", "/api/orders/transfers")).json().transfers).toEqual([]);
+  });
+
+  it("novedad de Servientrega: guarda el motivo y, si el paquete ya está en la agencia, pasa a «En agencia»", async () => {
+    const { o, newOrder, arrive, row } = await store("novedad-rastreo");
+    const [route] = await db
+      .select({ secret: schema.dropiRoutes.secret })
+      .from(schema.dropiRoutes)
+      .where(eq(schema.dropiRoutes.tenantId, o.org.id));
+    const hour = 3600_000;
+    const now = Date.now();
+    const toNovedad = (id: string) =>
+      withTenant(db, o.org.id, (tx) =>
+        tx
+          .update(schema.orders)
+          .set({ stage: "novedad", dropiStatus: "NOVEDAD" })
+          .where(eq(schema.orders.id, id)),
+      );
+    const check = () =>
+      checkNovelties({ db, fetchImpl: trackingFetch, tenantIds: [o.org.id], now: new Date() });
+    const motivo = {
+      status: "DEVUELTO",
+      at: new Date(now - 30 * hour),
+      text: "Demorado por Condiciones Climatologicas Adversas",
+    };
+
+    // Retiro en agencia: después del motivo entró a la agencia.
+    const ana = (await newOrder("Ana", "0991140001")).order.id as string;
+    await arrive(ana, 0, "7001");
+    await toNovedad(ana);
+    tracking.html = trackingHtml([
+      { at: new Date(now - 2 * hour), text: "Novedad en CS" },
+      { at: new Date(now - 20 * hour), text: "Ingresando en Agencia TENA_PRINCIPAL" },
+      motivo,
+    ]);
+    expect((await check()).moved).toBe(1);
+    const a = await row(ana);
+    expect(a.stage).toBe("en_oficina");
+    expect(a.courier?.novedad?.text).toBe("Demorado por condiciones climatologicas adversas");
+    expect(a.courier?.review?.text).toBe("Novedad en CS");
+    expect(a.courier?.agency?.name).toBe("TENA_PRINCIPAL");
+    const msgs = (await h.call(o.cookie, "GET", `/api/orders/${ana}`))
+      .json()
+      .events.map((e: { message: string }) => e.message)
+      .join("\n");
+    expect(msgs).toContain("Motivo de la novedad según el rastreo de Servientrega");
+    expect(msgs).toContain("«Novedad en CS» sin detalle");
+    // Sale en «En agencia» con los días desde la llegada que muestra el rastreo.
+    const view = (await h.call(o.cookie, "GET", "/api/orders/agency")).json();
+    expect(view.orders.some((x: { id: string }) => x.id === ana)).toBe(true);
+    // Dropi vuelve a reportar la novedad: sigue en agencia.
+    const wh = await app.inject({
+      method: "POST",
+      url: `/api/webhooks/dropi/${route?.secret}`,
+      payload: { id: 7001, status: "NOVEDAD EN AGENCIA" },
+    });
+    expect(wh.statusCode, wh.body).toBe(200);
+    expect((await row(ana)).stage).toBe("en_oficina");
+
+    // Sin entrar a una agencia después del motivo: sigue en novedad, con el motivo guardado.
+    const luis = (await newOrder("Luis", "0991140002")).order.id as string;
+    await arrive(luis, 0, "7002");
+    await toNovedad(luis);
+    tracking.html = trackingHtml([motivo]);
+    expect((await check()).moved).toBe(0);
+    const l = await row(luis);
+    expect(l.stage).toBe("novedad");
+    expect(l.courier?.novedad?.text).toBe("Demorado por condiciones climatologicas adversas");
+    // El aviso usa el motivo en {motivo}.
+    const list = (await h.call(o.cookie, "GET", "/api/orders?stage=novedad")).json();
+    expect(JSON.stringify(list)).toContain("Demorado por condiciones climatologicas adversas");
   });
 
   it("«subir igual» salta la revisión y con 0 días no se revisa", async () => {

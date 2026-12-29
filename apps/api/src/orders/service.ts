@@ -1503,6 +1503,10 @@ export async function applyDropiStatus(
     // Traslado a otra agencia pedido a Servientrega: Dropi sigue viendo el paquete en la
     // agencia de origen. Sigue «En tránsito» hasta que el asesor marque que llegó.
     if (stage === "en_oficina" && order.transfer?.status === "solicitado") stage = "en_transito";
+    // Novedad con el paquete ya en la agencia (lo mostró el rastreo de Servientrega): sigue
+    // «En agencia» con sus recordatorios aunque Dropi vuelva a reportar la novedad.
+    if (stage === "novedad" && order.stage === "en_oficina" && order.courier?.agency)
+      stage = "en_oficina";
     const changed =
       (ev.status && ev.status !== order.dropiStatus) ||
       (ev.trackingCode && ev.trackingCode !== order.trackingCode) ||

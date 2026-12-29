@@ -116,6 +116,21 @@ export interface OrderTransfer {
   };
 }
 
+/**
+ * Lo que dice el rastreo público de la transportadora (Servientrega) cuando el pedido está en
+ * novedad: el motivo, si después entró a una agencia y marcas sin detalle para revisar.
+ */
+export interface OrderCourier {
+  checkedAt: string;
+  lastMove?: { text: string; at: string } | null;
+  /** Motivo de la última novedad (movimiento que Servientrega marca «DEVUELTO»). */
+  novedad?: { text: string; at: string } | null;
+  /** Marca sin detalle después del motivo (p. ej. «Novedad en CS»): que la revise un asesor. */
+  review?: { text: string; at: string } | null;
+  /** Entró a esta agencia después de la novedad: el pedido pasó a «En agencia». */
+  agency?: { name: string; at: string } | null;
+}
+
 export const orders = pgTable(
   "orders",
   {
@@ -150,6 +165,8 @@ export const orders = pgTable(
     risk: jsonb("risk").$type<OrderRisk>(),
     /** Traslado del paquete a otra agencia (pedido que tomó un paquete parado de otra agencia). */
     transfer: jsonb("transfer").$type<OrderTransfer>(),
+    /** Rastreo de la transportadora para pedidos en novedad (motivo, llegada a agencia). */
+    courier: jsonb("courier").$type<OrderCourier>(),
     notes: text("notes").notNull().default(""),
     ...timestamps,
   },

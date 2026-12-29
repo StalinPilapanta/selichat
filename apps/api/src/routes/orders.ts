@@ -541,6 +541,7 @@ export async function orderRoutes(
     uploadAttempts: orders.uploadAttempts,
     uploadedAt: orders.uploadedAt,
     risk: orders.risk,
+    courier: orders.courier,
     notes: orders.notes,
     conversationId: orders.conversationId,
     contactName: contacts.name,

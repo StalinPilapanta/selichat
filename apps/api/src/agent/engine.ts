@@ -492,6 +492,26 @@ const COMMITMENT_STAGES = new Set([
   "novedad",
 ]);
 
+/**
+ * Lo que dice el rastreo de Servientrega del pedido (novedad), para que la IA explique el motivo
+ * real en vez de suponer. Vacío si no hay nada.
+ */
+function courierNote(c: NonNullable<TurnInput["order"]>["courier"]) {
+  if (!c) return "";
+  const day = (iso: string) => iso.slice(0, 10);
+  return [
+    c.novedad
+      ? `\nMotivo de la novedad según el rastreo de Servientrega (${day(c.novedad.at)}): ${c.novedad.text}. Explícaselo al cliente con tus palabras y ayúdalo a resolverlo.`
+      : "",
+    c.agency
+      ? `\nEl rastreo muestra que el paquete ya está en la agencia ${c.agency.name} (desde ${day(c.agency.at)}): puede retirarlo con su número de guía y cédula.`
+      : "",
+    c.review
+      ? `\nServientrega registró «${c.review.text}» sin más detalle: no inventes el motivo; si el cliente pregunta, dile que lo estamos revisando con la agencia.`
+      : "",
+  ].join("");
+}
+
 export interface TurnInput {
   resolved: ResolvedModel;
   /** Pedido de la conversación (para responder en la posventa). */
@@ -504,6 +524,12 @@ export interface TurnInput {
     currency: string;
     /** Se le pidió compromiso de entrega (huella con devoluciones). */
     compromiso?: boolean;
+    /** Rastreo de Servientrega: motivo de la novedad, marca sin detalle y agencia. */
+    courier?: {
+      novedad?: { text: string; at: string } | null;
+      review?: { text: string; at: string } | null;
+      agency?: { name: string; at: string } | null;
+    } | null;
   } | null;
   /** La tienda solo envía a agencia: la agencia reemplaza a la dirección (obligatoria). */
   agencyOnly?: boolean;
@@ -618,7 +644,7 @@ ${describeCheckout(t.checkout, rules)}${
     : ""
 }${
   t.order
-    ? `\nEstado del pedido: ${ORDER_STAGES[t.order.stage as OrderStage] ?? t.order.stage}${t.order.dropiOrderId ? ` · Dropi #${t.order.dropiOrderId}` : ""}${t.order.trackingCode ? ` · guía ${t.order.trackingCode}` : ""}${t.order.carrier ? ` · ${t.order.carrier}` : ""} · total ${t.order.total} ${t.order.currency}`
+    ? `\nEstado del pedido: ${ORDER_STAGES[t.order.stage as OrderStage] ?? t.order.stage}${t.order.dropiOrderId ? ` · Dropi #${t.order.dropiOrderId}` : ""}${t.order.trackingCode ? ` · guía ${t.order.trackingCode}` : ""}${t.order.carrier ? ` · ${t.order.carrier}` : ""} · total ${t.order.total} ${t.order.currency}${courierNote(t.order.courier)}`
     : ""
 }${pickupOn ? `\n${PICKUP_PROMPT}` : ""}${
   t.order?.compromiso && COMMITMENT_STAGES.has(t.order.stage)
