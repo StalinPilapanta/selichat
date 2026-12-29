@@ -27,6 +27,7 @@ import {
   runOrderNotices,
 } from "./orders/notify.js";
 import { fillOrderCosts, loadDropi, type OnStage, syncDropiStatuses } from "./orders/service.js";
+import { type RateRule, rateLimit } from "./plugins/rate-limit.js";
 import { RealtimeBus } from "./realtime.js";
 import { adminRoutes } from "./routes/admin.js";
 import { agencyRoutes } from "./routes/agency.js";
@@ -87,6 +88,8 @@ export interface AppDeps extends ImportDeps {
   onTelegramPass?: (run: () => Promise<{ sent: number; failed: number }>) => void;
   /** Pruebas: la pasada de llamadas automáticas de retiro, para correrla a mano. */
   onAutoCalls?: (run: (now?: Date) => Promise<{ placed: number }>) => void;
+  /** Pruebas: reglas del límite de peticiones (en test viene apagado si no se pasan). */
+  rateRules?: RateRule[];
 }
 
 export async function buildApp(env: Env, deps: AppDeps = {}) {
@@ -104,6 +107,7 @@ export async function buildApp(env: Env, deps: AppDeps = {}) {
   const auth = createAuth({ env, db, mail });
 
   await app.register(cors, { origin: [env.WEB_URL], credentials: true });
+  if (env.NODE_ENV !== "test" || deps.rateRules) rateLimit(app, deps.rateRules);
 
   const health = async () => {
     await client`select 1`;
