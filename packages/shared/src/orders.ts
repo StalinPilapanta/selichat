@@ -303,7 +303,7 @@ export const SUGGESTED_TEMPLATES: SuggestedTemplate[] = [
   {
     kind: "transito",
     name: "pedido_en_camino",
-    body: "Hola {{1}}, \n\nTe informamos que tu pedido de {{2}} con guía {{3}} se encuentra actualmente en proceso de reparto por parte de la transportadora.\nDestino: {{4}} ({{5}})\n\n🔎 Revisa el estado de tu guía aquí: {{6}}\n\nCualquier novedad relacionada con la entrega será informada por este mismo chat.",
+    body: "Hola {{1}}, \n\nTe informamos que tu pedido de {{2}} con guía {{3}} se encuentra actualmente en proceso de reparto por parte de la transportadora.\nDestino: {{4}}, ciudad de {{5}}.\n\n🔎 Revisa el estado de tu guía aquí: {{6}}\n\nCualquier novedad relacionada con la entrega será informada por este mismo chat.",
     examples: [
       "Ana",
       "Mega Red",
@@ -316,7 +316,7 @@ export const SUGGESTED_TEMPLATES: SuggestedTemplate[] = [
   {
     kind: "retiro",
     name: "pedido_en_agencia",
-    body: "Hola {{1}} 😊,\n\nTu pedido de {{2}} con guía {{3}} \nYa se encuentra disponible en {{4}} ({{5}}).\n\n🔎 Estado de tu guía: {{6}}\n📍 Ubicación de la agencia: {{7}}\n\nAcércate con tu número de guía y el valor a pagar para retirarlo.\n\n🙏 Te agradeceríamos mucho realizar el retiro lo antes posible para evitar inconvenientes.\n\n¡Gracias por confiar en nosotros!",
+    body: "Hola {{1}} 😊,\n\nTu pedido de {{2}} con guía {{3}} \nYa se encuentra disponible en {{4}}, en la ciudad de {{5}}.\n\n🔎 Estado de tu guía: {{6}}\n📍 Ubicación de la agencia: {{7}}\n\nAcércate con tu número de guía y el valor a pagar para retirarlo.\n\n🙏 Te agradeceríamos mucho realizar el retiro lo antes posible para evitar inconvenientes.\n\n¡Gracias por confiar en nosotros!",
     examples: [
       "Ana",
       "Mega Red",
@@ -330,7 +330,7 @@ export const SUGGESTED_TEMPLATES: SuggestedTemplate[] = [
   {
     kind: "recordatorio",
     name: "recordatorio_retiro",
-    body: "Hola {{1}} 👋,\n\nTe recordamos que tu pedido de {{2}} con guía {{3}} continúa disponible para retiro en {{4}} ({{5}}).\n\n🔎 Estado de tu guía: {{6}}\n📍 Ubicación de la agencia: {{7}}\n\n⏰ Recuerda que la transportadora mantiene el paquete en oficina por un máximo de 4 días calendario. Después de ese tiempo pueden generarse DEVOLUCIONES que me afectan directamente a mi como te habia comentado! 😟\n\n🙏 Te recomendamos realizar el retiro lo antes posible para evitar inconvenientes.\n\nPuedes enviarme una foto del producto cuando ya lo tengas es para garantizar la entrega con la transportadora\n\n¿Nos ayudas acercándote hoy a retirarlo? 🚨",
+    body: "Hola {{1}} 👋,\n\nTe recordamos que tu pedido de {{2}} con guía {{3}} continúa disponible para retiro en {{4}}, en la ciudad de {{5}}.\n\nEstado de tu guía: {{6}}\nUbicación de la agencia: {{7}}\n\n⏰ Recuerda que la transportadora mantiene el paquete en oficina por un máximo de 4 días calendario. Después de ese tiempo pueden generarse DEVOLUCIONES que me afectan directamente a mi como te habia comentado! 😟\n\n🙏 Te recomendamos realizar el retiro lo antes posible para evitar inconvenientes.\n\nPuedes enviarme una foto del producto cuando ya lo tengas es para garantizar la entrega con la transportadora\n\n¿Nos ayudas acercándote hoy a retirarlo? 🚨",
     examples: [
       "Ana",
       "Mega Red",
@@ -350,7 +350,7 @@ export const SUGGESTED_TEMPLATES: SuggestedTemplate[] = [
   {
     kind: "novedad",
     name: "pedido_novedad",
-    body: "Hola {{1}}, \n\nSe ha registrado una novedad en la entrega de tu pedido  {{2}} con guía {{3}} ({{4}}, {{5}}).\n\n🔎 Revisa el estado de tu guía aquí: {{6}}\n\nResponde a este mensaje para ayudarte a solucionarlo.",
+    body: "Hola {{1}}, \n\nSe ha registrado una novedad en la entrega de tu pedido  {{2}} con guía {{3}}.\nDestino: {{4}}, ciudad de {{5}}.\n\n🔎 Revisa el estado de tu guía aquí: {{6}}\n\nResponde a este mensaje para ayudarte a solucionarlo.",
     examples: [
       "Ana",
       "Mega Red",

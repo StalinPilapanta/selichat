@@ -27,6 +27,7 @@ import {
   evolutionFor,
   graphFor,
   ingestWebhook,
+  syncTemplates,
   type WaConfig,
 } from "../whatsapp/service.js";
 import { verifySignature } from "../whatsapp/signature.js";
@@ -209,9 +210,16 @@ export async function whatsappRoutes(
         } catch {
           return reply.code(400).send();
         }
-        const events = await withTenant(db, ch.tenantId, (tx) =>
-          ingestWebhook(tx, ch, parseWebhook(payload)),
-        );
+        const parsed = parseWebhook(payload);
+        const events = await withTenant(db, ch.tenantId, (tx) => ingestWebhook(tx, ch, parsed));
+        // Una plantilla cambió de estado (p. ej. aprobada tras editarla): se trae su texto nuevo.
+        if (parsed.templates.length)
+          void withTenant(db, ch.tenantId, (tx) => syncTemplates(tx, ch, wa)).catch((e) =>
+            req.log.warn(
+              { channelId: ch.id, err: (e as Error).message },
+              "no se pudieron sincronizar las plantillas",
+            ),
+          );
         for (const e of events) {
           bus.publish(ch.tenantId, e);
           if (e.type === "message") opts.onInbound?.(ch.tenantId, e.conversationId);
@@ -749,39 +757,13 @@ export async function whatsappRoutes(
       return withTenant(db, req.ctx.tenantId, async (tx) => {
         const [ch] = await tx.select().from(channels).where(eq(channels.id, req.params.id));
         if (!ch) return reply.code(404).send();
-        let list: Awaited<ReturnType<ReturnType<typeof graphFor>["listTemplates"]>>;
         try {
-          list = await graphFor(ch, wa).listTemplates(ch.wabaId);
+          return { synced: await syncTemplates(tx, ch, wa) };
         } catch (e) {
           return reply
             .code(400)
             .send({ error: "whatsapp_meta_error", detail: (e as Error).message });
         }
-        for (const t of list) {
-          const values = {
-            channelId: ch.id,
-            metaId: t.id,
-            name: t.name,
-            language: t.language,
-            category: t.category,
-            status: t.status,
-            rejectedReason:
-              t.rejected_reason && t.rejected_reason !== "NONE" ? t.rejected_reason : null,
-            components: t.components ?? [],
-          };
-          await tx
-            .insert(messageTemplates)
-            .values(values)
-            .onConflictDoUpdate({
-              target: [
-                messageTemplates.channelId,
-                messageTemplates.name,
-                messageTemplates.language,
-              ],
-              set: values,
-            });
-        }
-        return { synced: list.length };
       });
     },
   );

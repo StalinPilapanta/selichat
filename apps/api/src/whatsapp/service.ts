@@ -57,6 +57,35 @@ export function graphFor(ch: Channel, cfg: WaConfig) {
   });
 }
 
+/**
+ * Trae de Meta las plantillas del número (estado y texto) y las guarda. Se usa al sincronizar a
+ * mano y cuando Meta avisa que una plantilla cambió de estado: una plantilla editada vuelve
+ * aprobada con otro texto y otra cantidad de variables, y los avisos deben mandar las nuevas.
+ */
+export async function syncTemplates(tx: Tx, ch: Channel, cfg: WaConfig) {
+  const list = await graphFor(ch, cfg).listTemplates(ch.wabaId);
+  for (const t of list) {
+    const values = {
+      channelId: ch.id,
+      metaId: t.id,
+      name: t.name,
+      language: t.language,
+      category: t.category,
+      status: t.status,
+      rejectedReason: t.rejected_reason && t.rejected_reason !== "NONE" ? t.rejected_reason : null,
+      components: t.components ?? [],
+    };
+    await tx
+      .insert(messageTemplates)
+      .values(values)
+      .onConflictDoUpdate({
+        target: [messageTemplates.channelId, messageTemplates.name, messageTemplates.language],
+        set: values,
+      });
+  }
+  return list.length;
+}
+
 /** Messenger / Instagram: envía con el token de la página (guardado en accessTokenEnc). */
 export function metaFor(ch: Channel, cfg: WaConfig) {
   return new MetaPages({

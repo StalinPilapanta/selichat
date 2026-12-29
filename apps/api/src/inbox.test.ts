@@ -424,6 +424,41 @@ describe.skipIf(!hasDb)("WhatsApp + bandeja", () => {
     });
   });
 
+  it("Meta avisa un cambio de estado de plantilla: se traen sus textos sin sincronizar a mano", async () => {
+    const list = async () =>
+      (await h.call(owner.cookie, "GET", `/api/channels/${channel.id}/templates`)).json();
+    expect(await list()).toHaveLength(0);
+    const raw = JSON.stringify({
+      object: "whatsapp_business_account",
+      entry: [
+        {
+          id: "WABA",
+          changes: [
+            {
+              field: "message_template_status_update",
+              value: {
+                event: "APPROVED",
+                message_template_id: 1,
+                message_template_name: "confirmacion_pedido",
+                message_template_language: "es",
+              },
+            },
+          ],
+        },
+      ],
+    });
+    const res = await app.inject({
+      method: "POST",
+      url: `/api/webhooks/whatsapp/${channel.id}`,
+      headers: { "content-type": "application/json", "x-hub-signature-256": sign(raw, APP_SECRET) },
+      payload: raw,
+    });
+    expect(res.statusCode).toBe(200);
+    await expect.poll(async () => (await list()).length).toBe(2);
+    const ok = (await list()).find((t: { name: string }) => t.name === "confirmacion_pedido");
+    expect(JSON.stringify(ok.components)).toContain("{{2}}");
+  });
+
   it("error de Meta queda registrado como fallido", async () => {
     await webhook(inbound("wamid.IN3", "hola"));
     const conv = (await h.call(owner.cookie, "GET", "/api/conversations")).json()[0];
