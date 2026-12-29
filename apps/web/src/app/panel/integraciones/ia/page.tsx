@@ -1,6 +1,7 @@
 "use client";
 import {
   type AgentKind,
+  AI_PROVIDER_CAPS,
   AI_PROVIDER_KINDS,
   AI_PROVIDER_LABELS,
   type AiProviderKind,
@@ -124,6 +125,10 @@ function ProviderCard({
           </span>
         )}
       </div>
+      <p className="text-xs text-zinc-500">
+        {AI_PROVIDER_CAPS[kind].audio ? "🎤 Entiende audios" : "🔇 No entiende audios"} ·{" "}
+        {AI_PROVIDER_CAPS[kind].images ? "🖼️ Ve fotos" : "Sin fotos"}
+      </p>
       {connected.map((p) => {
         const l = live[p.id];
         return (
@@ -478,7 +483,18 @@ export default function Page() {
       />
       <ErrorText>{error}</ErrorText>
 
-      <h2 className="mb-3 font-medium">Proveedores</h2>
+      <h2 className="mb-1 font-medium">Proveedores</h2>
+      <p className="mb-3 text-sm text-zinc-500">
+        Para que la IA entienda los audios de tus clientes necesitas conectar OpenAI, xAI (Grok) o
+        Google (Gemini), aunque vendas con otro modelo: Selichat los usa solo para pasar el audio a
+        texto. Claude y los compatibles con OpenAI no entienden audios.
+      </p>
+      {providers.length > 0 && !providers.some((p) => AI_PROVIDER_CAPS[p.kind].audio) && (
+        <p className="mb-3 rounded-xl border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200">
+          Ninguno de tus proveedores entiende audios: cuando un cliente mande un audio, la IA le
+          pedirá que lo escriba. Conecta OpenAI, xAI o Gemini para que los entienda.
+        </p>
+      )}
       <div className="mb-10 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
         {AI_PROVIDER_KINDS.map((k) => (
           <ProviderCard

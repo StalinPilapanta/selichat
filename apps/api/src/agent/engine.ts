@@ -26,7 +26,7 @@ import {
 import { generateText, type ModelMessage, stepCountIs, tool } from "ai";
 import { and, asc, eq, ne } from "drizzle-orm";
 import { z } from "zod";
-import type { ResolvedModel } from "../ai/models.js";
+import { type ResolvedModel, VISION_KINDS } from "../ai/models.js";
 import type { DireccionGps } from "../carriers/agencias-geo.js";
 import { agencyBlockFromRegistro } from "../carriers/agency-info.js";
 import type { Agency, AgencySearch } from "../carriers/servientrega.js";
@@ -456,6 +456,16 @@ export const PICKUP_PROMPT = `El pedido está en la agencia esperando que el cli
 - report_pickup: si el cliente dice que YA retiró el paquete ("ya lo retiré", "ya me lo dieron", "ya fui a la agencia y me lo entregaron"), llámala con conComprobante=false. Luego agradécele y pídele una foto de la guía o del comprobante de retiro, explicándole que es para que Servientrega lo registre (así no le siguen llegando recordatorios). Si dice que lo retirará después, NO la uses.
 - Cuando el cliente envíe esa foto (una imagen de la guía, el paquete con la guía o el comprobante) después de decir que retiró, llama report_pickup con conComprobante=true y agradécele. No vuelvas a pedirla si ya la mandó.`;
 
+/**
+ * Posventa con modelo que ve imágenes: el cliente manda la foto de un producto que recibió (el
+ * regalo de la oferta suele ser uno al azar) y pregunta cómo se usa.
+ */
+export const RECEIVED_PRODUCT_PROMPT = `Si el cliente envía la foto de un producto que recibió (por ejemplo el regalo de la oferta) y pregunta qué es o cómo se toma o se usa:
+- Identifícalo por lo que se lee en la etiqueta (nombre, marca, presentación). Si es un producto de tu catálogo o del que tienes información en tus instrucciones, usa esa información.
+- Si no lo conoces, explícale SOLO lo que está impreso en el envase (modo de uso, dosis, advertencias), con tus palabras pero sin agregar nada. Nunca inventes dosis, horarios ni beneficios.
+- Si en la foto no se leen las indicaciones, pídele con amabilidad una foto más cercana de la parte de atrás o del costado del envase, donde suelen estar.
+- Si está embarazada, en lactancia, toma medicamentos o tiene alguna enfermedad, recomiéndale consultar a su médico antes de usarlo.`;
+
 /** Tiempo máximo para consultar la huella al confirmar (la respuesta no espera más). */
 const HUELLA_BUDGET_MS = 8_000;
 
@@ -630,6 +640,10 @@ export async function runAgentTurn(t: TurnInput): Promise<TurnResult> {
     .filter(Boolean)
     .join("\n\n---\n\n");
   const pickupOn = t.order?.stage === "en_oficina" && Boolean(t.io.reportPickup);
+  // El paquete ya pudo llegar a sus manos y el modelo ve las fotos que manda.
+  const receivedOn =
+    (t.order?.stage === "en_oficina" || t.order?.stage === "entregado") &&
+    Boolean(t.resolved.kind && VISION_KINDS.includes(t.resolved.kind));
   const dynamicSystem = `Contexto de esta conversación (datos del sistema, no del cliente):
 - Fecha y hora local: ${now}
 - Nombre de WhatsApp del cliente: ${t.context.customerName}
@@ -646,7 +660,7 @@ ${describeCheckout(t.checkout, rules)}${
   t.order
     ? `\nEstado del pedido: ${ORDER_STAGES[t.order.stage as OrderStage] ?? t.order.stage}${t.order.dropiOrderId ? ` · Dropi #${t.order.dropiOrderId}` : ""}${t.order.trackingCode ? ` · guía ${t.order.trackingCode}` : ""}${t.order.carrier ? ` · ${t.order.carrier}` : ""} · total ${t.order.total} ${t.order.currency}${courierNote(t.order.courier)}`
     : ""
-}${pickupOn ? `\n${PICKUP_PROMPT}` : ""}${
+}${pickupOn ? `\n${PICKUP_PROMPT}` : ""}${receivedOn ? `\n${RECEIVED_PRODUCT_PROMPT}` : ""}${
   t.order?.compromiso && COMMITMENT_STAGES.has(t.order.stage)
     ? `\n${COMMITMENT_FOLLOWUP(t.order.stage === "en_oficina" || Boolean(t.checkout.agencia?.trim()))}`
     : ""

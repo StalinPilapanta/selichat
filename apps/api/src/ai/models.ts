@@ -4,7 +4,13 @@ import { createOpenAI } from "@ai-sdk/openai";
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
 import { createXai } from "@ai-sdk/xai";
 import { type Database, schema, withTenant } from "@chatea/db";
-import { type AgentKind, type AiProviderKind, decryptSecret } from "@chatea/shared";
+import {
+  type AgentKind,
+  AI_PROVIDER_CAPS,
+  AI_PROVIDER_KINDS,
+  type AiProviderKind,
+  decryptSecret,
+} from "@chatea/shared";
 import type { LanguageModel, TranscriptionModel } from "ai";
 import { eq } from "drizzle-orm";
 
@@ -43,7 +49,9 @@ export interface ResolvedModel {
 }
 
 /** Proveedores cuyos modelos de chat aceptan imágenes. */
-export const VISION_KINDS: AiProviderKind[] = ["anthropic", "openai", "xai", "google"];
+export const VISION_KINDS: AiProviderKind[] = AI_PROVIDER_KINDS.filter(
+  (k) => AI_PROVIDER_CAPS[k].images,
+);
 
 /** Modelo de transcripción por proveedor (Anthropic y los compatibles no transcriben). */
 export function buildTranscriber(kind: AiProviderKind, apiKey: string): TranscriptionModel | null {
@@ -88,7 +96,7 @@ export function createTranscriberResolver(
     });
     for (const p of rows) {
       const kind = p.kind as AiProviderKind;
-      if (!["openai", "xai", "google"].includes(kind)) continue;
+      if (!AI_PROVIDER_CAPS[kind]?.audio) continue;
       return buildTranscriber(kind, decryptSecret(p.apiKeyEnc, encryptionKey));
     }
     return null;

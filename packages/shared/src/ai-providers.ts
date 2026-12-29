@@ -22,6 +22,18 @@ export const AI_PROVIDER_LABELS: Record<AiProviderKind, string> = {
   openai_compatible: "Compatible con OpenAI (OpenRouter, Groq, DeepSeek…)",
 };
 
+/**
+ * Qué entiende cada proveedor además del texto. Audios: Selichat los transcribe con el
+ * proveedor (Claude y los compatibles no transcriben). Fotos: el modelo de chat las ve.
+ */
+export const AI_PROVIDER_CAPS: Record<AiProviderKind, { audio: boolean; images: boolean }> = {
+  anthropic: { audio: false, images: true },
+  openai: { audio: true, images: true },
+  xai: { audio: true, images: true },
+  google: { audio: true, images: true },
+  openai_compatible: { audio: false, images: false },
+};
+
 export const AGENT_KINDS = [
   "ventas",
   "confirmacion",
